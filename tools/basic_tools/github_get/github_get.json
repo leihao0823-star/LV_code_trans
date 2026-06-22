@@ -1,0 +1,1 @@
+{"function":{"description":"搜索github里面的项目","name":"github_get","parameters":{"properties":{"key_words":{"description":"关键词，尽量用英语。多个关键词用逗号隔开。","type":"string"},"language":{"description":"编程语言，如python、java、cpp等，多个语言可以用逗号隔开","type":"string"},"number":{"description":"一次搜索出来的数量，默认为5","type":"number"}},"required":["number","language","key_words"],"type":"object"}},"type":"function"}

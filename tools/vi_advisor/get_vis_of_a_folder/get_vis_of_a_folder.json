@@ -1,0 +1,1 @@
+{"function":{"description":"某个文件夹下所有的vi和子文件夹名字。如果用户咨询比较专业的LabVIEW知识，可以去范例查找器文件夹里面找一下。\n小贴士：如果用户需要查找AI视觉相关范例，请首先到VIRobotics文件夹里面去找（如果它存在的话）。\n返回：基础文件夹路径、所有vi的文件名、基础文件夹下的所有文件夹名。如果要获取某个vi的具体路径，就需要把基础文件夹路径和文件名拼起来。","name":"get_vis_of_a_folder","parameters":{"properties":{"folder":{"description":"","type":"string"}},"required":["folder"],"type":"object"}},"type":"function"}

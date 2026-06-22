@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lv-trans"
+version = "0.2.5"
+description = "LabVIEW VI to Python/C conversion (vi_advisor)"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "pywin32>=306",
+]
+
+[project.scripts]
+lv-trans = "lv_trans.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["lv_trans*"]

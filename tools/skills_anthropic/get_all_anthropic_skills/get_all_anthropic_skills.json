@@ -1,0 +1,1 @@
+{"function":{"description":"获取所有Anthropic技能的名称","name":"get_all_anthropic_skills","parameters":{"properties":{},"required":[],"type":"object"}},"type":"function"}

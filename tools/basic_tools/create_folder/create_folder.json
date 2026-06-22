@@ -1,0 +1,17 @@
+{
+    "function": {
+        "description": "在主目录中创建文件夹",
+        "name": "create_folder",
+        "parameters": {
+            "properties": {
+                "name_or_relative_path": {
+                    "description": "文件夹相对于主目录的路径。可以是多层目录，如果是多层目录需要用反斜杠隔开。",
+                    "type": "string"
+                }
+            },
+            "required": [ "name_or_relative_path" ],
+            "type": "object"
+        }
+    },
+    "type": "function"
+}

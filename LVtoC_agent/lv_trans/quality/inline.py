@@ -1,0 +1,65 @@
+"""Inline single-use temporaries into output list."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .stmt import Stmt, count_uses, find_output_list_stmt, replace_word
+
+
+@dataclass
+class InlineStats:
+    inlined_vars: int = 0
+
+
+def inline_into_output(stmts: list[Stmt]) -> tuple[list[Stmt], InlineStats]:
+    out_idx = find_output_list_stmt(stmts)
+    if out_idx is None:
+        return stmts, InlineStats()
+
+    out_stmt = stmts[out_idx]
+    list_expr = out_stmt.expr
+    if not list_expr.startswith("["):
+        return stmts, InlineStats()
+
+    bindings: dict[str, str] = {}
+    for stmt in stmts[:out_idx]:
+        if stmt.is_viarray or len(stmt.targets) != 1:
+            continue
+        bindings[stmt.targets[0]] = stmt.expr
+
+    to_drop: set[str] = set()
+    for var, rhs in bindings.items():
+        if not _uses_only_in_output_list(var, stmts, out_idx):
+            continue
+        if count_uses(var, stmts, skip_idx=out_idx) < 1:
+            continue
+        list_expr = replace_word(list_expr, var, rhs)
+        to_drop.add(var)
+
+    new_stmts: list[Stmt] = []
+    for i, stmt in enumerate(stmts):
+        if i == out_idx:
+            new_stmts.append(Stmt(stmt.indent, stmt.targets, list_expr, stmt.is_return, stmt.is_viarray))
+        elif len(stmt.targets) == 1 and stmt.targets[0] in to_drop:
+            continue
+        else:
+            new_stmts.append(stmt)
+
+    return new_stmts, InlineStats(inlined_vars=len(to_drop))
+
+
+def _uses_only_in_output_list(var: str, stmts: list[Stmt], out_idx: int) -> bool:
+    """True when var is only referenced inside the output list (multi-use allowed)."""
+    from .stmt import use_pattern
+
+    pat = use_pattern(var)
+    for i, stmt in enumerate(stmts):
+        if i == out_idx:
+            continue
+        if len(stmt.targets) == 1 and stmt.targets[0] == var:
+            continue
+        blob = " ".join(stmt.targets) + " " + stmt.expr
+        if pat.search(blob):
+            return False
+    return True

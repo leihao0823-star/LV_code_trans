@@ -1,0 +1,1 @@
+{"function":{"description":"获取某个Anthropic技能的具体内容","name":"get_anthropic_skill_content","parameters":{"properties":{"skill_name":{"description":"技能名，如\"pptx\"","type":"string"}},"required":["skill_name"],"type":"object"}},"type":"function"}

@@ -1,0 +1,4 @@
+{
+  "vi_path": "tests/fixtures/e2e_real/Get_vi_UI_String.vi",
+  "subvi_info": "Function: Get_vi_UI_String\nInputs:\n  vi_path (Path)\nOutputs:\n  ui_string (String)\nSubVI: tests/fixtures/e2e_real/inout.vi\n"
+}

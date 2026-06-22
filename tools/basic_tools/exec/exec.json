@@ -1,0 +1,1 @@
+{"function":{"description":"在某个路径下执行cmd命令","name":"exec","parameters":{"properties":{"cmd":{"description":"执行的命令","type":"string"},"working_directory":{"description":"执行cmd的文件夹路径","type":"string"}},"required":["working_directory","cmd"],"type":"object"}},"type":"function"}

@@ -1,0 +1,1 @@
+{"function":{"description":"读取pdf文件里的所有文字。","name":"get_pdf_text","parameters":{"properties":{"filename":{"description":"pdf文件完整路径","type":"string"}},"required":["filename"],"type":"object"}},"type":"function"}

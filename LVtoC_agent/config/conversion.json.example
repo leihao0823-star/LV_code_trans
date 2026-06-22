@@ -1,0 +1,10 @@
+{
+  "target": "python",
+  "output_dir": "output",
+  "recursive": true,
+  "force": false,
+  "resume": false,
+  "max_retries": 3,
+  "use_ai": true,
+  "run_golden": false
+}

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Conversion output
+LVtoC_agent/output/
+**/.lv_trans/
+**/batch_state.json
+# Dev-only fixture pseudo next to source VIs (optional)
+Source_code/**/pseudo/
+
+# AI secrets
+LVtoC_agent/config/ai_config.json
+ai_config.json
+
+# IDE / OS
+.vscode/
+.idea/
+*.log
+Thumbs.db
+desktop.ini

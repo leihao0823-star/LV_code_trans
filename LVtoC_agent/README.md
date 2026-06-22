@@ -1,0 +1,67 @@
+# LVtoC_agent
+
+LabVIEW VI → Python/C 自动转换框架（基于 NI vi_advisor）。
+
+## 快速开始
+
+```bash
+cd LVtoC_agent
+pip install -r requirements.txt
+# 可选：pip install -e .   # 安装后可在任意目录 python -m lv_trans 或 lv-trans
+
+# 复制转换配置（目标语言 python | c）
+copy config\conversion.json.example config\conversion.json
+
+# 单 VI 提取（须在 LVtoC_agent 目录下执行，或 pip install -e .）
+python -m lv_trans path/to/file.vi --target python --output output
+
+# 实验脚本（compare_dfig_ai_semantic.py 已自动加入 PYTHONPATH）
+python scripts/compare_dfig_ai_semantic.py
+
+# 批量转换（读取 config/conversion.json，CLI 可覆盖）
+python -m lv_trans path/to/vi_folder --folder --config config/conversion.json --resume
+```
+
+- 交付代码：`output/<run>/python/` 或 `c/`
+- JSON 报告：`output/<run>/reports/`（`conversion_records.json`、`batch_report.json`、`metrics.json` 等）
+- 中间产物：`output/<run>/.lv_trans/`（pseudo / ir / semantic）
+- COM 批量可靠性框架：[docs/COM批量非阻塞与VI错误处理优化方案.md](docs/COM批量非阻塞与VI错误处理优化方案.md)（Phase 0 规整 → Preflight → Session Guard）
+
+## 目录说明
+
+| 路径 | 说明 |
+|------|------|
+| `lv_trans/` | Python 转换框架（按功能分子包） |
+| `config/` | AI 等运行时配置 |
+| `docs/` | 架构与路线图文档 |
+| `examples/` | 参考代码样例 |
+| `tests/` | 单元测试 |
+| `output/` | 转换产物（默认输出目录） |
+
+## AI 配置（可选）
+
+**智谱 GLM-4.7：**
+
+```bash
+copy config\ai_config.glm.example.json config\ai_config.json
+# 填入 api_key（勿提交到 git）
+```
+
+或使用环境变量（推荐，避免密钥落盘）：
+
+```bash
+set LV_TRANS_AI_API_KEY=your_key
+set LV_TRANS_AI_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+set LV_TRANS_AI_MODEL=glm-4.7
+```
+
+**OpenAI 兼容：**
+
+```bash
+copy config\ai_config.json.example config\ai_config.json
+```
+
+## 详细文档
+
+- [docs/架构-v3-Planner.md](docs/架构-v3-Planner.md) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First  
+- [docs/转换框架说明.md](docs/转换框架说明.md) — 批量编排、COM、Quality Pipeline 工程细节

@@ -1,0 +1,50 @@
+StarSim FPGA AC Machine Para To DFIG Para.vi,,正常
+StarSim FPGA DFIG Parameter Convert for SGL Model.vi,,正常
+StarSim FPGA fromSnfnVtoRL.vi,,正常
+StarSim FPGA Get 3Phase Transfomer Terminals.vi,,正常
+StarSim FPGA Process Single C.vi,,正常
+StarSim FPGA Process Single L.vi,,正常
+StarSim FPGA Trans ACVoltageSource.vi,,正常
+StarSim FPGA Trans Capacitor Core.vi,,正常
+StarSim FPGA Trans ControlledCurrentSource.vi,,正常
+StarSim FPGA Trans ControlledVoltageSource.vi,,正常
+StarSim FPGA Trans Create Resistor Element.vi,,正常
+StarSim FPGA Trans DCVoltageSource.vi,,正常
+StarSim FPGA Trans Inductor Core.vi,,正常
+StarSim FPGA Trans Model for Test.vi,,正常
+StarSim FPGA Trans Process Single Switch.vi,,正常
+StarSim FPGA Trans_3PhaseVoltAmmeter_Volt.vi,,正常
+StarSim FPGA Trans_6PhasePMSM_Process.vi,,StarSim FPGA Trans_6PhasePMSM_Process.vi Error
+dependence VI：
+StarSim 6 Phase ABC XYZ to AlphaBetaZ1Z2 Transform SGL.vi
+StarSim Alpha beta to DQ transform SGL SGL sub.vi
+
+StarSim FPGA Trans_BLDCProcess.vi,,正常
+StarSim FPGA Trans_DCMachineProcess.vi,,正常
+StarSim FPGA Trans_PMSMMachineProcess.vi,,正常
+StarSim FPGA Trans_WoundMachineProcess.vi,,正常
+StarSim FPGA ZigZagPreprocess.vi,,正常
+StarSim FPGA ZigZagV1V2V3Cal.vi,,正常
+StarSim_FPGA_Trans_3PhaseBreaker.vi,,正常
+StarSim_FPGA_Trans_3PhaseVoltageSource_New.vi,,正常
+StarSim_FPGA_Trans_3PhaseVoltAmmeter_Ammeter.vi,,正常
+StarSim_FPGA_Trans_3WindingsTransformerProcess.vi,,正常
+StarSim_FPGA_Trans_3WindingTransformerSub.vi,,正常
+StarSim_FPGA_Trans_Add ModelLog Info.vi,,正常
+StarSim_FPGA_Trans_BoostLC.vi,,正常
+StarSim_FPGA_Trans_BuckLC.vi,,正常
+StarSim_FPGA_Trans_FlyingCapacitorBoostLC.vi,,正常
+StarSim_FPGA_Trans_H5InverterLC.vi,,正常
+StarSim_FPGA_Trans_H6InverterLC.vi,,正常
+StarSim_FPGA_Trans_HalfBridgeModule.vi,,正常
+StarSim_FPGA_Trans_HBridgeSubModule.vi,,正常
+StarSim_FPGA_Trans_HericInverterLC.vi,,正常
+StarSim_FPGA_Trans_InductionMachineProcess.vi,,正常
+StarSim_FPGA_Trans_LinerTransformerProcess.vi,,正常
+StarSim_FPGA_Trans_MultiWindingTransform.vi,,正常
+StarSim_FPGA_Trans_MutualInductance.vi,,正常
+StarSim_FPGA_Trans_PILine.vi,,正常
+StarSim_FPGA_Trans_ThreeLevelBoostLC.vi,,正常
+StarSim_FPGA_Trans_TransformerProcess.vi,,正常
+StatSim FPGA Trans SeriesRLCBranch.vi,,正常
+StatSim FPGA Trans ThreePhaseSeriesRLC_Test.vi,,正常

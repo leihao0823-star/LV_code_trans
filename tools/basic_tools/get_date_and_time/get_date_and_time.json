@@ -1,0 +1,1 @@
+{"function":{"description":"获取当前的时间和日期。","name":"get_date_and_time","parameters":{"properties":{},"required":[],"type":"object"}},"type":"function"}

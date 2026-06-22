@@ -1,0 +1,34 @@
+"""Cluster / Array type hints for IR and codegen (P1)."""
+
+from __future__ import annotations
+
+import re
+
+from ..nodes import IrModule, IrNodeKind, TypedIrNode
+from ..types import LvType, LvTypeKind
+
+
+def enrich_cluster_array_nodes(module: IrModule) -> IrModule:
+    """Tag IR nodes that look like cluster/array operations."""
+    for node in module.body:
+        _tag_node(node)
+    for term in module.terminals:
+        if term.lv_type.kind == LvTypeKind.CLUSTER:
+            term.lv_type.fields = term.lv_type.fields or []
+        if term.lv_type.kind == LvTypeKind.ARRAY and not term.lv_type.element_type:
+            term.lv_type.element_type = LvType(kind=LvTypeKind.DBL)
+    return module
+
+
+def _tag_node(node: TypedIrNode) -> None:
+    line = (node.source_line or "").lower()
+    if re.search(r"bundle|cluster|build.*cluster", line):
+        node.kind = IrNodeKind.CLUSTER_BUILD
+        node.attrs["codegen_hint"] = "dataclass"  # python / struct in C
+    elif re.search(r"unbundle|cluster\s*element", line):
+        node.kind = IrNodeKind.CLUSTER_UNBUNDLE
+    elif re.search(r"build\s*array|array\s*constant", line):
+        node.kind = IrNodeKind.ARRAY_BUILD
+        node.attrs["codegen_hint"] = "list"  # vector in C
+    elif re.search(r"index\s*array|array\s*subset|auto\s*index", line):
+        node.kind = IrNodeKind.ARRAY_INDEX

@@ -1,0 +1,1 @@
+{"function":{"description":"获取LabVIEW中范例查找器的主目录路径","name":"get_labview_example_folder","parameters":{"properties":{},"required":[],"type":"object"}},"type":"function"}

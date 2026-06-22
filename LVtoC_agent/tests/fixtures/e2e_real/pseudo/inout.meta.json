@@ -1,0 +1,4 @@
+{
+  "vi_path": "tests/fixtures/e2e_real/inout.vi",
+  "subvi_info": "Function: inout\nInputs:\n  amplitude (DBL)\nOutputs:\n  result (DBL)\n"
+}
