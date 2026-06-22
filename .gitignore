@@ -12,10 +12,6 @@ LVtoC_agent/output/
 # Dev-only fixture pseudo next to source VIs (optional)
 Source_code/**/pseudo/
 
-# AI secrets
-LVtoC_agent/config/ai_config.json
-ai_config.json
-
 # IDE / OS
 .vscode/
 .idea/
