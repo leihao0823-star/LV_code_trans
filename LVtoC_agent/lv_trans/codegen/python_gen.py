@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from pathlib import Path
 
 from ..bridge.agent import TargetLanguage
@@ -226,9 +228,46 @@ class PythonGenerator(BaseGenerator):
                     src,
                 )
                 continue
+            if node.kind == IrNodeKind.CLUSTER_UNBUNDLE:
+                emitted = self._emit_cluster_get(node, pad)
+                if emitted:
+                    lines.extend(emitted)
+                    continue
+            if node.kind == IrNodeKind.CLUSTER_BUILD:
+                emitted = self._emit_cluster_set(node, pad)
+                if emitted:
+                    lines.extend(emitted)
+                    continue
+
             if node.kind == IrNodeKind.CALL:
-                callee = callee_map.get(node.attrs["callee"], node.attrs["callee"])
-                lines.append(f"{pad}{callee}({node.attrs['args']})")
+                if node.attrs.get("call_kind") == "subvi":
+                    if node.attrs.get("resolved") and node.attrs.get("callee_fn"):
+                        fn = node.attrs["callee_fn"]
+                        args = node.attrs.get("args", "")
+                        idx = node.attrs.get("index_suffix", "")
+                        targets = node.attrs.get("targets") or []
+                        call = f"{fn}({args})" if args else f"{fn}()"
+                        if idx:
+                            call = f"{call}[{idx}]"
+                        if len(targets) == 1:
+                            lines.append(f"{pad}{targets[0]} = {call}")
+                        elif targets:
+                            lines.append(f"{pad}{', '.join(targets)} = {call}")
+                        else:
+                            lines.append(f"{pad}{call}")
+                    else:
+                        _stub(
+                            UnsupportedEntry(
+                                kind="UnresolvedCall",
+                                source_line=node.source_line or "",
+                                subvi_path=node.attrs.get("subvi_path", ""),
+                                detail="CALL.resolved=false",
+                            ),
+                            node.source_line or "",
+                        )
+                    continue
+                callee = callee_map.get(node.attrs.get("callee", ""), node.attrs.get("callee", ""))
+                lines.append(f"{pad}{callee}({node.attrs.get('args', '')})")
                 continue
 
             src = node.source_line or node.attrs.get("text") or node.attrs.get("value") or ""
@@ -309,6 +348,46 @@ class PythonGenerator(BaseGenerator):
         self.last_lowering_report = lowering
         self.last_quality_report = lowering.merge_quality_report(result.report)
         return result.lines
+
+    @staticmethod
+    def _emit_cluster_get(node, pad: str) -> list[str] | None:
+        targets = node.attrs.get("targets") or []
+        source = node.attrs.get("source", "")
+        fields = node.attrs.get("fields") or []
+        if targets and source and fields:
+            if len(targets) == len(fields):
+                stmts = [f"{tgt} = {source}.{fld}" for tgt, fld in zip(targets, fields)]
+                return [f"{pad}{s}" for s in stmts]
+            indices = ", ".join(f"{source}[{i}]" for i in range(len(targets)))
+            return [f"{pad}{', '.join(targets)} = {indices}"]
+        raw = node.source_line or node.attrs.get("raw", "")
+        if raw:
+            from .viscript import translate_viscript_statements
+
+            out = translate_viscript_statements(raw, {})
+            if out:
+                return [f"{pad}{s}" for s in out]
+        return None
+
+    @staticmethod
+    def _emit_cluster_set(node, pad: str) -> list[str] | None:
+        targets = node.attrs.get("targets") or []
+        base = node.attrs.get("base", "")
+        fields = node.attrs.get("fields") or {}
+        if len(targets) == 1 and isinstance(fields, dict) and fields:
+            tgt = targets[0]
+            inner = ", ".join(f'"{k}": {v}' for k, v in fields.items())
+            if base and re.match(r"^ter_[0-9A-Fa-f]+$", base, re.I):
+                return [f"{pad}{tgt} = {{**{base}, {inner}}}"]
+            return [f"{pad}{tgt} = {{{inner}}}"]
+        raw = node.source_line or node.attrs.get("raw", "")
+        if raw:
+            from .viscript import translate_viscript_statements
+
+            out = translate_viscript_statements(raw, {})
+            if out:
+                return [f"{pad}{s}" for s in out]
+        return None
 
     def _semantic_document(self, module: IrModule) -> SemanticDocument | None:
         bindings = getattr(module, "semantic_bindings", None) or []

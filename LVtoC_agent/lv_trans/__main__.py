@@ -75,6 +75,17 @@ def main() -> None:
         default=None,
         help="Conversion mode: dev allows DEGRADED stubs; ci/release fail on unlowered",
     )
+    parser.add_argument(
+        "--deps-first",
+        action="store_true",
+        help="Convert top external callee tool VIs before the business folder",
+    )
+    parser.add_argument(
+        "--top-callees",
+        type=int,
+        default=None,
+        help="With --deps-first, how many top external callees to prioritize (default 20)",
+    )
     args = parser.parse_args()
 
     cfg = ConversionConfig.load(Path(args.config) if args.config else None)
@@ -88,6 +99,8 @@ def main() -> None:
         use_ai=False if args.no_ai else None,
         run_golden=args.golden if args.golden else None,
         mode=args.mode,
+        deps_first=args.deps_first if args.deps_first else None,
+        top_callees=args.top_callees,
     )
 
     target = cfg.target
@@ -98,6 +111,50 @@ def main() -> None:
         if not input_path.is_dir():
             parser.error(f"Not a directory: {input_path}")
         batch = BatchConverter(config=cfg)
+
+        if cfg.deps_first:
+            from .graph.deps_first import default_search_roots, plan_deps_first
+            from .output_layout import pseudo_dir, report_path
+
+            cache = pseudo_dir(output_dir)
+            if not any(cache.glob("*.extract.json")):
+                alt = Path(__file__).resolve().parents[1] / "output" / "run1" / ".lv_trans" / "pseudo"
+                if alt.is_dir():
+                    cache = alt
+            callee_paths, ranks = plan_deps_first(
+                input_path,
+                pseudo_cache_dir=cache,
+                search_roots=default_search_roots(input_path),
+                top_n=cfg.top_callees,
+            )
+            plan_file = report_path(output_dir, "deps_first_plan.json")
+            plan_file.parent.mkdir(parents=True, exist_ok=True)
+            import json
+
+            plan_file.write_text(
+                json.dumps(
+                    {
+                        "business_root": str(input_path),
+                        "ranks": [
+                            {"path": r.path, "count": r.count, "stem": r.stem, "resolved": str(r.resolved_path)}
+                            for r in ranks
+                        ],
+                        "convert_first": [str(p) for p in callee_paths],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            print(f"[deps-first] Plan: {plan_file}")
+            for r in ranks[:8]:
+                loc = r.resolved_path or "NOT FOUND"
+                print(f"  {r.count:3d}x {r.stem} → {loc}")
+            tool_dirs = sorted({p.parent for p in callee_paths})
+            for tool_dir in tool_dirs:
+                print(f"[deps-first] Tool batch: {tool_dir}")
+                batch.convert_folder(tool_dir, target, output_dir, recursive=False)
+
         result = batch.convert_folder(
             input_path,
             target,

@@ -24,6 +24,8 @@ class ConversionConfig:
     use_ai: bool = True
     run_golden: bool = False
     mode: ConversionMode = ConversionMode.DEV
+    deps_first: bool = False
+    top_callees: int = 20
 
     @classmethod
     def load(cls, path: Path | None = None) -> "ConversionConfig":
@@ -62,6 +64,8 @@ class ConversionConfig:
             use_ai=bool(data.get("use_ai", True)),
             run_golden=bool(data.get("run_golden", False)),
             mode=ConversionMode.parse(data.get("mode")),
+            deps_first=bool(data.get("deps_first", False)),
+            top_callees=int(data.get("top_callees", 20)),
         )
 
     def merge_cli(
@@ -76,6 +80,8 @@ class ConversionConfig:
         use_ai: bool | None = None,
         run_golden: bool | None = None,
         mode: str | None = None,
+        deps_first: bool | None = None,
+        top_callees: int | None = None,
     ) -> "ConversionConfig":
         if target is not None:
             self.target = TargetLanguage(target)
@@ -95,6 +101,10 @@ class ConversionConfig:
             self.run_golden = run_golden
         if mode is not None:
             self.mode = ConversionMode.parse(mode)
+        if deps_first is not None:
+            self.deps_first = deps_first
+        if top_callees is not None:
+            self.top_callees = top_callees
         return self
 
     def to_dict(self) -> dict:
@@ -108,4 +118,6 @@ class ConversionConfig:
             "use_ai": self.use_ai,
             "run_golden": self.run_golden,
             "mode": self.mode.value,
+            "deps_first": self.deps_first,
+            "top_callees": self.top_callees,
         }

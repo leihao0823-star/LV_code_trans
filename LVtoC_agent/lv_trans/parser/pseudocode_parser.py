@@ -1,0 +1,159 @@
+"""Parse vi_advisor viscriptpy pseudo-code into VI_AST (指南 §4 步骤1.2)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
+
+_SUBVI_RE = re.compile(r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']", re.I)
+_CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I)
+_CTL_NAME_RE = re.compile(r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster)\(", re.I)
+_IS_IND_RE = re.compile(r"is_indicator=(True|False)", re.I)
+_LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
+_DTYPE_RE = re.compile(r'dtype="([^"]*)"', re.I)
+_ASSIGN_RE = re.compile(r"^([\w,\s]+)\s*=\s*(.+)$")
+_ARITH_RE = re.compile(r"^[\w.]+\s*[\+\-\*/]\s*[\w.]+$")
+_CMP_RE = re.compile(r"^[\w.]+\s*[<>=!]+\s*[\w.]+$")
+_CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\(([\w.]+)\)$")
+
+
+def strip_diagram_footer(pseudo: str) -> str:
+    """Remove trailing diagram image metadata (指南 §2.2)."""
+    lines = pseudo.splitlines()
+    while lines:
+        s = lines[-1].strip()
+        if s.startswith("#diagram image path") or s.startswith("#image size"):
+            lines.pop()
+        else:
+            break
+    return "\n".join(lines)
+
+
+class PseudocodeParser:
+    """Regex-based Parser (Phase 1); lexer/parser deferred to Phase 4."""
+
+    def parse(self, vi_path: str | Path, pseudo: str) -> VI_AST:
+        vi_path = Path(vi_path)
+        body = strip_diagram_footer(pseudo or "")
+        ast = VI_AST(vi_path=str(vi_path.resolve()), vi_name=vi_path.stem)
+
+        for line in body.splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if self._try_parse_control(s, ast):
+                continue
+            if self._try_parse_connector_pane(s, ast):
+                continue
+            op = self._parse_operation(s)
+            if op is not None:
+                ast.operations.append(op)
+
+        ast.subvi_dependencies = self._collect_subvi_deps(ast)
+        return ast
+
+    def _try_parse_control(self, line: str, ast: VI_AST) -> bool:
+        m = _CTL_NAME_RE.search(line)
+        if not m:
+            return False
+        ind = _IS_IND_RE.search(line)
+        lab = _LABEL_RE.search(line)
+        if not ind or not lab:
+            return False
+        ctl_type = "Numeric"
+        if ".addRing(" in line:
+            ctl_type = "Ring"
+        elif ".addCluster(" in line:
+            ctl_type = "Cluster"
+        dtype_m = _DTYPE_RE.search(line)
+        ctl = ControlNode(
+            ctl_name=m.group(1),
+            is_indicator=ind.group(1).lower() == "true",
+            label=lab.group(1),
+            control_type=ctl_type,
+            dtype=dtype_m.group(1) if dtype_m else "",
+        )
+        (ast.output_controls if ctl.is_indicator else ast.input_controls).append(ctl)
+        return True
+
+    def _try_parse_connector_pane(self, line: str, ast: VI_AST) -> bool:
+        m = _CONNECT_PANE_RE.search(line)
+        if not m:
+            return False
+        ast.connector_pane_order = [
+            x.strip().rstrip(",") for x in m.group(1).split(",") if x.strip()
+        ]
+        return True
+
+    def _parse_operation(self, line: str) -> OpNode | None:
+        if line.startswith("from viscriptpy") or line.startswith("VI=") or line.startswith("VI."):
+            return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
+        if "main_diagram=" in line or line.startswith("panel="):
+            return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
+
+        m = _CONNECT_TO_RE.match(line)
+        if m:
+            return OpNode(
+                op_kind=OpKind.CONNECT_TO,
+                source_line=line,
+                result_vars=[m.group(1)],
+                inputs=[m.group(2)],
+            )
+
+        if "vibridge.subvi" in line.lower():
+            lhs, _, rhs = line.partition("=")
+            targets = [t.strip() for t in lhs.split(",") if t.strip()] if "=" in line else []
+            m = _SUBVI_RE.search(line)
+            return OpNode(
+                op_kind=OpKind.SUBVI_CALL,
+                source_line=line,
+                result_vars=targets,
+                attrs={"callee_path": m.group(1) if m else "", "call_expr": rhs.strip()},
+            )
+
+        if "vicluster.NamedUnbundle" in line:
+            return OpNode(op_kind=OpKind.NAMED_UNBUNDLE, source_line=line)
+        if "vicluster.NamedBundle" in line:
+            return OpNode(op_kind=OpKind.NAMED_BUNDLE, source_line=line)
+        if "viarray.index_array" in line:
+            return OpNode(op_kind=OpKind.INDEX_ARRAY, source_line=line)
+        if "viarray.build_array" in line or "viarray.stack_array" in line:
+            return OpNode(op_kind=OpKind.BUILD_ARRAY, source_line=line)
+        if "vilogic.Select" in line:
+            return OpNode(op_kind=OpKind.SELECT, source_line=line)
+        if ".astype(" in line:
+            return OpNode(op_kind=OpKind.TYPE_CAST, source_line=line)
+        if "Constant(" in line or "RingConstant(" in line:
+            return OpNode(op_kind=OpKind.CONSTANT, source_line=line)
+        if "addForLoop" in line:
+            return OpNode(op_kind=OpKind.FOR_LOOP, source_line=line)
+        if "addCaseStructure" in line:
+            return OpNode(op_kind=OpKind.CASE, source_line=line)
+
+        m = _ASSIGN_RE.match(line)
+        if m:
+            targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
+            expr = m.group(2).strip()
+            kind = OpKind.ASSIGN
+            if _ARITH_RE.match(expr):
+                kind = OpKind.ARITHMETIC
+            elif _CMP_RE.match(expr):
+                kind = OpKind.COMPARISON
+            return OpNode(op_kind=kind, source_line=line, result_vars=targets, attrs={"expr": expr})
+
+        return OpNode(op_kind=OpKind.RAW, source_line=line)
+
+    @staticmethod
+    def _collect_subvi_deps(ast: VI_AST) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for op in ast.operations:
+            if op.op_kind != OpKind.SUBVI_CALL:
+                continue
+            path = op.attrs.get("callee_path", "")
+            if path and path not in seen:
+                seen.add(path)
+                out.append(path)
+        return out

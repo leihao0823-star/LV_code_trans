@@ -10,6 +10,7 @@ from .hashing import (
     sha256_text,
 )
 from .registry import ConversionRegistry, ConvertedVI
+from .sdk_bridge import sdk_from_registry
 
 __all__ = [
     "COMPAT_VERSION",
@@ -22,5 +23,6 @@ __all__ = [
     "TYPE_SYSTEM_VERSION",
     "compute_record_hash",
     "compute_vi_hash",
+    "sdk_from_registry",
     "sha256_text",
 ]

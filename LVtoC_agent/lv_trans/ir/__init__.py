@@ -1,3 +1,4 @@
+from .ast_builder import build_ir_from_enriched, resolve_subvi_fn, subvis_from_sdk
 from .builder import build_ir
 from .nodes import IrModule, IrNode, IrNodeKind, TypedIrNode
 from .optimize import normalize, optimize
@@ -14,6 +15,9 @@ __all__ = [
     "Terminal",
     "TerminalDirection",
     "build_ir",
+    "build_ir_from_enriched",
+    "resolve_subvi_fn",
+    "subvis_from_sdk",
     "compute_ir_hash",
     "module_to_dict",
     "normalize",

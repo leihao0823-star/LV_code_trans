@@ -1,0 +1,181 @@
+"""Semantic enrichment per 落地实施指南 §4.2 (steps 1.4–1.7)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..ast.models import OpKind, VI_AST
+from ..graph.interface_parser import parse_interface
+from ..ir.types import TerminalDirection
+from ..sdk.library import ParamSignature, SDKLibrary, SubVISignature
+
+_TER_RE = re.compile(r"^ter_[0-9A-Fa-f]+$")
+
+
+@dataclass
+class ParamFix:
+    position: int
+    pseudo_name: str
+    signature_name: str
+    need_swap: bool = False
+    status: str = "ok"  # ok | mapped | swapped | manual
+
+
+@dataclass
+class ValidationReport:
+    subvi_checks: list[dict[str, Any]] = field(default_factory=list)
+    connector_ok: bool = True
+    manual_review: list[str] = field(default_factory=list)
+
+
+@dataclass
+class EnrichedVI_AST:
+    ast: VI_AST
+    param_fixes: dict[str, list[ParamFix]] = field(default_factory=dict)
+    var_semantics: dict[str, str] = field(default_factory=dict)
+    validation: ValidationReport = field(default_factory=ValidationReport)
+
+
+class SemanticAnalyzer:
+    """Automatic subset of §4.2; AI hooks deferred to existing ai/semantic_adapter."""
+
+    def verify_params(self, ast: VI_AST, sdk: SDKLibrary) -> tuple[dict[str, list[ParamFix]], ValidationReport]:
+        fixes: dict[str, list[ParamFix]] = {}
+        report = ValidationReport()
+        for op in ast.operations:
+            if op.op_kind != OpKind.SUBVI_CALL:
+                continue
+            callee = op.attrs.get("callee_path", "")
+            sig = sdk.get_subvi_signature(callee)
+            check: dict[str, Any] = {"callee": callee, "status": "skipped"}
+            if sig is None:
+                check["status"] = "no_signature"
+                report.subvi_checks.append(check)
+                continue
+            op_fixes = self._compare_subvi_call(op, sig)
+            if op_fixes:
+                fixes[callee] = op_fixes
+                check["status"] = "fixed" if any(f.need_swap for f in op_fixes) else "ok"
+            else:
+                check["status"] = "ok"
+            report.subvi_checks.append(check)
+        return fixes, report
+
+    def trace_variables(self, ast: VI_AST, sdk: SDKLibrary) -> dict[str, str]:
+        """Rule-based naming: ctl labels, unbundle fields, subvi returns."""
+        semantics: dict[str, str] = {}
+        label_by_ctl = {c.ctl_name: c.label for c in ast.all_controls() if c.label}
+
+        for op in ast.operations:
+            for rv in op.result_vars:
+                if not _TER_RE.match(rv):
+                    continue
+                if op.op_kind == OpKind.NAMED_UNBUNDLE:
+                    m = re.search(r"fieldName=\"([^\"]+)\"", op.source_line)
+                    if m:
+                        semantics[rv] = self._sanitize(m.group(1))
+                        continue
+                if op.op_kind == OpKind.ARITHMETIC and op.result_vars:
+                    semantics[rv] = self._arith_name(op.attrs.get("expr", ""), semantics)
+                    continue
+                if op.op_kind == OpKind.ASSIGN:
+                    expr = op.attrs.get("expr", "")
+                    if ".t" in expr:
+                        ctl = expr.split(".t")[0].strip()
+                        if ctl in label_by_ctl:
+                            semantics[rv] = self._sanitize(label_by_ctl[ctl])
+                            continue
+                if op.op_kind == OpKind.SUBVI_CALL and op.result_vars:
+                    callee = op.attrs.get("callee_path", "")
+                    sig = sdk.get_subvi_signature(callee)
+                    for i, name in enumerate(op.result_vars):
+                        if not _TER_RE.match(name):
+                            continue
+                        if sig and i < len(sig.returns) and sig.returns[i].label:
+                            semantics[name] = self._sanitize(sig.returns[i].label)
+                        elif i < len(op.result_vars):
+                            semantics[name] = self._sanitize(Path(callee).stem) + f"_out{i}"
+
+        for ctl, label in label_by_ctl.items():
+            semantics.setdefault(ctl, self._sanitize(label))
+        return semantics
+
+    def enrich(
+        self,
+        ast: VI_AST,
+        fixes: dict[str, list[ParamFix]],
+        var_semantics: dict[str, str],
+        sdk: SDKLibrary,
+        *,
+        report: ValidationReport | None = None,
+    ) -> EnrichedVI_AST:
+        for ctrl in ast.all_controls():
+            if ctrl.control_type == "Ring" and ctrl.label:
+                names = ctrl.attrs.get("ring_names") or []
+                values = ctrl.attrs.get("ring_values") or list(range(len(names)))
+                if names:
+                    ctrl.attrs["enum_name"] = sdk.get_or_create_enum(ctrl.label, names, values)
+            elif ctrl.control_type == "Cluster" and ctrl.label:
+                fields = ctrl.attrs.get("cluster_fields") or {}
+                if fields:
+                    ctrl.attrs["cluster_name"] = sdk.get_or_create_cluster(ctrl.label, fields)
+
+        return EnrichedVI_AST(
+            ast=ast,
+            param_fixes=fixes,
+            var_semantics=var_semantics,
+            validation=report or ValidationReport(),
+        )
+
+    @staticmethod
+    def parse_subvi_signature(path: str, subvi_info: str) -> SubVISignature:
+        iface = parse_interface(subvi_info)
+        params = [
+            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value, is_indicator=False)
+            for t in iface.terminals
+            if t.direction == TerminalDirection.INPUT
+        ]
+        returns = [
+            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value, is_indicator=True)
+            for t in iface.terminals
+            if t.direction == TerminalDirection.OUTPUT
+        ]
+        return SubVISignature(
+            path=path,
+            description=iface.description,
+            params=params,
+            returns=returns,
+        )
+
+    def _compare_subvi_call(self, op, sig: SubVISignature) -> list[ParamFix]:
+        fixes: list[ParamFix] = []
+        # Full positional compare deferred until call-site arg extraction is in Parser.
+        if len(op.result_vars) != len(sig.returns) and op.result_vars:
+            for i, rv in enumerate(op.result_vars):
+                if i < len(sig.returns):
+                    fixes.append(
+                        ParamFix(
+                            position=i,
+                            pseudo_name=rv,
+                            signature_name=sig.returns[i].name,
+                            status="mapped",
+                        )
+                    )
+        return fixes
+
+    @staticmethod
+    def _sanitize(label: str) -> str:
+        s = re.sub(r"[^a-zA-Z0-9]+", "_", (label or "").strip()).strip("_").lower()
+        return s or "value"
+
+    @staticmethod
+    def _arith_name(expr: str, known: dict[str, str]) -> str:
+        parts = re.split(r"[\+\-\*/]", expr)
+        names = [known.get(p.strip(), p.strip()) for p in parts if p.strip()]
+        if len(names) >= 2:
+            return "_".join(n for n in names if n and not n.startswith("ctl_"))[:48] or "expr"
+        return "expr"
+

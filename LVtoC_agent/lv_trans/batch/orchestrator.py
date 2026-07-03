@@ -22,8 +22,6 @@ from ..graph.dependency import (
 )
 from ..graph.discovery import discover_vis
 from ..graph.interface_parser import parse_interface
-from ..ir import build_ir
-from ..ir.extensions.cluster_array import enrich_cluster_array_nodes
 from ..ir.serialize import compute_ir_hash, module_to_dict
 from ..registry import ConversionRegistry
 from ..semantic.document import build_semantic_document, save_semantic_json
@@ -284,8 +282,17 @@ class BatchConverter:
             save_semantic_json(semantic_doc, semantic_dir(output_dir) / f"{vi_path.stem}.semantic.json")
 
         strategy = scc_strategy_for_vi(path_key, scc_groups)
-        module = build_ir(vi_path, internal.pseudo, internal.subvi_info, scc_strategy=strategy)
-        module = enrich_cluster_array_nodes(module)
+        from ..pipeline.ir_stage import build_module_from_pseudo
+        from ..registry.sdk_bridge import sdk_from_registry
+
+        sdk = sdk_from_registry(registry)
+        module = build_module_from_pseudo(
+            vi_path,
+            internal.pseudo,
+            internal.subvi_info,
+            sdk,
+            scc_strategy=strategy,
+        )
         module.capability_strategy = plan.strategy.value
         sources = getattr(self, "_extract_sources", {})
         module.extraction_source = sources.get(path_key, "vi_advisor")
