@@ -2,8 +2,8 @@
   "enabled": true,
   "base_url": "https://open.bigmodel.cn/api/paas/v4",
   "api_key": "your_api_key_here",
-  "model": "glm-4.7",
-  "timeout_seconds": 120,
+  "model": "glm-5.2",
+  "timeout_seconds": 300,
   "max_retries": 2,
   "provider_hint": "glm"
 }

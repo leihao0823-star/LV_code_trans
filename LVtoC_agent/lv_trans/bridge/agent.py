@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 
 from .client import ViAdvisorClient, ViAdvisorError
+from .extract_guard import check_after_extract, check_before_extract
 
 
 class TargetLanguage(str, Enum):
@@ -30,6 +31,7 @@ class ConversionResult:
     pseudo_code: str
     subvi_info: str = ""
     errors: list[str] = field(default_factory=list)
+    error_codes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -54,6 +56,12 @@ class LvTransAgent:
             pseudo_code="",
         )
 
+        pre = check_before_extract(vi_path)
+        if not pre.ok and pre.error is not None:
+            result.errors.append(pre.error.message)
+            result.error_codes.append(pre.error.code.value)
+            return result
+
         try:
             self.client.connect()
         except Exception as exc:
@@ -72,6 +80,12 @@ class LvTransAgent:
         except Exception as exc:
             result.errors.append(f"get_labview_vi_content failed: {exc}")
 
+        post = check_after_extract(vi_path, result.pseudo_code, errors=result.errors)
+        if not post.ok and post.error is not None:
+            if post.error.message not in result.errors:
+                result.errors.append(post.error.message)
+            result.error_codes.append(post.error.code.value)
+            result.pseudo_code = ""
         return result
 
     def extract_and_save(self, task: ConversionTask) -> tuple[Path, ConversionResult]:
@@ -92,6 +106,7 @@ class LvTransAgent:
                     "pseudo": result.pseudo_code,
                     "subvi_info": result.subvi_info,
                     "errors": result.errors,
+                    "error_codes": result.error_codes,
                 },
                 ensure_ascii=False,
                 indent=2,

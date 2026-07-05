@@ -37,6 +37,27 @@ def load_pseudo_cache(cache_dir: Path) -> dict[str, str]:
     return out
 
 
+def load_pseudo_records(cache_dir: Path) -> dict[str, dict[str, str]]:
+    """vi_path → {pseudo, subvi_info} from extract JSON cache."""
+    out: dict[str, dict[str, str]] = {}
+    if not cache_dir.is_dir():
+        return out
+    for p in cache_dir.glob("*.extract.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        vi = str(data.get("vi_path", ""))
+        if not vi:
+            continue
+        out[vi] = {
+            "pseudo": data.get("pseudo") or "",
+            "subvi_info": data.get("subvi_info") or "",
+        }
+        out[vi.lower()] = out[vi]
+    return out
+
+
 def rank_external_callees(
     project_keys: set[str],
     texts: dict[str, str],

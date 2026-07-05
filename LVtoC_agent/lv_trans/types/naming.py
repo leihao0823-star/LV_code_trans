@@ -38,3 +38,10 @@ def vi_to_function_name(vi_path: Path, lang: TargetLanguage) -> str:
 def vi_to_module_name(vi_path: Path) -> str:
     """Python module name (file without extension)."""
     return vi_to_function_name(vi_path, TargetLanguage.PYTHON)
+
+
+def normalize_filename(vi_name: str) -> str:
+    """Guide §2.4 — VI stem → safe lowercase .py filename."""
+    name = vi_name.replace(".vi", "").replace(" ", "_").replace("(", "").replace(")", "")
+    name = re.sub(r"[^\w]", "_", name)
+    return name.lower() + ".py"

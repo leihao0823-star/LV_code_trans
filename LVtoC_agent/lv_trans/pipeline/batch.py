@@ -1,42 +1,220 @@
-"""阶段2：批量转换 + SDK（指南 §5，薄封装现有 batch orchestrator）。"""
+"""阶段2：批量转换 + SDK（指南 §5）。
+
+两阶段去重：
+1. TopologyConverter — guide 路径，输出 vi_modules/ + IR，写入 SDK。
+2. BatchConverter — capability / registry / resume；对拓扑已完成的 VI
+   传 ``skip_path_keys``，记为 REUSED，避免二次 codegen。
+
+伪代码优先来自 ``.lv_trans/pseudo/*.extract.json``；无缓存且无 agent
+时库 VI 签名记入 pending，不阻塞项目 VI 转换。
+"""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..batch.orchestrator import BatchConverter, BatchResult
-from ..bridge.agent import TargetLanguage
+from ..batch.state import BatchStateStore
+from ..ai.service import resolve_ai_client
+from ..bridge.agent import LvTransAgent, TargetLanguage
+from ..graph.deps_first import load_pseudo_cache, load_pseudo_records
+from ..graph.project_scanner import ProjectScanner
+from ..output_layout import ensure_guide_output_tree, ensure_reports_dir, pseudo_dir, sdk_cache_dir
+from ..registry import ConversionRegistry
 from ..sdk import SDKLibrary
+from .convert_merge import (
+    ConvertedIndex,
+    dedupe_pseudo_maps,
+    mark_batch_state_from_topology,
+    register_topology_results,
+    sync_sdk_from_registry,
+)
+from .integration_validate import run_integration_suite, sdk_bundle_complete, write_integration_report
+from .subvi_cache import ensure_library_signatures
+from .topology_convert import TopologyConverter
 
 
 @dataclass
 class BatchPipelineResult:
     guide_steps: list[str] = field(default_factory=list)
     batch: BatchResult | None = None
+    dependency_graph: dict | None = None
+    topology: dict | None = None
+    integration: dict | None = None
+    merge_stats: dict | None = None
 
 
 class BatchPipeline:
     """
-    M2 管线：2.1 扫描 → 2.2 伪代码 → 2.3 依赖图 → 2.4 SDK 初始化 → 2.5 拓扑转换。
-    底层复用 ``BatchOrchestrator``；SDK 目录在输出根下 ``sdk/``。
+    M2 管线：2.1 扫描 → 2.3 依赖图 → 2.4 SDK 初始化 → 2.5 拓扑转换
+    → 2.6 Batch 去重补全 → 2.8 集成验证。
     """
 
-    def __init__(self, output_dir: Path, sdk: SDKLibrary | None = None):
+    def __init__(
+        self,
+        output_dir: Path,
+        sdk: SDKLibrary | None = None,
+        agent: LvTransAgent | None = None,
+    ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
-        self._converter = BatchConverter()
-
-    def run(self, root: Path, *, target: str = "python", mode: str = "dev") -> BatchPipelineResult:
-        steps = ["2.1 scan", "2.2 pseudo_batch", "2.3 dependency_graph", "2.4 sdk_init"]
-        sdk_dir = self.output_dir / "sdk"
-        sdk_dir.mkdir(parents=True, exist_ok=True)
-        self.sdk.save(sdk_dir)
-        steps.append("2.5 convert_topology")
-        batch = self._converter.convert_folder(
-            root.resolve(),
-            TargetLanguage.PYTHON if target == "python" else TargetLanguage.C,
-            self.output_dir,
+        self.agent = agent
+        self._ai_client = resolve_ai_client()
+        # Share agent so Batch extract and library fetch use the same session.
+        self._converter = (
+            BatchConverter(agent=self.agent, use_ai=self._ai_client.enabled)
+            if self.agent
+            else BatchConverter(use_ai=self._ai_client.enabled)
         )
-        steps.extend(["2.7 output_layout", "2.8 validation_pending"])
-        return BatchPipelineResult(guide_steps=steps, batch=batch)
+        self._scanner = ProjectScanner()
+
+    def run(
+        self,
+        root: Path,
+        *,
+        target: str = "python",
+        mode: str = "dev",
+        run_exec: bool = False,
+        skip_batch_if_topology: bool = True,
+    ) -> BatchPipelineResult:
+        """
+        Parameters
+        ----------
+        skip_batch_if_topology:
+            When True (default), VIs already converted by TopologyConverter
+            are not re-codegen'd by BatchConverter. Set False to force a
+            full capability-path pass over every VI.
+        """
+        del mode  # reserved for ConversionMode wiring
+        root = root.resolve()
+        target_lang = TargetLanguage.PYTHON if target == "python" else TargetLanguage.C
+        ensure_guide_output_tree(self.output_dir)
+        steps = ["2.1 scan"]
+
+        # Prefer on-disk extract cache; empty cache still builds a path-only graph.
+        pseudo_cache = load_pseudo_cache(pseudo_dir(self.output_dir))
+        dep_graph = self._scanner.scan(root, pseudocode_cache=pseudo_cache or None)
+        steps.append("2.2 pseudo_batch")
+        steps.append("2.3 dependency_graph")
+
+        ensure_reports_dir(self.output_dir)
+        dep_report = {
+            "project_vi_count": len(dep_graph.project_vi_paths),
+            "library_vi_count": len(dep_graph.library_vi_paths),
+            "levels": {str(k): v for k, v in dep_graph.levels.items()},
+            "conversion_order": dep_graph.conversion_order,
+        }
+        (self.output_dir / "reports" / "dependency_graph.json").write_text(
+            json.dumps(dep_report, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        steps.append("2.4 sdk_init")
+        fetch_fn = None
+        if self.agent is not None:
+            fetch_fn = lambda p: self.agent.client.get_subvi_info(p, need_pic=False)
+        lib_pending = ensure_library_signatures(
+            dep_graph.library_vi_paths,
+            self.sdk,
+            fetch_fn=fetch_fn,
+        )
+        for lib_path in lib_pending:
+            steps.append(f"2.4 library_pending: {Path(lib_path).name}")
+        if lib_pending and not fetch_fn:
+            steps.append(f"2.4 library_pending_count: {len(lib_pending)}")
+
+        self.sdk.write_python_bundle(self.output_dir)
+        steps.append("2.5 convert_topology")
+
+        pseudo_by_path: dict[str, str] = {}
+        subvi_by_path: dict[str, str] = {}
+        for path, record in load_pseudo_records(pseudo_dir(self.output_dir)).items():
+            if record.get("pseudo"):
+                pseudo_by_path[path] = record["pseudo"]
+            if record.get("subvi_info"):
+                subvi_by_path[path] = record["subvi_info"]
+        pseudo_by_path, subvi_by_path = dedupe_pseudo_maps(pseudo_by_path, subvi_by_path)
+
+        converter = TopologyConverter(
+            output_dir=self.output_dir,
+            sdk=self.sdk,
+            ai_client=self._ai_client,
+        )
+        # use_fixture=False: only convert VIs with cached pseudo (no live LV).
+        # TopologyConverter writes progress.json every 10 VIs with live counts.
+        topo = converter.convert(
+            dep_graph,
+            pseudo_by_path,
+            subvi_cache=subvi_by_path,
+            use_fixture=False,
+            run_exec=run_exec,
+            skip_converted=True,
+        )
+
+        # Publish topology outputs so Batch resume / is_stale sees them.
+        registry = ConversionRegistry(self.output_dir, target_lang)
+        registered = register_topology_results(topo, registry, self.output_dir, target=target_lang)
+        sync_sdk_from_registry(self.sdk, registry)
+
+        batch_state = BatchStateStore(self.output_dir).load(str(root), target, str(self.output_dir))
+        mark_batch_state_from_topology(batch_state, topo)
+        BatchStateStore(self.output_dir).save(batch_state)
+
+        converted_index = ConvertedIndex.from_topology(topo)
+        skip_keys = converted_index.skip_keys_for_batch() if skip_batch_if_topology else set()
+
+        topo_report = {
+            "converted": len(topo.converted),
+            "reused": len(topo.reused),
+            "failed": topo.failed,
+            "skipped": topo.skipped,
+            "registry_registered": registered,
+        }
+        (self.output_dir / "reports" / "topology_convert.json").write_text(
+            json.dumps(topo_report, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        if topo.failed:
+            # Guide §7.4 — batch continues; failures listed for manual follow-up.
+            errors_path = self.output_dir / "errors.txt"
+            lines = [f"{path}\t{reason}" for path, reason in sorted(topo.failed.items())]
+            errors_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        steps.append("2.6 batch_convert_deduped")
+        # Prefer guide Kahn order so Batch and Topology agree on leaf-first.
+        order_paths = [Path(p) for p in dep_graph.conversion_order]
+        batch = self._converter.convert_folder(
+            root,
+            target_lang,
+            self.output_dir,
+            skip_path_keys=skip_keys,
+            order_paths=order_paths,
+        )
+
+        merge_stats = converted_index.merge_batch(batch)
+        merge_stats["registry_registered"] = registered
+        merge_stats["skip_keys"] = len(skip_keys)
+        (self.output_dir / "reports" / "merge_stats.json").write_text(
+            json.dumps(merge_stats, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        self.sdk.write_python_bundle(self.output_dir)
+        self.sdk.save(sdk_cache_dir(self.output_dir))
+
+        integration = run_integration_suite(self.output_dir, self.sdk, run_exec=run_exec)
+        write_integration_report(self.output_dir, integration)
+        steps.append("2.8 integration_validate" if integration.passed else "2.8 integration_failed")
+        if not sdk_bundle_complete(self.output_dir):
+            steps.append("2.8 sdk_bundle_incomplete")
+
+        return BatchPipelineResult(
+            guide_steps=steps,
+            batch=batch,
+            dependency_graph=dep_report,
+            topology=topo_report,
+            integration=integration.to_dict(),
+            merge_stats=merge_stats,
+        )

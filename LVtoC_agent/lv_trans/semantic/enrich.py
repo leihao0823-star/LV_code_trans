@@ -11,6 +11,7 @@ from ..ast.models import OpKind, VI_AST
 from ..graph.interface_parser import parse_interface
 from ..ir.types import TerminalDirection
 from ..sdk.library import ParamSignature, SDKLibrary, SubVISignature
+from .rule_frontend import SemanticBinding
 
 _TER_RE = re.compile(r"^ter_[0-9A-Fa-f]+$")
 
@@ -102,6 +103,22 @@ class SemanticAnalyzer:
         for ctl, label in label_by_ctl.items():
             semantics.setdefault(ctl, self._sanitize(label))
         return semantics
+
+    def apply_semantic_bindings(
+        self,
+        var_semantics: dict[str, str],
+        bindings: list[SemanticBinding],
+    ) -> dict[str, str]:
+        """Merge AI/rule semantic bindings over rule-based ``trace_variables`` output."""
+        merged = dict(var_semantics)
+        for binding in bindings:
+            if not binding.semantic_name:
+                continue
+            key = binding.id
+            if _TER_RE.match(key) or key.startswith("ctl_"):
+                if binding.confidence >= 0.55:
+                    merged[key] = self._sanitize(binding.semantic_name)
+        return merged
 
     def enrich(
         self,

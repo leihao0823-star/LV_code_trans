@@ -21,12 +21,19 @@ def main() -> int:
     ap.add_argument("vi_path", type=Path)
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "output" / "m1_pipeline")
     ap.add_argument("--no-fixture", action="store_true")
+    ap.add_argument("--exec", action="store_true", help="Run generated module (section 1.10)")
+    ap.add_argument("--no-ir", action="store_true", help="Skip IR JSON export")
     ap.add_argument("--sdk-dir", type=Path, default=None)
     args = ap.parse_args()
 
     sdk = SDKLibrary.load(args.sdk_dir) if args.sdk_dir and args.sdk_dir.is_dir() else SDKLibrary()
     pipe = SingleVIPipeline(output_dir=args.output, sdk=sdk)
-    result = pipe.run(args.vi_path.resolve(), use_fixture=not args.no_fixture)
+    result = pipe.run(
+        args.vi_path.resolve(),
+        use_fixture=not args.no_fixture,
+        run_exec=args.exec,
+        export_ir=not args.no_ir,
+    )
 
     print(json.dumps(
         {

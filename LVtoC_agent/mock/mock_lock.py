@@ -1,7 +1,7 @@
 import hashlib
 import winreg
 
-SERIAL = "L1HF49303G7CA3E2A99_6ADE_44F2_AEC9_0438614E14DD"
+SERIAL = "07E1311_OB1E165807A9E773A2_CDCA_4D9B_A0F9_03384C72B44E"
 
 def md5(s: str) -> str:
     return hashlib.md5(s.encode()).hexdigest()

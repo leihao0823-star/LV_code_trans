@@ -65,6 +65,7 @@ def build_ir_from_enriched(
         body=body,
         scc_strategy=scc_strategy,
         ir_version=3,
+        pseudo_source=pseudo or "",
     )
 
 

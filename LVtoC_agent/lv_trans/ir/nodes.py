@@ -66,5 +66,6 @@ class IrModule:
     semantic_confidence: float = 0.0
     capability_strategy: str = "standard"
     pseudo_params: list[str] = field(default_factory=list)
+    pseudo_source: str = ""
     extraction_source: str = "vi_advisor"
     semantic_bindings: list[Any] = field(default_factory=list)

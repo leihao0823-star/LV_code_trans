@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import keyword
 from dataclasses import dataclass
 
 from ..ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
@@ -101,4 +102,7 @@ def infer_type_from_literal(value: str) -> LvType:
 
 
 def _sanitize_name(name: str) -> str:
-    return name.replace(" ", "_").lower()
+    n = name.lstrip("_").replace(" ", "_").lower()
+    if keyword.iskeyword(n):
+        n = f"{n}_"
+    return n

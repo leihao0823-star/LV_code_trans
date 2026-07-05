@@ -1,4 +1,7 @@
-"""Output directory layout — code vs JSON reports vs intermediate cache."""
+"""输出目录布局（指南 §5.5 / §6.2）。
+
+vi_modules/ 与 sdk/ 为交付物；.lv_trans/ 为中间缓存；reports/ 为人类可读报告。
+"""
 
 from __future__ import annotations
 
@@ -65,3 +68,42 @@ def ensure_reports_dir(output_dir: Path) -> Path:
     path = reports_dir(output_dir)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def vi_modules_dir(output_dir: Path) -> Path:
+    """Per-VI Python modules (guide §5.5)."""
+    return output_dir / "vi_modules"
+
+
+def sdk_output_dir(output_dir: Path) -> Path:
+    """Shared sdk package (enums / dataclasses / helpers)."""
+    return output_dir / "sdk"
+
+
+def tests_dir(output_dir: Path) -> Path:
+    """Generated integration tests directory."""
+    return output_dir / "tests"
+
+
+def guide_ir_dir(output_dir: Path) -> Path:
+    """IR JSON export — required input for M4 multi-backend."""
+    return output_dir / "ir"
+
+
+def sdk_cache_dir(output_dir: Path) -> Path:
+    """Cross-project SDK persistence (guide §6.2)."""
+    return output_dir / "sdk_cache"
+
+
+def ensure_guide_output_tree(output_dir: Path) -> None:
+    """Create §5.5 tree so writers never race on missing parents."""
+    for fn in (
+        vi_modules_dir,
+        sdk_output_dir,
+        tests_dir,
+        guide_ir_dir,
+        reports_dir,
+        pseudo_dir,
+    ):
+        fn(output_dir).mkdir(parents=True, exist_ok=True)
+    (tests_dir(output_dir) / "__init__.py").touch(exist_ok=True)

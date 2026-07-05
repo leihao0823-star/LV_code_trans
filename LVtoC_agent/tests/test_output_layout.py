@@ -18,6 +18,22 @@ def test_reports_separate_from_code():
     assert report_path(run, "metrics.json") == run / "reports" / "metrics.json"
 
 
+def test_guide_output_layout(tmp_path):
+    from lv_trans.output_layout import (
+        ensure_guide_output_tree,
+        guide_ir_dir,
+        sdk_output_dir,
+        tests_dir,
+        vi_modules_dir,
+    )
+
+    ensure_guide_output_tree(tmp_path)
+    assert vi_modules_dir(tmp_path).is_dir()
+    assert sdk_output_dir(tmp_path).is_dir()
+    assert tests_dir(tmp_path).is_dir()
+    assert guide_ir_dir(tmp_path).is_dir()
+
+
 def test_resolve_report_legacy_fallback(tmp_path):
     legacy = tmp_path / "metrics.json"
     legacy.write_text("{}", encoding="utf-8")

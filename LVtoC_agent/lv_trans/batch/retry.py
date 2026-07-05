@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Callable, TypeVar
 
+from ..common.exceptions import ExtractError
+
 T = TypeVar("T")
 
 RETRYABLE_KEYWORDS = (
@@ -20,6 +22,8 @@ RETRYABLE_KEYWORDS = (
 
 
 def is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, ExtractError):
+        return exc.retryable
     msg = str(exc).lower()
     return any(k in msg for k in RETRYABLE_KEYWORDS)
 

@@ -79,6 +79,81 @@ class SDKLibrary:
         key = str(Path(path).resolve()).lower()
         self.converted_functions[key] = ir
         self.converted_python[key] = code
+        sig = self._ir_to_signature(path, ir)
+        self.subvi_signatures[key] = sig
+
+    def merge_enum(self, enum_name: str, variants: dict[str, int]) -> str:
+        """Guide §6.3 — union variants when new definition is a superset."""
+        if enum_name not in self.enums:
+            self.enums[enum_name] = dict(variants)
+            return enum_name
+        existing = self.enums[enum_name]
+        if all(existing.get(k) == v for k, v in variants.items()):
+            return enum_name
+        if all(k in existing and existing[k] == v for k, v in variants.items()):
+            merged = dict(existing)
+            for k, v in variants.items():
+                if k not in merged:
+                    merged[k] = v
+            self.enums[enum_name] = merged
+            return enum_name
+        return self.get_or_create_enum(enum_name, list(variants.keys()), list(variants.values()))
+
+    def export_enums_py(self) -> str:
+        lines: list[str] = []
+        for enum_name, variants in sorted(self.enums.items()):
+            lines.append(f"class {enum_name}:")
+            for variant_name, value in variants.items():
+                safe = (
+                    variant_name.upper()
+                    .replace(" ", "_")
+                    .replace("(", "")
+                    .replace(")", "")
+                    .replace(":", "_")
+                )
+                safe = "".join(c if c.isalnum() or c == "_" else "_" for c in safe) or "VALUE"
+                lines.append(f"    {safe} = {value}")
+            lines.append("")
+        return "\n".join(lines)
+
+    def export_clusters_py(self) -> str:
+        lines = [
+            "from dataclasses import dataclass, field",
+            "from typing import Any, Dict, List, Optional",
+            "",
+        ]
+        for cluster_name, fields in sorted(self.clusters.items()):
+            lines.append("@dataclass")
+            lines.append(f"class {cluster_name}:")
+            if not fields:
+                lines.append("    pass")
+            else:
+                for field_name, field_type in fields.items():
+                    py_type = self._type_name_to_python(field_type)
+                    default = self._default_for_type_name(field_type)
+                    safe_name = field_name.replace(" ", "_").replace("(", "").replace(")", "")
+                    lines.append(f"    {safe_name}: {py_type} = {default}")
+            lines.append("")
+        return "\n".join(lines)
+
+    def export_helpers_py(self) -> str:
+        lines: list[str] = []
+        for vi_path in sorted(self.helper_functions):
+            lines.append(f"# 对应子VI: {vi_path}")
+            lines.append(self.helper_functions[vi_path])
+            lines.append("")
+        return "\n".join(lines)
+
+    def write_python_bundle(self, output_root: str | Path) -> Path:
+        """Guide §5.5 step 2.7 — sdk/__init__.py + enums + dataclasses + helpers."""
+        sdk_dir = Path(output_root) / "sdk"
+        sdk_dir.mkdir(parents=True, exist_ok=True)
+        (sdk_dir / "__init__.py").write_text('"""Shared SDK for converted LabVIEW VIs."""\n', encoding="utf-8")
+        (sdk_dir / "enums.py").write_text(self.export_enums_py() or "pass\n", encoding="utf-8")
+        (sdk_dir / "dataclasses.py").write_text(self.export_clusters_py() or "pass\n", encoding="utf-8")
+        (sdk_dir / "helpers.py").write_text(self.export_helpers_py() or "pass\n", encoding="utf-8")
+        self.save(sdk_dir)
+        return sdk_dir
 
     def save(self, directory: str | Path) -> None:
         root = Path(directory)
@@ -118,7 +193,48 @@ class SDKLibrary:
             sdk.enums = json.loads((root / "enums.json").read_text(encoding="utf-8"))
         if (root / "clusters.json").exists():
             sdk.clusters = json.loads((root / "clusters.json").read_text(encoding="utf-8"))
+        helper_path = root / "helper_functions.py"
+        if helper_path.exists():
+            sdk.helper_functions["__bundle__"] = helper_path.read_text(encoding="utf-8")
+        conv = root / "converted_functions"
+        if conv.is_dir():
+            for fp in conv.glob("*.json"):
+                try:
+                    ir = json.loads(fp.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError):
+                    continue
+                key = fp.stem.lower()
+                sdk.converted_functions[key] = ir
         return sdk
+
+    @staticmethod
+    def _type_name_to_python(type_name: str) -> str:
+        mapping = {
+            "I32": "int",
+            "I64": "int",
+            "U16": "int",
+            "F64": "float",
+            "BOOL": "bool",
+            "STRING": "str",
+            "PATH": "str",
+            "ARRAY": "list",
+            "ANY": "Any",
+        }
+        return mapping.get((type_name or "ANY").upper(), "Any")
+
+    @staticmethod
+    def _default_for_type_name(type_name: str) -> str:
+        mapping = {
+            "I32": "0",
+            "I64": "0",
+            "U16": "0",
+            "F64": "0.0",
+            "BOOL": "False",
+            "STRING": '""',
+            "PATH": '""',
+            "ARRAY": "field(default_factory=list)",
+        }
+        return mapping.get((type_name or "ANY").upper(), "None")
 
     @staticmethod
     def _sanitize(label: str) -> str:

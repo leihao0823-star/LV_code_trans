@@ -50,12 +50,24 @@ def is_scaffold_line(line: str) -> bool:
     return False
 
 
-def build_control_map(body: list[IrNode], terminals: list[Terminal] | None = None) -> dict[str, str]:
+def build_control_map(
+    body: list[IrNode],
+    terminals: list[Terminal] | None = None,
+    *,
+    pseudo: str = "",
+) -> dict[str, str]:
     """Map ctl_Foo / ctl_Foo.t to snake_case names from front-panel labels."""
     mapping: dict[str, str] = {}
     label_by_ctl: dict[str, str] = {}
+    line_sources: list[str] = []
     for node in body:
-        line = node.source_line or ""
+        line = node.source_line or node.attrs.get("text") or ""
+        if line:
+            line_sources.append(line)
+    if pseudo:
+        line_sources.extend(pseudo.splitlines())
+
+    for line in line_sources:
         if "panel.add" not in line:
             continue
         m = re.match(r"(ctl_\w+)=panel\.add\w+\(", line)
@@ -80,6 +92,15 @@ def build_control_map(body: list[IrNode], terminals: list[Terminal] | None = Non
                     mapping[ctl] = pname
                     mapping[f"{ctl}.t"] = pname
                     break
+        for term in terminals:
+            pname = _param_name(term.name)
+            for ctl, label in label_by_ctl.items():
+                if _sanitize(label) == pname or label.replace(" ", "_").lower() == pname:
+                    mapping[ctl] = pname
+                    mapping[f"{ctl}.t"] = pname
+            ctl_key = f"ctl_{term.name.replace(' ', '_')}"
+            mapping.setdefault(ctl_key, pname)
+            mapping.setdefault(f"{ctl_key}.t", pname)
     return mapping
 
 
@@ -105,6 +126,7 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
         _translate_index_array_rows,
         _translate_index_array_none,
         _translate_stack_array,
+        _translate_vilogic_select,
     ):
         out = fn(s)
         if out:
@@ -330,8 +352,20 @@ def _translate_viarray(s: str) -> str:
     return s
 
 
+def _translate_vilogic_select(s: str) -> list[str] | None:
+    m = re.match(
+        r"^(\w+)\s*=\s*vilogic\.Select\(([^,]+),\s*([^,]+),\s*([^)]+)\)\s*$",
+        s.strip(),
+    )
+    if not m:
+        return None
+    tgt, cond, when_true, when_false = m.groups()
+    return [f"{tgt} = ({when_true.strip()} if {cond.strip()} else {when_false.strip()})"]
+
+
 def _translate_vimath(s: str) -> str:
-    s = re.sub(r"\bvimath\.(sqrt|sin|cos|tan|log|exp|pow|abs)\b", r"math.\1", s)
+    s = re.sub(r"\b(?:vimath|math)\.abs\b", "abs", s)
+    s = re.sub(r"\bvimath\.(sqrt|sin|cos|tan|log|exp|pow)\b", r"math.\1", s)
     return s
 
 

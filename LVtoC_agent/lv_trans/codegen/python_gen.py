@@ -201,7 +201,11 @@ class PythonGenerator(BaseGenerator):
     def _body_lines(self, module: IrModule, indent: int, subvis: list[ConvertedVI] | None = None) -> list[str]:
         subvis = subvis or []
         callee_map = {Path(r.vi_path).stem: r.function_name for r in subvis}
-        control_map = build_control_map(module.body, module.terminals)
+        control_map = build_control_map(
+            module.body,
+            module.terminals,
+            pseudo=module.pseudo_source,
+        )
         output_bindings = {src: name for src, name in find_output_bindings(module.body, control_map, module.terminals)}
         pad = "    " * indent
         lines: list[str] = []

@@ -6,9 +6,11 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..ai.client import AiClient
 from ..ai.semantic_adapter import make_ai_semantic_fn
+from ..ai.service import resolve_ai_client
 from ..bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
+from ..bridge.extract_guard import check_after_extract, check_before_extract
+from ..common.exceptions import ExtractError, ExtractErrorCode
 from ..capability.strategy import ConversionStrategy, PipelineStage, build_vi_plan
 from ..codegen import generate_from_ir
 from ..compat import normalize_advisor_output, parse_raw_output
@@ -125,10 +127,10 @@ class BatchConverter:
         self.resume = resume if config is None else config.resume
         self.max_retries = max_retries if config is None else config.max_retries
         self.run_golden = run_golden if config is None else config.run_golden
-        self.ai_client = AiClient()
         if config is not None:
             use_ai = config.use_ai
-        self.use_ai = self.ai_client.enabled if use_ai is None else use_ai
+        self.ai_client = resolve_ai_client(use_ai=use_ai)
+        self.use_ai = self.ai_client.enabled if use_ai is None else bool(use_ai)
         self._ai_fn = make_ai_semantic_fn(self.ai_client) if self.use_ai else None
         self.mode = config.mode if config is not None else ConversionMode.DEV
         self.metrics = MetricsCollector()
@@ -140,10 +142,22 @@ class BatchConverter:
         output_dir: Path,
         *,
         recursive: bool = True,
+        skip_path_keys: set[str] | None = None,
+        order_paths: list[Path] | None = None,
     ) -> BatchResult:
+        """
+        Parameters
+        ----------
+        skip_path_keys:
+            Lowercased resolved paths already converted (e.g. by TopologyConverter).
+            Skipped at extract and codegen — recorded as REUSED, no LabVIEW call.
+        order_paths:
+            Preferred conversion order (guide Kahn order). Remaining VIs append.
+        """
         folder = folder.resolve()
         output_dir = output_dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
+        skip_path_keys = skip_path_keys or set()
 
         state_store = BatchStateStore(output_dir)
         batch_state = state_store.load(str(folder), target.value, str(output_dir))
@@ -159,9 +173,34 @@ class BatchConverter:
         pseudo_by_path: dict[str, str] = {}
         subvi_by_path: dict[str, str] = {}
         plans: dict[str, object] = {}
+        # Paths already counted as REUSED (topology or resume) — skip codegen loop.
+        already_recorded: set[str] = set()
 
         for vi_path in index.all_paths():
+            path_key = str(vi_path).lower()
             task = batch_state.get(vi_path)
+
+            # Topology / SDK already produced this VI — no extract, no codegen.
+            if path_key in skip_path_keys:
+                rec = registry.get_by_path(vi_path)
+                item = BatchItemResult(
+                    vi_path=str(vi_path),
+                    status=TaskStatus.REUSED.value,
+                    source_file=rec.source_file if rec else "",
+                    message="skipped — converted by TopologyConverter",
+                    attempts=task.attempts,
+                )
+                result.items.append(item)
+                self._tally_result(result, TaskStatus.REUSED.value)
+                task.touch(
+                    status=TaskStatus.REUSED.value,
+                    source_file=item.source_file,
+                    message=item.message,
+                )
+                state_store.save(batch_state)
+                already_recorded.add(path_key)
+                continue
+
             if self.resume and not self.force and batch_state.is_done(vi_path):
                 rec = registry.get_by_path(vi_path)
                 status = task.status
@@ -173,6 +212,7 @@ class BatchConverter:
                     attempts=task.attempts,
                 ))
                 self._tally_result(result, status)
+                already_recorded.add(path_key)
                 continue
 
             t0 = self.metrics.begin_vi()
@@ -199,7 +239,6 @@ class BatchConverter:
                 self.metrics.end_vi(t0)
                 continue
 
-            path_key = str(vi_path).lower()
             pseudo_by_path[path_key] = extract["pseudo"]
             subvi_by_path[path_key] = extract["subvi_info"]
             extract_sources = getattr(self, "_extract_sources", {})
@@ -211,7 +250,14 @@ class BatchConverter:
         graph = build_dependency_graph_from_subvi(index, subvi_by_path)
         scc_groups = find_scc_groups(graph, index, pseudo_by_path)
         scc_map = {str(p).lower(): g.group_id for g in scc_groups for p in g.vi_paths}
-        order = flatten_layers(topological_layers(graph, index, scc_groups))
+        if order_paths is not None:
+            order = [Path(p).resolve() for p in order_paths if str(Path(p).resolve()).lower() in pseudo_by_path]
+            seen_order = {str(p).lower() for p in order}
+            for vi_path in index.all_paths():
+                if str(vi_path).lower() not in seen_order and str(vi_path).lower() in pseudo_by_path:
+                    order.append(vi_path)
+        else:
+            order = flatten_layers(topological_layers(graph, index, scc_groups))
 
         lang_dir = code_dir(output_dir, target)
         lang_dir.mkdir(parents=True, exist_ok=True)
@@ -219,6 +265,9 @@ class BatchConverter:
 
         for vi_path in order:
             path_key = str(vi_path).lower()
+            # Already REUSED during extract (topology skip / resume).
+            if path_key in already_recorded:
+                continue
             if path_key not in pseudo_by_path:
                 continue
 
@@ -562,14 +611,33 @@ class BatchConverter:
         )
 
     def _extract_one(self, vi_path, target, output_dir, registry):
+        pre = check_before_extract(Path(vi_path))
+        if not pre.ok and pre.error is not None:
+            self._save_extract_record(
+                output_dir, vi_path, "", "", "failed", errors=[pre.error.message],
+            )
+            raise pre.error
+
         if not self.force:
             rec = registry.get_by_path(vi_path)
             if rec and rec.pseudo_file and Path(rec.pseudo_file).exists():
                 cached = self._load_extract_record(Path(rec.pseudo_file))
                 if cached:
+                    post = check_after_extract(Path(vi_path), cached.get("pseudo", ""))
+                    if not post.ok and post.error is not None:
+                        raise post.error
                     return {**cached, "extraction_source": "cache"}
         task = ConversionTask(vi_path=vi_path, target=target, output_dir=output_dir)
         extract = self.agent.extract(task)
+        post = check_after_extract(
+            Path(vi_path), extract.pseudo_code, errors=extract.errors,
+        )
+        if not post.ok and post.error is not None:
+            self._save_extract_record(
+                output_dir, vi_path, "", extract.subvi_info, "failed",
+                errors=[post.error.message, *extract.errors],
+            )
+            raise post.error
         if extract.pseudo_code:
             self._save_extract_record(
                 output_dir, vi_path, extract.pseudo_code, extract.subvi_info, "vi_advisor",
@@ -592,7 +660,11 @@ class BatchConverter:
             output_dir, vi_path, "", extract.subvi_info, "failed",
             errors=extract.errors,
         )
-        raise RuntimeError(detail)
+        raise ExtractError(
+            code=ExtractErrorCode.LV_EMPTY_RESULT,
+            message=detail,
+            vi_path=str(vi_path),
+        )
 
     def _load_extract_record(self, path: Path) -> dict[str, str] | None:
         if not path.exists():

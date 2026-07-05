@@ -11,6 +11,9 @@ class ExtractErrorCode(str, Enum):
     LV_1099 = "LV_1099"
     LV_PASSWORD = "LV_PASSWORD"
     LV_EMPTY_RESULT = "LV_EMPTY_RESULT"
+    LV_BROKEN = "LV_BROKEN"
+    VI_NOT_FOUND = "VI_NOT_FOUND"
+    MISSING_DEPENDENCY = "MISSING_DEPENDENCY"
     COM_TIMEOUT = "COM_TIMEOUT"
     COM_DISCONNECTED = "COM_DISCONNECTED"
     UNKNOWN = "UNKNOWN"
@@ -21,6 +24,9 @@ _ERROR_POLICY: dict[ExtractErrorCode, dict[str, bool]] = {
     ExtractErrorCode.LV_1099: {"retryable": False, "recoverable": True, "session_valid": True},
     ExtractErrorCode.LV_PASSWORD: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.LV_EMPTY_RESULT: {"retryable": True, "recoverable": True, "session_valid": True},
+    ExtractErrorCode.LV_BROKEN: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.VI_NOT_FOUND: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.MISSING_DEPENDENCY: {"retryable": False, "recoverable": True, "session_valid": True},
     ExtractErrorCode.COM_TIMEOUT: {"retryable": False, "recoverable": False, "session_valid": False},
     ExtractErrorCode.COM_DISCONNECTED: {"retryable": True, "recoverable": False, "session_valid": False},
     ExtractErrorCode.UNKNOWN: {"retryable": False, "recoverable": False, "session_valid": True},
@@ -93,4 +99,38 @@ class PasswordProtectedError(ExtractError):
             code=ExtractErrorCode.LV_PASSWORD,
             message=message,
             vi_path=vi_path,
+        )
+
+
+class ViBrokenError(ExtractError):
+    def __init__(self, message: str, *, vi_path: str = "") -> None:
+        super().__init__(
+            code=ExtractErrorCode.LV_BROKEN,
+            message=message,
+            vi_path=vi_path,
+        )
+
+
+class ViNotFoundError(ExtractError):
+    def __init__(self, message: str, *, vi_path: str = "") -> None:
+        super().__init__(
+            code=ExtractErrorCode.VI_NOT_FOUND,
+            message=message,
+            vi_path=vi_path,
+        )
+
+
+class MissingDependencyError(ExtractError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        vi_path: str = "",
+        missing_paths: list[str] | None = None,
+    ) -> None:
+        super().__init__(
+            code=ExtractErrorCode.MISSING_DEPENDENCY,
+            message=message,
+            vi_path=vi_path,
+            details={"missing_paths": missing_paths or []},
         )

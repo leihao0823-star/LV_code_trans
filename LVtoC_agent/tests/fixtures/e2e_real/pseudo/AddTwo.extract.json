@@ -1,0 +1,5 @@
+{
+  "vi_path": "tests/fixtures/e2e_real/AddTwo.vi",
+  "pseudo": "from viscriptpy import *\nVI=vi.VI(\"AddTwo.vi\")\npanel=VI.panel\nctl_a=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=False,label=\"A\")\nctl_b=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=False,label=\"B\")\nctl_sum=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=True,label=\"Sum\")\nter_001=ctl_a.t+ctl_b.t\nctl_sum.t=ter_001\nVI.connectorPane.connectControls([ctl_a,ctl_b,ctl_sum])\nVI.save()\n",
+  "subvi_info": "#Description#\nAdd two numbers\n#Function Prototype#\n_sum = vibridge.subvi(r\"AddTwo.vi\", a, b)\n#Call Example#\n```python\nctl_a=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=False,label=\"A\")\nctl_b=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=False,label=\"B\")\nctl_sum=panel.addNumericControl(data=0.0,dtype=\"F64\",is_indicator=True,label=\"Sum\")\n```\nInputs:\n  a (Double)\n  b (Double)\nOutputs:\n  Sum (Double)\n"
+}

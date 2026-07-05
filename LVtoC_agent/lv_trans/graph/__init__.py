@@ -8,16 +8,20 @@ from .dependency import (
 )
 from .discovery import ViIndex, discover_vis
 from .interface_parser import ViInterface, parse_interface
+from .project_scanner import GuideDependencyGraph, ProjectScanner, VINode
 from .scc_strategy import ClassifiedScc, SccStrategy, classify_scc_group
 from .subvi_parser import ParsedSubvi, parse_subvi_info
 
 __all__ = [
     "CallGraph",
     "ClassifiedScc",
+    "GuideDependencyGraph",
     "ParsedSubvi",
+    "ProjectScanner",
     "SccStrategy",
     "ViIndex",
     "ViInterface",
+    "VINode",
     "build_dependency_graph_from_subvi",
     "classify_scc_group",
     "discover_vis",

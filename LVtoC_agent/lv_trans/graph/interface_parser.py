@@ -101,17 +101,20 @@ def _enrich_terminals_from_call_example(text: str, terminals: list[Terminal]) ->
         m = re.match(r"(ctl_\w+)=panel\.(add\w+)\((.*)\)\s*$", line.strip())
         if not m:
             continue
-        ctl, _, args = m.groups()
+        ctl, add_kind, args = m.groups()
         label_m = re.search(r'label="([^"]*)"', args)
         label = label_m.group(1).strip() if label_m else ""
         dim_m = re.search(r"dim=(\d+)", args)
         dtype_m = re.search(r'dtype="([^"]*)"', args)
-        dim = int(dim_m.group(1)) if dim_m else 1
         dtype = (dtype_m.group(1) if dtype_m else "double").lower()
         is_output = re.search(r"is_indicator\s*=\s*True", args, re.I) is not None
 
         elem_kind = _LV_TYPE_MAP.get(dtype, LvTypeKind.DBL)
-        lv_type = _nested_array_type(dim, LvType(kind=elem_kind))
+        if "addArray" in add_kind or dim_m is not None:
+            dim = int(dim_m.group(1)) if dim_m else 1
+            lv_type = _nested_array_type(dim, LvType(kind=elem_kind))
+        else:
+            lv_type = LvType(kind=elem_kind)
 
         term = _match_terminal(ctl, label, terminals, prefer_output=is_output)
         if term:
