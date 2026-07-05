@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import ViInterface, format_connector_doc
+from ..graph.terminal_merge import output_terminal_names_from_pseudo
 from ..lowering.report import LoweringReport, UnsupportedEntry, classify_unlowered
 from ..lowering.rules.subvi import try_lower_subvi_call
 from ..lowering.symbols import (
@@ -23,7 +24,7 @@ from ..ir.nodes import IrModule, IrNodeKind
 from ..ir.types import TerminalDirection
 from ..registry import ConvertedVI
 from ..types.naming import vi_to_function_name
-from ..types.type_system import python_type_annotation, terminal_to_python
+from ..types.type_system import python_type_annotation, terminal_py_name, terminal_to_python
 from .base import BaseGenerator
 from .viscript import (
     apply_output_var_names,
@@ -119,27 +120,38 @@ class PythonGenerator(BaseGenerator):
             for line in body_lines:
                 s = line.strip()
                 if s.startswith("return ") and "," in s:
-                    parts = s[len("return ") :].split(",")
+                    parts = [p.strip() for p in s[len("return ") :].split(",")]
                     n = len(parts)
                     if n >= 2:
                         if len(outs) >= n:
                             ann = ", ".join(python_type_annotation(t.lv_type) for t in outs[:n])
                         else:
-                            ann = ", ".join(["float"] * n)
+                            ann = ", ".join(self._annotation_for_py_name(p, module.terminals) for p in parts)
                         return f" -> tuple[{ann}]"
         if not outs:
+            pseudo_outs = output_terminal_names_from_pseudo(module.pseudo_source or "")
+            if len(pseudo_outs) >= 2:
+                ann = ", ".join(self._annotation_for_py_name(n, module.terminals) for n in pseudo_outs)
+                return f" -> tuple[{ann}]"
             return ""
         if len(outs) == 1:
             return f" -> {python_type_annotation(outs[0].lv_type)}"
         parts = ", ".join(python_type_annotation(t.lv_type) for t in outs)
         return f" -> tuple[{parts}]"
 
+    @staticmethod
+    def _annotation_for_py_name(name: str, terminals: list) -> str:
+        for t in terminals:
+            if terminal_py_name(t) == name:
+                return python_type_annotation(t.lv_type)
+        return "Any"
+
     def _param_strings(self, module: IrModule) -> list[str]:
-        if module.pseudo_params:
-            return list(module.pseudo_params)
         inputs = [t for t in module.terminals if t.direction == TerminalDirection.INPUT]
         if inputs:
             return [terminal_to_python(t) for t in inputs]
+        if module.pseudo_params:
+            return list(module.pseudo_params)
         return [
             terminal_to_python(t)
             for t in module.terminals

@@ -25,7 +25,7 @@ _TYPE_TABLE: dict[LvTypeKind, TargetType] = {
     LvTypeKind.PATH: TargetType("str", "const char*", "PathBuf"),
     LvTypeKind.VARIANT: TargetType("Any", "void*", "serde_json::Value"),
     LvTypeKind.ARRAY: TargetType("list", "void*", "Vec"),
-    LvTypeKind.CLUSTER: TargetType("dataclass", "struct", "struct"),
+    LvTypeKind.CLUSTER: TargetType("dict", "struct", "struct"),
     LvTypeKind.ENUM: TargetType("Enum", "int32_t", "i32"),
     LvTypeKind.UNKNOWN: TargetType("Any", "double", "f64"),
 }

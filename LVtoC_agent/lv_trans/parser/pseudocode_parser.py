@@ -9,7 +9,10 @@ from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
 
 _SUBVI_RE = re.compile(r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']", re.I)
 _CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I)
-_CTL_NAME_RE = re.compile(r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster)\(", re.I)
+_CTL_NAME_RE = re.compile(
+    r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl)\(",
+    re.I,
+)
 _IS_IND_RE = re.compile(r"is_indicator=(True|False)", re.I)
 _LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
 _DTYPE_RE = re.compile(r'dtype="([^"]*)"', re.I)
@@ -67,6 +70,12 @@ class PseudocodeParser:
             ctl_type = "Ring"
         elif ".addCluster(" in line:
             ctl_type = "Cluster"
+        elif ".addStringControl(" in line:
+            ctl_type = "String"
+        elif ".addBooleanControl(" in line:
+            ctl_type = "Boolean"
+        elif ".addArrayControl(" in line:
+            ctl_type = "Array"
         dtype_m = _DTYPE_RE.search(line)
         ctl = ControlNode(
             ctl_name=m.group(1),

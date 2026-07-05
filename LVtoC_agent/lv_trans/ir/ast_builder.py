@@ -9,6 +9,7 @@ from pathlib import Path
 from ..ast.models import OpKind, OpNode
 from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import parse_interface
+from ..graph.terminal_merge import merge_terminals
 from ..sdk.library import SDKLibrary
 from ..semantic.enrich import EnrichedVI_AST
 from ..types.naming import normalize_key, vi_to_function_name
@@ -46,7 +47,7 @@ def build_ir_from_enriched(
     iface = parse_interface(subvi_info)
     mode = detect_vi_mode(vi_path, pseudo, subvi_info)
 
-    terminals = iface.terminals
+    terminals = merge_terminals(iface.terminals, ast, pseudo=pseudo)
     if not terminals:
         terminals = _terminals_from_controls(ast)
 
@@ -148,6 +149,12 @@ def _dtype_to_lv(dtype: str) -> LvType:
         return LvType(kind=LvTypeKind.DBL)
     if d in ("i32", "int"):
         return LvType(kind=LvTypeKind.I32)
+    if d in ("string", "str"):
+        return LvType(kind=LvTypeKind.STRING)
+    if d in ("boolean", "bool"):
+        return LvType(kind=LvTypeKind.BOOLEAN)
+    if d in ("cluster",):
+        return LvType(kind=LvTypeKind.CLUSTER)
     return LvType(kind=LvTypeKind.UNKNOWN)
 
 
