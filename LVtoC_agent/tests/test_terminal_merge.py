@@ -50,6 +50,46 @@ def test_name_is_string():
     assert control_to_lv_type(ctl, "").kind == LvTypeKind.STRING
 
 
+def test_string_control_type_wins_over_numeric_dtype():
+    ctl = ControlNode(
+        ctl_name="ctl_conn",
+        label="connection",
+        control_type="String",
+        is_indicator=False,
+        dtype="double",
+    )
+    assert control_to_lv_type(ctl, "").kind == LvTypeKind.STRING
+
+
+def test_short_label_r_does_not_steal_info_cluster_type():
+    """Regression: label 'R' must not fuzzy-match inside FPGA_Process_Info_in."""
+    pseudo = (
+        'ctl_r=panel.addNumericControl(label="R",is_indicator=False,dtype="double")\n'
+        'ctl_info=panel.addNumericControl(label="FPGA_Process_Info_in",is_indicator=False)\n'
+        'ctl_name=panel.addNumericControl(label="Name",is_indicator=False)\n'
+        'ctl_sys=panel.addNumericControl(label="System_Info_in",is_indicator=False)\n'
+        'ctl_out=panel.addNumericControl(label="System_Info_out",is_indicator=True)\n'
+        'ctl_fpga_out=panel.addNumericControl(label="FPGA_Process_Info_out",is_indicator=True)\n'
+        "a,b=vicluster.NamedUnbundle(ctl_info.t,['EdgeIndex','ConnectionIndex'])\n"
+        "ter_a.connectTo(ctl_out.t)\n"
+        "ter_b.connectTo(ctl_fpga_out.t)\n"
+    )
+    subvi = (
+        "Inputs:\n  R (Double)\n  FPGA_Process_Info_in (Double)\n"
+        "  Name (Double)\n  System_Info_in (Double)\n"
+        "Outputs:\n  System_Info_out (Double)\n"
+    )
+    ast = _parse("Resistor.vi", pseudo)
+    merged = merge_terminals(parse_interface(subvi).terminals, ast, pseudo=pseudo)
+    import re
+
+    by_name = {re.sub(r"[^a-z0-9]", "", t.name.lower()): t for t in merged}
+    assert by_name["r"].lv_type.kind == LvTypeKind.DBL
+    assert by_name["fpgaprocessinfoin"].lv_type.kind == LvTypeKind.CLUSTER
+    assert by_name["name"].lv_type.kind == LvTypeKind.STRING
+    assert by_name["systeminfoin"].lv_type.kind == LvTypeKind.CLUSTER
+
+
 def test_codegen_signature_matches_dual_outputs(tmp_path):
     pseudo = (
         'ctl_fpga=panel.addNumericControl(label="FPGA_Process_Info_out",is_indicator=True)\n'
@@ -74,10 +114,41 @@ def test_codegen_signature_matches_dual_outputs(tmp_path):
     from lv_trans.codegen.python_gen import PythonGenerator
 
     src, _ = PythonGenerator().generate(module, [])
+    # 输出别名仍出现在 connector-pane docstring 中
     assert "fpga_process_info_out" in src
     assert "system_info_out" in src
     assert "name: str" in src
     assert "fpga_process_info: dict" in src
     assert "-> tuple[dict, dict]" in src or "-> tuple[" in src
-    assert "fpga_process_info_out, system_info_out" in src
-    assert "return" in src
+    # Tick 32 输入别名折叠：输出为输入的纯直通（connectTo 无变换），
+    # 故返回按输出顺序直接返回源输入值，而非中间输出别名变量。语义等价且更简。
+    assert "return name, fpga_process_info" in src
+
+
+def test_add_control_string_classname_is_str():
+    """vi_advisor emits panel.addControl(..., className='String Control')."""
+    pseudo = (
+        'ctl_Name=panel.addControl(data="",className="String Control (modern)",'
+        'position=(1,1),is_indicator=False,label="Name")\n'
+    )
+    subvi = "Inputs:\n  Name (Double)\n"
+    ast = _parse("Name.vi", pseudo)
+    merged = merge_terminals(parse_interface(subvi).terminals, ast, pseudo=pseudo)
+    name = next(t for t in merged if "name" in t.name.lower())
+    assert name.lv_type.kind == LvTypeKind.STRING
+
+
+def test_call_example_string_control_upgrades_dbl():
+    subvi = '''#Function Prototype#
+```python
+out=vibridge.subvi(r"x.vi",Name)
+```
+
+#Call Example#
+```python
+ctl_Name=panel.addControl(data="",className="String Control (modern)",is_indicator=False,label="Name")
+```
+'''
+    iface = parse_interface(subvi)
+    name = next(t for t in iface.terminals if "name" in t.name.lower())
+    assert name.lv_type.kind == LvTypeKind.STRING

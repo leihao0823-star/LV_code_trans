@@ -10,6 +10,8 @@ from .types import LvType, Terminal
 
 
 class IrNodeKind(str, Enum):
+    """IR operation taxonomy — drives codegen dispatch and structure passes."""
+
     MODULE = "module"
     FUNCTION = "function"
     CLASS = "class"
@@ -29,11 +31,22 @@ class IrNodeKind(str, Enum):
     ARRAY_INDEX = "array_index"
     UNSUPPORTED_INTRINSIC = "unsupported_intrinsic"
     COMMENT = "comment"
-    RAW = "raw"
+    RAW = "raw"  # opaque passthrough until a pass lowers it
 
 
 @dataclass
 class TypedIrNode:
+    """Single typed IR statement/expression with optional semantic overlay.
+
+    Attributes:
+        kind: Dispatch key for codegen / structure passes.
+        attrs: Kind-specific payload (callee, targets, fields, …).
+        children: Nested body for control-flow nodes.
+        source_line: Original pseudo for debug / RAW fallback.
+        result_type / operand_types: Type hints for backends.
+        semantic_name / description / confidence / algorithm: AI/rule enrichments.
+    """
+
     kind: IrNodeKind
     attrs: dict[str, Any] = field(default_factory=dict)
     children: list[TypedIrNode] = field(default_factory=list)
@@ -52,7 +65,22 @@ IrNode = TypedIrNode
 
 @dataclass
 class IrModule:
-    """Root typed IR unit for one VI."""
+    """Root typed IR unit for one VI (registry / codegen input).
+
+    Attributes:
+        vi_path / vi_name: Source identity.
+        mode: Detected VI pattern (function, state_machine, …).
+        terminals: Connector-pane I/O after merge.
+        callees: SubVI paths (from AST / call graph, not pseudo scraping).
+        body: Flattened or structured IR statements.
+        scc_strategy: Cycle-handling tag from dependency layer.
+        ir_version / semantic_version: Schema / enrichment epochs for stale checks.
+        domain_terms / semantic_confidence / capability_strategy: Pipeline routing.
+        pseudo_params / pseudo_source: Signature/debug aids; omitted from ir_hash payload.
+        extraction_source: Provenance (e.g. vi_advisor).
+        semantic_bindings: Optional overlay objects (not part of hash dict).
+    """
+
     vi_path: str
     vi_name: str
     mode: str

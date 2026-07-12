@@ -18,6 +18,11 @@ _TER_RE = re.compile(r"^ter_[0-9A-Fa-f]+$")
 
 @dataclass
 class ParamFix:
+    """Call-site vs SDK signature mismatch for one subVI arg/return slot.
+
+    ``need_swap`` / ``status`` drive later rewrite or manual_review — not silent rename.
+    """
+
     position: int
     pseudo_name: str
     signature_name: str
@@ -27,6 +32,8 @@ class ParamFix:
 
 @dataclass
 class ValidationReport:
+    """Accumulate subVI checks so the pipeline can surface review items."""
+
     subvi_checks: list[dict[str, Any]] = field(default_factory=list)
     connector_ok: bool = True
     manual_review: list[str] = field(default_factory=list)
@@ -34,6 +41,8 @@ class ValidationReport:
 
 @dataclass
 class EnrichedVI_AST:
+    """VI_AST plus param fixes / var names / validation for IR builders."""
+
     ast: VI_AST
     param_fixes: dict[str, list[ParamFix]] = field(default_factory=dict)
     var_semantics: dict[str, str] = field(default_factory=dict)
@@ -44,6 +53,7 @@ class SemanticAnalyzer:
     """Automatic subset of §4.2; AI hooks deferred to existing ai/semantic_adapter."""
 
     def verify_params(self, ast: VI_AST, sdk: SDKLibrary) -> tuple[dict[str, list[ParamFix]], ValidationReport]:
+        """Compare each SUBVI_CALL against SDK signatures; collect ParamFix + report."""
         fixes: dict[str, list[ParamFix]] = {}
         report = ValidationReport()
         for op in ast.operations:
@@ -66,7 +76,7 @@ class SemanticAnalyzer:
         return fixes, report
 
     def trace_variables(self, ast: VI_AST, sdk: SDKLibrary) -> dict[str, str]:
-        """Rule-based naming: ctl labels, unbundle fields, subvi returns."""
+        """Rule-based naming: ctl labels, unbundle fields, subvi returns → ter_* map."""
         semantics: dict[str, str] = {}
         label_by_ctl = {c.ctl_name: c.label for c in ast.all_controls() if c.label}
 
@@ -129,6 +139,7 @@ class SemanticAnalyzer:
         *,
         report: ValidationReport | None = None,
     ) -> EnrichedVI_AST:
+        """Attach enum/cluster SDK names on panel controls, then wrap EnrichedVI_AST."""
         for ctrl in ast.all_controls():
             if ctrl.control_type == "Ring" and ctrl.label:
                 names = ctrl.attrs.get("ring_names") or []
@@ -149,6 +160,7 @@ class SemanticAnalyzer:
 
     @staticmethod
     def parse_subvi_signature(path: str, subvi_info: str) -> SubVISignature:
+        """Bridge get_subvi_info text → SDK SubVISignature for verify_params."""
         iface = parse_interface(subvi_info)
         params = [
             ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value, is_indicator=False)

@@ -1,3 +1,5 @@
+"""增量构建 registry：哈希版本、ConvertedVI 缓存、SDK 桥接。"""
+
 from .hashing import (
     COMPAT_VERSION,
     GENERATOR_VERSION,

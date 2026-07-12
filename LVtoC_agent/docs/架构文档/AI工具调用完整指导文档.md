@@ -4,6 +4,7 @@
 | 版本 | 日期 | 修改人 | 修改说明 |
 |------|------|--------|----------|
 | V1.0 | 2025-01-22 | AI Assistant | 初始版本，完整描述工具调用机制 |
+| V1.1 | 2026-07-11 | AI Assistant | 修正正则/命令转义错误；补齐附录缺失的3个工具Schema；统一目录分隔符说明；补充工作流步骤2.6；错误分类增加空结果与COM会话失效两类 |
 
 ---
 
@@ -44,6 +45,7 @@ AI助手采用**函数调用（Function Calling）**机制，这是一种标准�
 | `create_folder` | 创建文件夹 | `name_or_relative_path` | 低 |
 | `get_file_text` | 读取文件内容 | `filename` | 低 |
 | `get_vis_of_a_folder` | 列出文件夹下VI | `folder` | 中 |
+| `get_labview_example_folder` | 获取LabVIEW范例目录根路径 | （无参数） | 低 |
 
 ---
 
@@ -209,7 +211,7 @@ AI通过三个层次识别用户的真实意图：
 **参数构造逻辑:**
 1. **vi_path**: 从前一步 `get_labview_vi_content` 的返回值中提取
    ```python
-   pattern = re.compile(r'r"([^"]+/.vi)"')
+   pattern = re.compile(r'r"([^"]+\.vi)"')
    subvi_paths = pattern.findall(pseudocode)
    ```
 2. **need_pic**: 批量调用时设为 `false` 以节省时间
@@ -277,7 +279,7 @@ def normalize_filename(vi_name):
 | 场景 | cmd 构造 | working_directory 构造 |
 |-----|---------|----------------------|
 | 运行验证 | `"python -X utf8 {filename}.py"` | `"C:/Users/{user}/Desktop/my_project"` |
-| 扫描目录 | `"python -c /"import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r'{root_dir}') for f in fn if f.endswith('.vi')]/""` | 项目根目录 |
+| 扫描目录 | `"python -c \"import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r'{root_dir}') for f in fn if f.endswith('.vi')]\""` | 项目根目录 |
 | 集成测试 | `"python -X utf8 tests/test_integration.py"` | 项目根目录 |
 
 **重要说明:**
@@ -666,6 +668,12 @@ AI: [分析并修复]
 └─────────────────────────────────────────────────────────────┘
                             ↓
 ┌─────────────────────────────────────────────────────────────┐
+│ 步骤2.6: SDK复用检查（每个VI转换前）                        │
+│ 动作: sdk.get_subvi_signature(path) 命中则跳过工具调用      │
+│ 说明: 已转换VI直接 import 复用，枚举/Cluster去重合并        │
+└─────────────────────────────────────────────────────────────┘
+                            ↓
+┌─────────────────────────────────────────────────────────────┐
 │ 步骤2.7: 导出SDK                                            │
 │ 工具: create_folder × 3                                     │
 │ 工具: write_file × 4 (sdk/__init__.py, enums.py, etc.)      │
@@ -717,7 +725,7 @@ def decide_tool_calls(user_input: str, context: dict) -> List[ToolCall]:
         tool_calls.append(ToolCall(
             name="exec",
             parameters={
-                "cmd": f'python -c "import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r/'{root_dir}/') for f in fn if f.endswith(/'.vi/')]"',
+                "cmd": f'python -c "import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r\'{root_dir}\') for f in fn if f.endswith(\'.vi\')]"',
                 "working_directory": context.work_dir
             }
         ))
@@ -907,6 +915,7 @@ def batch_get_vi_codes(vi_list: List[str], batch_size=10):
 | VI伪代码缓存 | vi_path → pseudocode | 高 | 同一个VI只解析一次 |
 | 子VI签名缓存 | vi_path → SubVISignature | 很高 | 同一个子VI只获取一次 |
 | SDK缓存 | sdk.subvi_signatures | 很高 | 跨项目复用 |
+| 共享SDK存档 | 磁盘目录（批量转换 `--shared-sdk`） | 很高 | 运行前加载、结束回灌；第2个项目起签名/代码直接命中，冲突自动改名并重写引用 |
 
 **优化效果：**
 ```
@@ -923,9 +932,16 @@ def batch_get_vi_codes(vi_list: List[str], batch_size=10):
 |---------|---------|---------|
 | 网络超时 | 自动重试 | 3次 |
 | 文件不存在 | 跳过并记录 | 0次 |
+| 工具返回空结果 | 重试1次；仍为空则跳过并记录（VI可能不可执行/损坏） | 1次 |
+| COM会话失效/LabVIEW未响应 | 重连LabVIEW会话（Session Guard），恢复后从断点续传 | 2次 |
 | 语法错误 | 自动修复+重试 | 3次 |
 | 运行时错误 | 修复+重试 | 3次 |
 | 逻辑错误 | 人工介入 | - |
+
+> 空结果与COM会话失效是批量转换中实际最高频的两类故障，处理机制详见
+> 《COM批量非阻塞与VI错误处理优化方案.md》（Phase 0 规整 → Preflight → Session Guard），
+> 对应实现为 `lv_trans/bridge/client.py`（空结果抛 `ViAdvisorError`）与
+> `lv_trans/bridge/session_manager.py`（会话守护）。
 
 **自动修复逻辑:**
 ```python
@@ -960,7 +976,7 @@ def auto_fix_error(error_msg: str, code: str) -> str:
 2. **递归扫描优化**
    ```python
    # 使用Python脚本递归扫描，避免多次调用 get_vis_of_a_folder
-   cmd = 'python -c "import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r/'D:/project/') for f in fn if f.endswith(/'.vi/')]"'
+   cmd = 'python -c "import os; [print(os.path.join(dp,f)) for dp,dn,fn in os.walk(r\'D:/project\') for f in fn if f.endswith(\'.vi\')]"'
    ```
 
 3. **批量写入优化**
@@ -1068,7 +1084,59 @@ def auto_fix_error(error_msg: str, code: str) -> str:
 }
 ```
 
-### 10.5 create_folder
+### 10.5 get_file_text
+
+```json
+{
+  "name": "get_file_text",
+  "description": "读取一个文本文件的完整内容",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "filename": {
+        "type": "string",
+        "description": "文件的完整路径或相对于主目录的路径"
+      }
+    },
+    "required": ["filename"]
+  }
+}
+```
+
+### 10.6 get_vis_of_a_folder
+
+```json
+{
+  "name": "get_vis_of_a_folder",
+  "description": "列出某个文件夹下的所有VI文件和子文件夹（非递归；递归扫描请用exec跑Python脚本）",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "folder": {
+        "type": "string",
+        "description": "文件夹的完整路径"
+      }
+    },
+    "required": ["folder"]
+  }
+}
+```
+
+### 10.7 get_labview_example_folder
+
+```json
+{
+  "name": "get_labview_example_folder",
+  "description": "返回LabVIEW范例查找器（Example Finder）的根目录路径，无输入参数",
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": []
+  }
+}
+```
+
+### 10.8 create_folder
 
 ```json
 {
@@ -1079,7 +1147,7 @@ def auto_fix_error(error_msg: str, code: str) -> str:
     "properties": {
       "name_or_relative_path": {
         "type": "string",
-        "description": "文件夹相对于主目录的路径。可以是多层目录，如果是多层目录需要用反斜杠隔开"
+        "description": "文件夹相对于主目录的路径。可以是多层目录，多层目录用斜杠（/）隔开，与 write_file 一致"
       }
     },
     "required": ["name_or_relative_path"]

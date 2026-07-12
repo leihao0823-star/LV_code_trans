@@ -60,11 +60,13 @@ _PIPELINE_BY_STRATEGY: dict[ConversionStrategy, list[PipelineStage]] = {
 
 @dataclass
 class ViCapabilityPlan:
+    """Scheduler decision for one VI: which features → strategy → stages."""
+
     vi_key: str
-    features: list[str] = field(default_factory=list)
+    features: list[str] = field(default_factory=list)  # detected capability tags
     strategy: ConversionStrategy = ConversionStrategy.STANDARD
-    pipeline: list[str] = field(default_factory=list)
-    notes: str = ""
+    pipeline: list[str] = field(default_factory=list)  # ordered PipelineStage values
+    notes: str = ""  # human hint for AI / manual / native paths
 
 
 def detect_features(pseudo: str, subvi_info: str) -> list[str]:

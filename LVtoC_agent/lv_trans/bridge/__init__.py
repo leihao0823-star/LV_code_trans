@@ -1,3 +1,5 @@
+"""LabVIEW / vi_advisor COM 桥：会话、提取、转换任务与结果。"""
+
 from .agent import ConversionResult, ConversionTask, LvTransAgent, TargetLanguage
 from .client import ViAdvisorClient, ViAdvisorError
 from .config import OUTPUT_TERMINALS, TOOL_VIS

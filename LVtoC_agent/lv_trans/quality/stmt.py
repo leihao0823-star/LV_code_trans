@@ -11,17 +11,20 @@ _ASSIGN_RE = re.compile(
 _RETURN_RE = re.compile(r"^(\s*)return\s+(.+)$")
 _TER_RE = re.compile(r"^ter_[0-9A-Fa-f]+$", re.I)
 _USE_RE_CACHE: dict[str, re.Pattern[str]] = {}
+_STABLE_LITERAL_RE = re.compile(r"^(None|True|False|-?\d+(?:\.\d+)?)$")
 
 
 @dataclass
 class Stmt:
-    indent: str
-    targets: list[str]
-    expr: str
-    is_return: bool = False
-    is_viarray: bool = False
-    is_comment: bool = False
-    is_raise: bool = False
+    """One logical line in the quality pipeline (assign / return / stub)."""
+
+    indent: str           # leading whitespace preserved for re-emit
+    targets: list[str]    # LHS names; empty for return/comment/raise
+    expr: str             # RHS or full non-assign text
+    is_return: bool = False   # `return expr` — don't treat as assign
+    is_viarray: bool = False  # still needs array lowering; emit as comment
+    is_comment: bool = False  # e.g. # UNLOWERED — pass through
+    is_raise: bool = False    # NotImplementedError stub — pass through
 
 
 def is_ter_name(name: str) -> bool:
@@ -97,6 +100,13 @@ def apply_rename(stmt: Stmt, rename: dict[str, str]) -> Stmt:
 
 
 def replace_word(expr: str, old: str, new: str) -> str:
+    """Replace whole-word ``old`` with ``new``.
+
+    When ``new`` is a stable literal (``None`` / bool / number), also collapse
+    ``old[i]`` / ``old[i][j]`` to ``new`` so inlining never yields ``None[6]``.
+    """
+    if _STABLE_LITERAL_RE.match((new or "").strip()):
+        expr = re.sub(rf"\b{re.escape(old)}(?:\[[^\]]*\])+", new, expr)
     return use_pattern(old).sub(new, expr)
 
 

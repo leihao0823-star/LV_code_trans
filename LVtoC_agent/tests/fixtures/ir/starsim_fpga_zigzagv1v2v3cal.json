@@ -1,0 +1,313 @@
+{
+  "ir_version": 3,
+  "semantic_version": 1,
+  "vi_path": "D:\\code\\Agent\\LV_code_trans\\Source_code\\StarSimFPGA\\Trans\\StarSim FPGA ZigZagV1V2V3Cal.vi",
+  "vi_name": "StarSim FPGA ZigZagV1V2V3Cal",
+  "mode": "function",
+  "scc_strategy": "none",
+  "capability_strategy": "standard",
+  "domain_terms": [],
+  "semantic_confidence": 0.946,
+  "terminals": [
+    {
+      "name": "s2delta_",
+      "direction": "input",
+      "type": "Array",
+      "required": true,
+      "default": null
+    },
+    {
+      "name": "V2rms",
+      "direction": "input",
+      "type": "Array",
+      "required": true,
+      "default": null
+    },
+    {
+      "name": "Phase_shift",
+      "direction": "input",
+      "type": "Array",
+      "required": true,
+      "default": null
+    },
+    {
+      "name": "V1rms",
+      "direction": "input",
+      "type": "Array",
+      "required": true,
+      "default": null
+    },
+    {
+      "name": "winding1_RMS",
+      "direction": "output",
+      "type": "Array",
+      "required": true,
+      "default": null
+    }
+  ],
+  "callees": [],
+  "body": [
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ctl_s2delta_",
+        "value": "panel.addControl(data=True,className=\"Push Button\",position=(-185,202),is_indicator=False,label=\"s2delta?\")"
+      },
+      "source_line": "ctl_s2delta_=panel.addControl(data=True,className=\"Push Button\",position=(-185,202),is_indicator=False,label=\"s2delta?\")",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": null,
+      "description": null,
+      "confidence": 0.0,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_01AA",
+        "value": "vimath.abs(ctl_Phase_shift.t)"
+      },
+      "source_line": "ter_01AA=vimath.abs(ctl_Phase_shift.t)",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "abs_phase_shift",
+      "description": "Absolute value of the phase shift angle in degrees",
+      "confidence": 0.98,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_012B",
+        "value": "vimath.sqrt(3.000000)"
+      },
+      "source_line": "ter_012B=vimath.sqrt(3.000000)",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "sqrt_3",
+      "description": "Square root of 3, used for delta/wye voltage conversion",
+      "confidence": 0.98,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00AF",
+        "value": "3.14159/180.000000"
+      },
+      "source_line": "ter_00AF=3.14159/180.000000",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "deg_to_rad",
+      "description": "Conversion factor pi/180 to convert degrees to radians",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "raw",
+      "attrs": {
+        "text": "ter_015C=vilogic.Select(ctl_s2delta_.t,ter_012B,1.000000)"
+      },
+      "source_line": "ter_015C=vilogic.Select(ctl_s2delta_.t,ter_012B,1.000000)",
+      "result_type": null,
+      "operand_types": {},
+      "semantic_name": "sqrt_3",
+      "description": "Square root of 3, used for delta/wye voltage conversion",
+      "confidence": 0.98,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_0133",
+        "value": "ter_012B*0.500000"
+      },
+      "source_line": "ter_0133=ter_012B*0.500000",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "half_sqrt_3",
+      "description": "sqrt(3)/2, denominator in sine-rule voltage ratio calculation for ZigZag transformer",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00C5",
+        "value": "ter_01AA*ter_00AF"
+      },
+      "source_line": "ter_00C5=ter_01AA*ter_00AF",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "phase_shift_rad",
+      "description": "Phase shift angle converted from degrees to radians",
+      "confidence": 0.98,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00A3",
+        "value": "120.000000-ter_01AA"
+      },
+      "source_line": "ter_00A3=120.000000-ter_01AA",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "complement_angle_120",
+      "description": "120 degrees minus the absolute phase shift, forming the complementary angle in the ZigZag triangle",
+      "confidence": 0.93,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_0175",
+        "value": "ter_015C*ctl_V2rms.t"
+      },
+      "source_line": "ter_0175=ter_015C*ctl_V2rms.t",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "winding3_rms",
+      "description": "Winding 3 RMS voltage: V2rms multiplied by delta multiplier (sqrt(3) for delta, 1.0 for wye)",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00E4",
+        "value": "vimath.sin(ter_00C5)"
+      },
+      "source_line": "ter_00E4=vimath.sin(ter_00C5)",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "sin_phase_shift",
+      "description": "Sine of the phase shift angle in radians",
+      "confidence": 0.97,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00D9",
+        "value": "ter_00A3*ter_00AF"
+      },
+      "source_line": "ter_00D9=ter_00A3*ter_00AF",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "complement_angle_rad",
+      "description": "Complement angle (120 - phase_shift) converted to radians",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "raw",
+      "attrs": {
+        "text": "ter_0175.connectTo(ctl_winding3.t)"
+      },
+      "source_line": "ter_0175.connectTo(ctl_winding3.t)",
+      "result_type": null,
+      "operand_types": {},
+      "semantic_name": "winding3_rms",
+      "description": "Winding 3 RMS voltage: V2rms multiplied by delta multiplier (sqrt(3) for delta, 1.0 for wye)",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_010D",
+        "value": "vimath.sin(ter_00D9)"
+      },
+      "source_line": "ter_010D=vimath.sin(ter_00D9)",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "sin_complement_angle",
+      "description": "Sine of the complement angle (120 - phase_shift) in radians",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00EC",
+        "value": "ter_00E4/ter_0133"
+      },
+      "source_line": "ter_00EC=ter_00E4/ter_0133",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "winding2_voltage_ratio",
+      "description": "Voltage ratio for winding 2: sin(phase_shift) / (sqrt(3)/2), from sine rule of ZigZag triangle",
+      "confidence": 0.9,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_0102",
+        "value": "ter_010D/ter_0133"
+      },
+      "source_line": "ter_0102=ter_010D/ter_0133",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "winding1_voltage_ratio",
+      "description": "Voltage ratio for winding 1: sin(120 - phase_shift) / (sqrt(3)/2), from sine rule of ZigZag triangle",
+      "confidence": 0.9,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_00F7",
+        "value": "ctl_V1rms.t*ter_00EC"
+      },
+      "source_line": "ter_00F7=ctl_V1rms.t*ter_00EC",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "winding2_rms",
+      "description": "Winding 2 RMS voltage: V1rms multiplied by winding 2 voltage ratio",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "raw",
+      "attrs": {
+        "text": "ter_00F7.connectTo(ctl_winding2__RMS.t)"
+      },
+      "source_line": "ter_00F7.connectTo(ctl_winding2__RMS.t)",
+      "result_type": null,
+      "operand_types": {},
+      "semantic_name": "winding2_rms",
+      "description": "Winding 2 RMS voltage: V1rms multiplied by winding 2 voltage ratio",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "assign",
+      "attrs": {
+        "target": "ter_0115",
+        "value": "ctl_V1rms.t*ter_0102"
+      },
+      "source_line": "ter_0115=ctl_V1rms.t*ter_0102",
+      "result_type": "Unknown",
+      "operand_types": {},
+      "semantic_name": "winding1_rms",
+      "description": "Winding 1 RMS voltage: V1rms multiplied by winding 1 voltage ratio",
+      "confidence": 0.95,
+      "algorithm": null
+    },
+    {
+      "kind": "raw",
+      "attrs": {
+        "text": "ter_0115.connectTo(ctl_winding1_RMS.t)"
+      },
+      "source_line": "ter_0115.connectTo(ctl_winding1_RMS.t)",
+      "result_type": null,
+      "operand_types": {},
+      "semantic_name": "winding1_rms",
+      "description": "Winding 1 RMS voltage: V1rms multiplied by winding 1 voltage ratio",
+      "confidence": 0.95,
+      "algorithm": null
+    }
+  ]
+}

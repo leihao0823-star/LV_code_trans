@@ -21,14 +21,15 @@ def enrich_cluster_array_nodes(module: IrModule) -> IrModule:
 
 
 def _tag_node(node: TypedIrNode) -> None:
-    line = (node.source_line or "").lower()
-    if re.search(r"bundle|cluster|build.*cluster", line):
+    line = node.source_line or ""
+    # Match viscript cluster APIs only — bare identifier ``cluster=...`` is NOT a bundle.
+    if re.search(r"vicluster\.NamedBundle\b|NamedBundle\s*\(", line, re.I):
         node.kind = IrNodeKind.CLUSTER_BUILD
         node.attrs["codegen_hint"] = "dataclass"  # python / struct in C
-    elif re.search(r"unbundle|cluster\s*element", line):
+    elif re.search(r"vicluster\.NamedUnbundle\b|NamedUnbundle\s*\(", line, re.I):
         node.kind = IrNodeKind.CLUSTER_UNBUNDLE
-    elif re.search(r"build\s*array|array\s*constant", line):
+    elif re.search(r"viarray\.build_array\b|build\s*array\b|array\s*constant", line, re.I):
         node.kind = IrNodeKind.ARRAY_BUILD
         node.attrs["codegen_hint"] = "list"  # vector in C
-    elif re.search(r"index\s*array|array\s*subset|auto\s*index", line):
+    elif re.search(r"viarray\.index_array\b|index\s*array\b|array\s*subset|auto\s*index", line, re.I):
         node.kind = IrNodeKind.ARRAY_INDEX

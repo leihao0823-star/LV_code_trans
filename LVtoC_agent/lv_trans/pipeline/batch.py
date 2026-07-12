@@ -28,7 +28,9 @@ from .convert_merge import (
     ConvertedIndex,
     dedupe_pseudo_maps,
     mark_batch_state_from_topology,
+    merge_sdk_into_shared,
     register_topology_results,
+    seed_sdk_from_shared,
     sync_sdk_from_registry,
 )
 from .integration_validate import run_integration_suite, sdk_bundle_complete, write_integration_report
@@ -44,6 +46,7 @@ class BatchPipelineResult:
     topology: dict | None = None
     integration: dict | None = None
     merge_stats: dict | None = None
+    shared_sdk: dict | None = None
 
 
 class BatchPipeline:
@@ -57,10 +60,13 @@ class BatchPipeline:
         output_dir: Path,
         sdk: SDKLibrary | None = None,
         agent: LvTransAgent | None = None,
+        shared_sdk_dir: Path | None = None,
     ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
         self.agent = agent
+        # M3：共享SDK存档目录。运行前加载补充签名，运行后回灌新转换成果。
+        self.shared_sdk_dir = shared_sdk_dir.resolve() if shared_sdk_dir else None
         self._ai_client = resolve_ai_client()
         # Share agent so Batch extract and library fetch use the same session.
         self._converter = (
@@ -112,6 +118,14 @@ class BatchPipeline:
         )
 
         steps.append("2.4 sdk_init")
+        if self.shared_sdk_dir:
+            seed_report = seed_sdk_from_shared(self.sdk, self.shared_sdk_dir)
+            if seed_report is not None:
+                steps.append(
+                    "2.4 shared_sdk_loaded: "
+                    f"+{seed_report.added_signatures} signatures, "
+                    f"+{seed_report.added_functions} functions"
+                )
         fetch_fn = None
         if self.agent is not None:
             fetch_fn = lambda p: self.agent.client.get_subvi_info(p, need_pic=False)
@@ -204,6 +218,16 @@ class BatchPipeline:
         self.sdk.write_python_bundle(self.output_dir)
         self.sdk.save(sdk_cache_dir(self.output_dir))
 
+        shared_report: dict | None = None
+        if self.shared_sdk_dir:
+            back_report = merge_sdk_into_shared(self.sdk, self.shared_sdk_dir)
+            shared_report = {"dir": str(self.shared_sdk_dir), **back_report.to_dict()}
+            (self.output_dir / "reports" / "shared_sdk_merge.json").write_text(
+                json.dumps(shared_report, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            steps.append("2.9 shared_sdk_merged")
+
         integration = run_integration_suite(self.output_dir, self.sdk, run_exec=run_exec)
         write_integration_report(self.output_dir, integration)
         steps.append("2.8 integration_validate" if integration.passed else "2.8 integration_failed")
@@ -217,4 +241,5 @@ class BatchPipeline:
             topology=topo_report,
             integration=integration.to_dict(),
             merge_stats=merge_stats,
+            shared_sdk=shared_report,
         )

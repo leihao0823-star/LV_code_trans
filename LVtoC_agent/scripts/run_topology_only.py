@@ -55,6 +55,7 @@ def main() -> int:
     summary = {
         "converted": len(topo.converted),
         "failed": topo.failed,
+        "degraded": topo.degraded,
         "skipped": len(topo.skipped),
         "reused": len(topo.reused),
     }

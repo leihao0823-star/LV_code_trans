@@ -46,6 +46,7 @@ def build_ir(
 
 
 def _parse_body(pseudo: str) -> tuple[list[TypedIrNode], list[str]]:
+    """Line-scan pseudo into IR nodes + def() param names (opaque / no AST)."""
     nodes: list[TypedIrNode] = []
     pseudo_params: list[str] = []
     if not pseudo:
@@ -65,11 +66,15 @@ def _parse_body(pseudo: str) -> tuple[list[TypedIrNode], list[str]]:
                 continue
         node = _line_to_node(s)
         if node:
+            # 保留缩进层级（4空格=1级），C等花括号语言重建块结构时必需
+            raw = line.expandtabs(4)
+            node.attrs["indent"] = (len(raw) - len(raw.lstrip(" "))) // 4
             nodes.append(node)
     return nodes, pseudo_params
 
 
 def _line_to_node(line: str) -> TypedIrNode | None:
+    """Heuristic classify one pseudo line; unknown → RAW (opaque until a pass lowers it)."""
     if re.match(r"def\s+", line):
         return TypedIrNode(IrNodeKind.FUNCTION, attrs={"signature": line}, source_line=line)
 

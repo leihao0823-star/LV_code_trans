@@ -22,6 +22,10 @@ def main() -> int:
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "output" / "m2_batch")
     ap.add_argument("--target", choices=("python", "c"), default="python")
     ap.add_argument("--sdk-cache", type=Path, default=None, help="Load existing SDK cache")
+    ap.add_argument(
+        "--shared-sdk", type=Path, default=None,
+        help="Shared cross-project SDK dir: loaded before run, merged back after (M3)",
+    )
     ap.add_argument("--exec", action="store_true", help="Run generated modules (section 2.8)")
     args = ap.parse_args()
 
@@ -29,7 +33,7 @@ def main() -> int:
     if args.sdk_cache and args.sdk_cache.is_dir():
         sdk = SDKLibrary.load(args.sdk_cache)
 
-    pipe = BatchPipeline(output_dir=args.output, sdk=sdk)
+    pipe = BatchPipeline(output_dir=args.output, sdk=sdk, shared_sdk_dir=args.shared_sdk)
     result = pipe.run(args.root.resolve(), target=args.target, run_exec=args.exec)
 
     print(json.dumps(
@@ -39,6 +43,7 @@ def main() -> int:
             "topology": result.topology,
             "integration": result.integration,
             "merge_stats": result.merge_stats,
+            "shared_sdk": result.shared_sdk,
             "batch_total": result.batch.total if result.batch else 0,
             "batch_success": result.batch.success if result.batch else 0,
         },

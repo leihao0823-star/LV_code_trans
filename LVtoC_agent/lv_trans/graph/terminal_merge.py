@@ -8,18 +8,22 @@ from ..ast.models import ControlNode, VI_AST
 from ..ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
 
 _NAMED_UNBUNDLE_RE = re.compile(
-    r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)\s*$",
+    r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)(?:\[[^\]]*\])?\s*$",
     re.I,
 )
 _CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\(([\w.]+)\)\s*$")
+# 容器无关：panel.add* 以及 tab_control.pages[N].add* 等任意容器的控件定义。
+# 此前只认 panel.，导致 Tab 控件页里的前面板控件未并入签名 → body 引用未定义 ctl_X。
 _PANEL_CTL_RE = re.compile(
-    r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl)\(",
+    r"(ctl_\w+)\s*=\s*[\w.\[\]]*\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
     re.I,
 )
 _LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
 _IS_IND_RE = re.compile(r"is_indicator\s*=\s*(True|False)", re.I)
 _DTYPE_RE = re.compile(r'dtype="([^"]*)"', re.I)
 
+# Higher rank = more specific. Prefer structured/typed kinds over UNKNOWN/DBL so
+# a weak panel dtype cannot erase connector-pane CLUSTER/ARRAY/ENUM info.
 _TYPE_RANK = {
     LvTypeKind.UNKNOWN: 0,
     LvTypeKind.DBL: 1,
@@ -41,9 +45,11 @@ def merge_terminals(
     pseudo: str = "",
 ) -> list[Terminal]:
     """
-    Union interface + pseudo panel controls so signature matches connectTo wiring.
+    合并 connector-pane 与伪代码面板控件，使函数签名与 connectTo 连线一致。
 
-    Interface types win when specific; pseudo adds missing I/O and upgrades weak types.
+    策略：以 interface terminals 为底；pseudo/AST 仅补缺 I/O，并用 _prefer_type
+    升级弱类型。界面类型在更具体时优先保留（见 _TYPE_RANK），避免伪代码默认
+    DBL/UNKNOWN 覆盖真实 CLUSTER/ARRAY。
     """
     merged: list[Terminal] = [Terminal(**_terminal_dict(t)) for t in iface_terminals]
     cluster_vars = _cluster_vars_from_pseudo(pseudo)
@@ -73,8 +79,15 @@ def control_to_lv_type(
     cluster_vars: dict[str, list[str]] | None = None,
 ) -> LvType:
     """Infer LV type from panel control metadata (no numeric fallback for clusters)."""
+    # Prefer add*Control kind over missing/wrong dtype (Numeric often used for clusters).
     if ctl.control_type == "Cluster":
         return LvType(kind=LvTypeKind.CLUSTER)
+    if ctl.control_type == "String":
+        return LvType(kind=LvTypeKind.STRING)
+    if ctl.control_type == "Boolean":
+        return LvType(kind=LvTypeKind.BOOLEAN)
+    if ctl.control_type == "Array":
+        return LvType(kind=LvTypeKind.ARRAY, element_type=LvType(kind=LvTypeKind.UNKNOWN))
 
     dtype = (ctl.dtype or "").lower()
     if dtype in ("string", "str", "path"):
@@ -133,6 +146,7 @@ def _terminal_dict(t: Terminal) -> dict:
 
 
 def _prefer_type(existing: LvType, new: LvType) -> LvType:
+    """Keep the more specific kind; tie → keep existing (interface usually first)."""
     if _TYPE_RANK.get(new.kind, 0) > _TYPE_RANK.get(existing.kind, 0):
         return new
     return existing
@@ -160,12 +174,9 @@ def _normalize_key(name: str) -> str:
 
 
 def _sanitize_py_name(label: str) -> str:
-    import keyword
+    from ..types.type_system import sanitize_py_identifier
 
-    n = label.strip().replace(" ", "_").lower()
-    if keyword.iskeyword(n):
-        n = f"{n}_"
-    return n.lstrip("_")
+    return sanitize_py_identifier(label)
 
 
 def _find_terminal_index(
@@ -174,17 +185,45 @@ def _find_terminal_index(
     ctl_name: str,
     direction: TerminalDirection,
 ) -> int | None:
+    """
+    Match panel label/ctl to a terminal without short-substring collisions.
+
+    Short keys like ``r`` / ``to`` must not match inside ``fpga_process_info`` —
+    that previously overwrote cluster types with scalar DBL.
+    """
     label_key = _normalize_key(label)
     ctl_key = _normalize_key(ctl_name.replace("ctl_", ""))
+    # Pass 1: exact stem
     for i, term in enumerate(terminals):
         if term.direction != direction:
             continue
         term_key = _normalize_key(term.name)
-        if term_key in (label_key, ctl_key):
+        if term_key and term_key in (label_key, ctl_key):
             return i
-        if label_key and (label_key in term_key or term_key in label_key):
-            return i
+    # Pass 2: strip common in/out suffixes then exact
+    for i, term in enumerate(terminals):
+        if term.direction != direction:
+            continue
+        term_key = _strip_io_suffix(_normalize_key(term.name))
+        for key in (label_key, ctl_key):
+            if key and term_key and term_key == _strip_io_suffix(key):
+                return i
+    # Pass 3: containment only for longer stems (avoid "r" ⊂ "process")
+    for i, term in enumerate(terminals):
+        if term.direction != direction:
+            continue
+        term_key = _normalize_key(term.name)
+        for key in (label_key, ctl_key):
+            if len(key) >= 6 and (key in term_key or term_key in key):
+                return i
     return None
+
+
+def _strip_io_suffix(key: str) -> str:
+    for suffix in ("in", "out", "input", "output"):
+        if key.endswith(suffix) and len(key) > len(suffix) + 1:
+            return key[: -len(suffix)]
+    return key
 
 
 def _cluster_vars_from_pseudo(pseudo: str) -> dict[str, list[str]]:
@@ -211,21 +250,33 @@ def _is_cluster_label(
     cluster_vars: dict[str, list[str]],
     pseudo: str,
 ) -> bool:
+    """
+    Heuristic cluster detection from label / NamedUnbundle usage.
+
+    Avoid substring traps: label "R" is almost always present in pseudo text,
+    so never treat short labels as clusters via bare `in pseudo` checks.
+    """
     norm = _normalize_key(label)
-    if "info" in norm and norm not in ("machineinfo",):
-        return True
+    # *Info* / *Info_in* / *Info_out* → cluster; keep machineinfo as opaque name.
+    if re.search(r"info(in|out)?$", norm) or "processinfo" in norm or "cluster" in norm:
+        if norm != "machineinfo":
+            return True
     if "cluster" in norm:
         return True
-    for var, _fields in cluster_vars.items():
-        if _normalize_key(var) == norm:
+
+    # Exact match against NamedUnbundle source vars (ctl_*.t or semantic names).
+    for var in cluster_vars:
+        var_key = _normalize_key(var.replace(".t", "").replace("ctl_", ""))
+        if var_key and var_key == norm:
             return True
-        if var in pseudo and label and label.replace(" ", "") in pseudo:
-            return True
-    ctl_stem = ctl_name.replace("ctl_", "").lower()
-    if ctl_stem and f"{ctl_stem}.t" in pseudo:
-        for var in cluster_vars:
-            if var.lower().startswith(ctl_stem[:4]):
-                return True
+
+    # ctl_Foo.t used as NamedUnbundle source → Foo is a cluster.
+    ctl_stem = ctl_name.replace("ctl_", "")
+    ctl_key = _normalize_key(ctl_stem)
+    if ctl_key and any(
+        _normalize_key(v.replace(".t", "").replace("ctl_", "")) == ctl_key for v in cluster_vars
+    ):
+        return True
     return False
 
 
@@ -258,8 +309,16 @@ def _controls_from_pseudo(pseudo: str) -> list[ControlNode]:
         ctl_type = "Numeric"
         if ".addCluster(" in line:
             ctl_type = "Cluster"
-        elif ".addStringControl(" in line:
+        elif ".addStringControl(" in line or (
+            ".addControl(" in line and "string" in line.lower()
+        ):
             ctl_type = "String"
+        elif ".addBooleanControl(" in line or (
+            ".addControl(" in line and "boolean" in line.lower()
+        ):
+            ctl_type = "Boolean"
+        elif ".addArrayControl(" in line or ".addArray(" in line:
+            ctl_type = "Array"
         elif ".addRing(" in line:
             ctl_type = "Ring"
         controls.append(
@@ -275,7 +334,10 @@ def _controls_from_pseudo(pseudo: str) -> list[ControlNode]:
 
 
 def _ensure_connect_to_outputs(merged: list[Terminal], pseudo: str) -> None:
-    """Add output terminals implied by connectTo when interface omitted them."""
+    """
+    connectTo 回退：伪代码写了 wire→indicator，但 get_subvi_info 漏了该输出时补上。
+    否则 codegen 签名缺返回值，与面板连线不一致。
+    """
     label_by_ctl = _label_by_ctl_from_pseudo(pseudo)
     for line in pseudo.splitlines():
         m = _CONNECT_TO_RE.match(line.strip())

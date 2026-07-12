@@ -10,6 +10,8 @@ from ..compat.normalizer import InternalFormat
 
 @dataclass
 class SemanticBinding:
+    """One named semantic fact (wire, constant, domain/algo tag) with confidence."""
+
     id: str
     semantic_name: str
     description: str = ""
@@ -21,6 +23,8 @@ class SemanticBinding:
 
 @dataclass
 class RuleSemanticResult:
+    """Deterministic analyze_rules output — seed for SemanticDocument merge."""
+
     vi_name: str
     vi_mode_hint: str | None = None
     bindings: list[SemanticBinding] = field(default_factory=list)
@@ -62,6 +66,12 @@ _ASSIGN_RE = re.compile(
 
 
 def analyze_rules(internal: InternalFormat) -> RuleSemanticResult:
+    """
+    无 LLM 的语义前端：从伪代码/接口启发式命名、常量、领域与算法标签。
+
+    产出 RuleSemanticResult（bindings + domain_terms + vi_mode_hint），供
+    build_semantic_document 与可选 AI 结果按 confidence 合并。
+    """
     blob = f"{internal.vi_name}\n{internal.pseudo}\n{internal.subvi_info}".lower()
     bindings: list[SemanticBinding] = []
     domain: list[str] = []

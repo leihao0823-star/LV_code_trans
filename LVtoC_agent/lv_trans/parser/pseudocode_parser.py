@@ -10,7 +10,7 @@ from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
 _SUBVI_RE = re.compile(r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']", re.I)
 _CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I)
 _CTL_NAME_RE = re.compile(
-    r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl)\(",
+    r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
     re.I,
 )
 _IS_IND_RE = re.compile(r"is_indicator=(True|False)", re.I)
@@ -52,6 +52,10 @@ class PseudocodeParser:
                 continue
             op = self._parse_operation(s)
             if op is not None:
+                # 保留缩进层级（4空格=1级）：C 等花括号后端重建块结构必需，
+                # 经 _op_to_ir_node 透传到 IR（builder.py 路径已有同规则）
+                raw = line.expandtabs(4)
+                op.attrs["indent"] = (len(raw) - len(raw.lstrip(" "))) // 4
                 ast.operations.append(op)
 
         ast.subvi_dependencies = self._collect_subvi_deps(ast)
@@ -70,11 +74,15 @@ class PseudocodeParser:
             ctl_type = "Ring"
         elif ".addCluster(" in line:
             ctl_type = "Cluster"
-        elif ".addStringControl(" in line:
+        elif ".addStringControl(" in line or (
+            ".addControl(" in line and "string" in line.lower()
+        ):
             ctl_type = "String"
-        elif ".addBooleanControl(" in line:
+        elif ".addBooleanControl(" in line or (
+            ".addControl(" in line and "boolean" in line.lower()
+        ):
             ctl_type = "Boolean"
-        elif ".addArrayControl(" in line:
+        elif ".addArrayControl(" in line or ".addArray(" in line:
             ctl_type = "Array"
         dtype_m = _DTYPE_RE.search(line)
         ctl = ControlNode(

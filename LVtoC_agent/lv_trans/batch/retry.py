@@ -9,6 +9,7 @@ from ..common.exceptions import ExtractError
 
 T = TypeVar("T")
 
+# 仅匹配瞬时/环境类失败文案；逻辑错误（空伪代码、未降低策略等）不在此列，避免盲重试烧时间。
 RETRYABLE_KEYWORDS = (
     "com",
     "labview",
@@ -22,6 +23,7 @@ RETRYABLE_KEYWORDS = (
 
 
 def is_retryable(exc: BaseException) -> bool:
+    """ExtractError 看其 retryable 标志；其它异常用关键词启发式。"""
     if isinstance(exc, ExtractError):
         return exc.retryable
     msg = str(exc).lower()
@@ -35,6 +37,7 @@ def with_retry(
     base_delay: float = 1.0,
     on_retry: Callable[[int, BaseException], None] | None = None,
 ) -> T:
+    """线性退避重试；不可重试或耗尽次数则原样抛出。"""
     last: BaseException | None = None
     for attempt in range(1, max_attempts + 1):
         try:

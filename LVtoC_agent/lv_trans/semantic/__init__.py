@@ -1,3 +1,5 @@
+"""语义层：规则前端、参数校验、富化 AST、SemanticDocument 与 IR 合并。"""
+
 from .document import (
     SemanticDocument,
     build_semantic_document,

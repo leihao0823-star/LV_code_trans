@@ -30,6 +30,47 @@ _SUBVI_PATH_PATTERNS = (
     re.compile(r"([A-Za-z]:[^\s'\"]+\.vi)", re.IGNORECASE),
 )
 
+# LabVIEW 安装目录下的库路径段：这些子VI是内置库（含 .llb 归档成员），
+# 不属于用户项目、无需转换，缺失不应判 VI 失败。
+_LV_LIBRARY_PATH_MARKERS = ("vi.lib", "resource", "user.lib", "instr.lib", ".llb")
+# 无处不在的 LabVIEW 库 VI 裸名（多封装在 .llb 里，按裸名引用、磁盘无独立文件）。
+# 缺失应降级而非失败。按需扩充。
+_LV_LIBRARY_VI_NAMES = {
+    "simple error handler.vi",
+    "general error handler.vi",
+    "clear errors.vi",
+    "merge errors.vi",
+    "traverse for gobjects.vi",
+    "error cluster from error code.vi",
+    "find first error.vi",
+}
+
+
+# GUID/UUID 命名的 VI：LabVIEW malleable VI 实例 / 类型特化 / 动态生成，
+# 无独立磁盘文件，缺失不应判 VI 失败（NI Collections Set/Map 语料发现）。
+_UUID_VI_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.vi$", re.I
+)
+# Express VI 自动生成的实例子VI：如 "Instance   2 36Saved   Basic Amplitude Measurements .vi"，
+# 内嵌在 Express VI 配置里、无独立文件（NI Express VIs 语料发现）。
+_EXPRESS_INSTANCE_RE = re.compile(r"^Instance\s+\d+\s+\d+Saved\b", re.I)
+
+
+def is_labview_library_vi(raw: str) -> bool:
+    """True 若引用的是不可解析的外部 VI：LabVIEW 内置库（vi.lib/.llb、已知库裸名）
+    或 GUID 命名的 malleable/动态 VI 实例。这些缺失应降级而非失败。"""
+    norm = raw.replace("\\", "/").lower()
+    if any(marker in norm for marker in _LV_LIBRARY_PATH_MARKERS):
+        return True
+    name = Path(norm).name
+    if name in _LV_LIBRARY_VI_NAMES:
+        return True
+    # 原始（未小写）名用于 Instance/UUID 匹配（正则已 IGNORECASE）
+    raw_name = Path(raw.replace("\\", "/")).name
+    if _UUID_VI_RE.match(name):
+        return True
+    return bool(_EXPRESS_INSTANCE_RE.match(raw_name))
+
 
 @dataclass
 class ExtractGuardResult:
@@ -80,6 +121,16 @@ def check_after_extract(
         )
         return ExtractGuardResult(ok=False, error=err)
 
+    # vi_advisor 对无法提取的图（循环依赖等）返回 "error:\n<描述>" 而非伪代码。
+    # 有效 viscriptpy 伪代码总以 "from viscriptpy" 开头，故 ^error: 必为错误响应。
+    if re.match(r"error\s*:", pseudo_stripped, re.IGNORECASE):
+        err = ViBrokenError(
+            f"vi_advisor returned an error instead of pseudo ({vi_path.name}): "
+            f"{pseudo_stripped[:160]}",
+            vi_path=str(vi_path),
+        )
+        return ExtractGuardResult(ok=False, error=err)
+
     lower = pseudo_stripped.lower()
     for pat in _BROKEN_PSEUDO_MARKERS:
         if re.search(pat, lower):
@@ -89,16 +140,14 @@ def check_after_extract(
             )
             return ExtractGuardResult(ok=False, error=err)
 
+    # 缺失子VI依赖：**降级而非失败**。文件在磁盘上找不到的子VI本就无法转换，
+    # 失败整个调用方 VI 无意义——VI 本身可提取、大部分可转换，未解析调用交由
+    # 下游发射未解析 stub（DEGRADED）。missing_deps 仍记录供报告/依赖排序。
+    # （此前对任意找不到的子VI硬失败，导致 vi.lib/UUID/Express实例等一整类假失败；
+    #  逐一列举命名模式不够根本，故改为一律降级。）
     missing = find_missing_subvi_paths(pseudo_stripped, anchor=vi_path)
     if missing:
-        shown = ", ".join(Path(p).name for p in missing[:5])
-        extra = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
-        err = MissingDependencyError(
-            f"Missing subVI dependencies for {vi_path.name}: {shown}{extra}",
-            vi_path=str(vi_path),
-            missing_paths=missing,
-        )
-        return ExtractGuardResult(ok=False, error=err, missing_deps=missing)
+        return ExtractGuardResult(ok=True, missing_deps=missing)
 
     if errors and not pseudo_stripped:
         classified = classify_message(errors[0], vi_path=str(vi_path))
@@ -118,6 +167,10 @@ def find_missing_subvi_paths(pseudo: str, *, anchor: Path) -> list[str]:
             continue
         seen.add(key)
         if _PLACEHOLDER_VI.search(raw.replace("\\", "/")):
+            continue
+        # LabVIEW 内置库 VI（vi.lib/.llb 等）不是项目依赖，缺失不阻断转换——
+        # 调用会以未解析 stub 降级发射，而非整个 VI 失败（NI examples 语料发现）。
+        if is_labview_library_vi(raw):
             continue
         if _resolve_subvi_path(raw, anchor) is None:
             missing.append(raw)

@@ -24,6 +24,7 @@ def main() -> int:
     ap.add_argument("--exec", action="store_true", help="Run generated module (section 1.10)")
     ap.add_argument("--no-ir", action="store_true", help="Skip IR JSON export")
     ap.add_argument("--sdk-dir", type=Path, default=None)
+    ap.add_argument("--emit-c", action="store_true", help="Also generate c/<fn>.h/.c from the same IR (M4)")
     args = ap.parse_args()
 
     sdk = SDKLibrary.load(args.sdk_dir) if args.sdk_dir and args.sdk_dir.is_dir() else SDKLibrary()
@@ -33,6 +34,7 @@ def main() -> int:
         use_fixture=not args.no_fixture,
         run_exec=args.exec,
         export_ir=not args.no_ir,
+        emit_c=args.emit_c,
     )
 
     print(json.dumps(

@@ -12,11 +12,14 @@ from ..registry.hashing import sha256_text
 
 @dataclass
 class CallGraph:
+    """仅含被调用 .vi 路径字符串，不含接口/类型信息。"""
+
     callee_paths: list[str] = field(default_factory=list)
     raw: str = ""
 
     @property
     def graph_hash(self) -> str:
+        """依赖集合哈希；用于判定调用关系是否变化。"""
         return sha256_text("\n".join(sorted(self.callee_paths)) or self.raw)
 
 
@@ -27,6 +30,7 @@ def parse_call_graph(subvi_info: str) -> CallGraph:
 
 
 def resolve_callees(graph: CallGraph, index: ViIndex, self_path: Path | None = None) -> list[Path]:
+    """将原始路径解析为索引内 Path，排除自引用并去重。"""
     self_key = str(self_path.resolve()).lower() if self_path else None
     resolved: dict[str, Path] = {}
 
@@ -41,6 +45,7 @@ def resolve_callees(graph: CallGraph, index: ViIndex, self_path: Path | None = N
 
 
 def _resolve_one(raw: str, index: ViIndex) -> Path | None:
+    """绝对路径优先；否则按路径片段 / stem 在索引中查找。"""
     raw = raw.strip().strip("'\"")
     candidate = Path(raw)
     if candidate.suffix.lower() == ".vi":
@@ -53,6 +58,7 @@ def _resolve_one(raw: str, index: ViIndex) -> Path | None:
 
 
 def _extract_vi_paths(text: str) -> list[str]:
+    """从中英混排的 get_subvi_info 文本中抠出 .vi 引用。"""
     paths: list[str] = []
     patterns = [
         r"['\"]([^'\"]+\.vi)['\"]",

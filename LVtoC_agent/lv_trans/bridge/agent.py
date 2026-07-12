@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .client import ViAdvisorClient, ViAdvisorError
 from .extract_guard import check_after_extract, check_before_extract
+from ..common.exceptions import ComTimeoutError, ExtractErrorCode
 
 
 class TargetLanguage(str, Enum):
@@ -18,20 +19,24 @@ class TargetLanguage(str, Enum):
 
 @dataclass
 class ConversionTask:
+    """Phase-1 extract request for a single VI."""
+
     vi_path: Path
     target: TargetLanguage = TargetLanguage.PYTHON
     output_dir: Path = Path("output")
-    need_pic: bool = False
+    need_pic: bool = False  # ask advisor for diagram/terminal images
 
 
 @dataclass
 class ConversionResult:
+    """Extract artifacts + error codes for registry / extract.json."""
+
     vi_path: str
     target: str
     pseudo_code: str
     subvi_info: str = ""
     errors: list[str] = field(default_factory=list)
-    error_codes: list[str] = field(default_factory=list)
+    error_codes: list[str] = field(default_factory=list)  # stable ExtractError codes
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,11 +75,21 @@ class LvTransAgent:
 
         try:
             result.subvi_info = self.client.get_subvi_info(vi_path, task.need_pic)
+        except ComTimeoutError as exc:
+            # Still try get_vi_content — connector pane may hang while diagram extracts.
+            result.errors.append(str(exc))
+            result.error_codes.append(exc.code.value)
         except Exception as exc:
             result.errors.append(f"get_subvi_info failed: {exc}")
 
         try:
             result.pseudo_code = self.client.get_vi_content(vi_path, task.need_pic)
+        except ComTimeoutError as exc:
+            result.errors.append(str(exc))
+            if ExtractErrorCode.COM_TIMEOUT.value not in result.error_codes:
+                result.error_codes.append(exc.code.value)
+            result.pseudo_code = ""
+            return result
         except ViAdvisorError as exc:
             result.errors.append(str(exc))
         except Exception as exc:
@@ -97,6 +112,7 @@ class LvTransAgent:
 
         stem = task.vi_path.stem
         record_path = extract_record_path(out_dir, stem)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
         source = "vi_advisor" if result.pseudo_code else "failed"
         record_path.write_text(
             json.dumps(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .inline_singletons import _rhs_reassigned_between
 from .stmt import Stmt, count_uses, find_output_list_stmt, replace_word
 
 
@@ -22,17 +23,23 @@ def inline_into_output(stmts: list[Stmt]) -> tuple[list[Stmt], InlineStats]:
     if not list_expr.startswith("["):
         return stmts, InlineStats()
 
+    def_idx: dict[str, int] = {}
     bindings: dict[str, str] = {}
-    for stmt in stmts[:out_idx]:
+    for i, stmt in enumerate(stmts[:out_idx]):
         if stmt.is_viarray or len(stmt.targets) != 1:
             continue
         bindings[stmt.targets[0]] = stmt.expr
+        def_idx[stmt.targets[0]] = i
 
     to_drop: set[str] = set()
     for var, rhs in bindings.items():
         if not _uses_only_in_output_list(var, stmts, out_idx):
             continue
         if count_uses(var, stmts, skip_idx=out_idx) < 1:
+            continue
+        # Same guard as inline_singletons: don't capture a name that is
+        # reassigned between the temp's definition and the output list.
+        if _rhs_reassigned_between(rhs, stmts, def_idx[var], out_idx):
             continue
         list_expr = replace_word(list_expr, var, rhs)
         to_drop.add(var)

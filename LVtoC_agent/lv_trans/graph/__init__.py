@@ -1,3 +1,5 @@
+"""graph 包公开 API：发现、调用图、依赖/SCC、接口与工程扫描。"""
+
 from .call_graph import CallGraph, parse_call_graph, resolve_callees
 from .dependency import (
     build_dependency_graph_from_subvi,

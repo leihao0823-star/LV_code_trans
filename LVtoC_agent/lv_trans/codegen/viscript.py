@@ -14,14 +14,14 @@ _SCAFFOLD = re.compile(
     r"ctl_\w+\s*=\s*panel\.|VI\.connectorPane|VI\.save\(\)|BASE_PATH\s*=)",
     re.IGNORECASE,
 )
-_PANEL_UI = re.compile(r"\.panel\.add(?:NumericControl|Cluster|Array|Control)\(", re.I)
+_PANEL_UI = re.compile(r"\.panel\.add\w+\(", re.I)
 _VIPATH = re.compile(r"\bvipath\.", re.I)
 
 
 def is_untranslated_viscript(line: str) -> bool:
     """True when line still contains viscript runtime calls that should not be emitted."""
     s = line.strip()
-    markers = ("vicluster.", "vibridge.", "viarray.", "vipath.", "vimath.", "viscriptpy")
+    markers = ("vicluster.", "vibridge.", "viarray.", "vipath.", "vimath.", "vistring.", "viscriptpy")
     return any(m in s for m in markers)
 
 
@@ -32,6 +32,18 @@ def is_scaffold_line(line: str) -> bool:
     if _SCAFFOLD.match(s) or ".connectTo(" in s:
         return True
     if _PANEL_UI.search(s):
+        return True
+    # 前面板控件/指示器定义（任意容器：tab_control.pages[N]、cluster 等），
+    # 均带 is_indicator= 标记。此前只滤 panel.add*，漏了 Tab 控件页里的控件，
+    # 导致 tab_control.pages[N].addControl(...) 泄漏进函数体（tab_control 未定义）。
+    if "is_indicator=" in s and re.search(r"\.add\w+\(", s):
+        return True
+    # tab_control 容器本身的赋值（如 tmp_005c = tab_control）也是脚手架
+    if re.match(r"^\w+\s*=\s*tab_control\s*$", s):
+        return True
+    # VI-server 引用操作（ctl_X.createReference()/getReference()）：获取控件/VI 引用，
+    # 非可转换算法逻辑；且 ctl_<带空格标签> 会产出非法标识符（NI Comparison 语料发现）。
+    if re.search(r"\.(?:create|get)Reference\(", s, re.I):
         return True
     if _VIPATH.search(s):
         return True
@@ -68,9 +80,11 @@ def build_control_map(
         line_sources.extend(pseudo.splitlines())
 
     for line in line_sources:
-        if "panel.add" not in line:
+        # 容器无关：panel.add* 及 tab_control.pages[N].add* 等任意容器的控件定义。
+        # 此前只认 panel.，Tab 控件页里的输出指示器不入 map → connectTo 输出绑定失效。
+        if ".add" not in line or "label=" not in line:
             continue
-        m = re.match(r"(ctl_\w+)=panel\.add\w+\(", line)
+        m = re.match(r"(ctl_\w+)\s*=\s*[\w.\[\]]*\.add\w+\(", line)
         if not m:
             continue
         ctl = m.group(1)
@@ -119,13 +133,30 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
     for key, val in sorted(control_map.items(), key=lambda kv: -len(kv[0])):
         s = s.replace(key, val)
 
+    # 移位寄存器：reg_N = <Loop>.addShiftRegister(init=X) → reg_N = X（循环前初始化）
+    sr_init = _translate_shift_register_init(s)
+    if sr_init is not None:
+        return sr_init
+    # reg_N.tli（读上一轮值）/ reg_N.tro（读最终值）→ reg_N（累加器）。
+    if re.search(r"\breg_\d+\.(tli|tro)\b", s) and ".tri" not in s:
+        s = re.sub(r"\b(reg_\d+)\.(?:tli|tro)\b", r"\1", s)
+    # reg_N.tri（写下一轮的右入端子）是**写端子句柄**，无可读值——增量-1 把
+    # reg_N 降级为具体初值后，`ter_X = reg_N.tri` 经 SSA 内联会变成 `0.0.tri`
+    # 这类非法 Python。写回语义（增量-2）需反查 `<src>.connectTo(ter_X)` 得馈入者
+    # 再发射 `reg_N = <src>`，且依赖循环结构折叠——当前折叠缺位，故抑制该端子别名，
+    # 诚实降级不泄漏非法 `.tri`。语料：Parallel For Loop Reduction 的 connectTo 模式。
+    if re.search(r"\breg_\d+\.tri\b", s):
+        return []
+
     for fn in (
+        _translate_diagram_constant,
         _translate_matrix_inverse,
         _translate_named_unbundle,
         _translate_named_bundle,
         _translate_index_array_rows,
         _translate_index_array_none,
         _translate_stack_array,
+        _translate_build_array,
         _translate_vilogic_select,
     ):
         out = fn(s)
@@ -134,7 +165,16 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
 
     translated = _translate_viarray(s)
     translated = _translate_vimath(translated)
-    if "viarray." in translated or "vicluster." in translated or "vibridge." in translated:
+    translated = _translate_vistring(translated)
+    if (
+        "viarray." in translated
+        or "vicluster." in translated
+        or "vibridge." in translated
+        or "vistring." in translated
+        or "vimath." in translated  # 未映射的 vimath.*（abs/sqrt 之外）→ 诚实 stub，勿泄漏
+        or "main_diagram." in translated
+        or re.search(r"\bdiagram_\d+\.", translated)
+    ):
         return []
     return [translated]
 
@@ -201,7 +241,7 @@ def return_value_from_body(
 
 def _translate_named_unbundle(s: str) -> list[str] | None:
     m = re.match(
-        r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)\s*$",
+        r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)(?:\[[^\]]*\])?\s*$",
         s.strip(),
     )
     if not m:
@@ -215,8 +255,9 @@ def _translate_named_unbundle(s: str) -> list[str] | None:
         fields = [f.strip().strip('"\'') for f in fields_raw.split(",") if f.strip()]
     if len(targets) != len(fields):
         return None
-    indices = ", ".join(f"{src}[{i}]" for i in range(len(targets)))
-    return [f"{', '.join(targets)} = {indices}"]
+    # Prefer named dict keys (clusters → dict); indices break when fields reorder.
+    stmts = [f'{tgt} = {src}["{str(fld)}"]' for tgt, fld in zip(targets, fields)]
+    return stmts
 
 
 _MATRIX_ELEM_ALIASES = {
@@ -225,6 +266,66 @@ _MATRIX_ELEM_ALIASES = {
     "ter_0995": "f_to_i_rr",
     "ter_0970_1": "f_to_i_rr",
 }
+
+
+def _translate_diagram_constant(s: str) -> list[str] | None:
+    """Lower ``x=main_diagram.RingConstant(..., value=5, ...).t`` → ``x = 5``."""
+    m = re.match(
+        r"^([\w,\s]+)=\s*(?:main_diagram|diagram_\d+)\."
+        r"(?:RingConstant|NumericConstant|Constant)\((.*)\)\.t\s*$",
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
+    if len(targets) != 1:
+        return None
+    args = m.group(2)
+    vm = re.search(r"\bvalue\s*=\s*([^,]+)", args)
+    if not vm:
+        return None
+    value = vm.group(1).strip()
+    if not value:
+        return None
+    return [f"{targets[0]} = {value}"]
+
+
+_DIAGRAM_CONST_START_RE = re.compile(
+    r"(?:main_diagram|diagram_\d+)\.(?:RingConstant|NumericConstant|Constant)\s*\(",
+    re.I,
+)
+
+
+def fold_diagram_constants(expr: str) -> str:
+    """Replace inline RingConstant/NumericConstant(...).t with their ``value=`` literals."""
+    if not expr or "Constant(" not in expr:
+        return expr
+    out: list[str] = []
+    i = 0
+    while True:
+        m = _DIAGRAM_CONST_START_RE.search(expr, i)
+        if not m:
+            out.append(expr[i:])
+            break
+        out.append(expr[i : m.start()])
+        args_start = m.end()
+        depth = 1
+        j = args_start
+        while j < len(expr) and depth:
+            if expr[j] == "(":
+                depth += 1
+            elif expr[j] == ")":
+                depth -= 1
+            j += 1
+        args = expr[args_start : j - 1]
+        end = j
+        if expr[end : end + 2] == ".t":
+            end += 2
+        vm = re.search(r"\bvalue\s*=\s*([^,]+)", args)
+        out.append(vm.group(1).strip() if vm else expr[m.start() : end])
+        i = end
+    return "".join(out)
 
 
 def _translate_named_bundle(s: str) -> list[str] | None:
@@ -236,17 +337,18 @@ def _translate_named_bundle(s: str) -> list[str] | None:
         return None
     targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
     base = m.group(2).strip()
-    dict_body = "{" + m.group(3) + "}"
+    inner = fold_diagram_constants(m.group(3))
     for old, new in _MATRIX_ELEM_ALIASES.items():
-        dict_body = re.sub(rf"\b{re.escape(old)}\b", new, dict_body)
+        inner = re.sub(rf"\b{re.escape(old)}\b", new, inner)
     if len(targets) != 1:
         return None
     tgt = targets[0]
-    if re.match(r"^ter_[0-9A-Fa-f]+$", base, re.I):
-        inner = dict_body[1:]
-        return [f"{tgt} = {{**{base}, {inner}"]
+    dict_body = "{" + inner + "}"
     if tgt == "dfig_converted_para" or "converted" in tgt.lower():
         return [f"{tgt} = {dict_body}"]
+    # Cluster update: merge field overrides onto base (ctl_* remapped upstream).
+    if base:
+        return [f"{tgt} = {{**{base}, {inner}}}"]
     return [f"{tgt} = {dict_body}"]
 
 
@@ -318,12 +420,85 @@ def _translate_index_array_none(s: str) -> list[str] | None:
     return None
 
 
+def _translate_shift_register_init(s: str) -> list[str] | None:
+    """reg_N = <Loop>.addShiftRegister(init=X) → reg_N = X（循环前初始化）。
+
+    移位寄存器在循环迭代间携带状态；此行声明并给初值。此前该行泄漏为
+    reg_N = WhileLoop_M.addShiftRegister(...)（未定义引用）。见 docs/移位寄存器状态建模设计.md。
+    """
+    m = re.match(
+        r"^(reg_\w+)\s*=\s*\w+\.addShiftRegister\(\s*init\s*=\s*([^)]*?)\s*\)\s*$", s
+    )
+    if not m:
+        return None
+    reg, init = m.group(1), m.group(2).strip()
+    if not init:
+        init = "None"
+    return [f"{reg} = {init}"]
+
+
 def _translate_stack_array(s: str) -> list[str] | None:
     m = re.match(r"^(\w+)\s*=\s*viarray\.stack_array\((.+)\)\s*$", s.strip())
     if not m:
         return None
     var, args = m.group(1), m.group(2).strip()
-    return [f"matrix_in = [{args}]"]
+    # 用真实目标变量而非硬编码 matrix_in：后者会丢失到输出的 connectTo 绑定
+    # （NI Build Array 的 Appended Array 输出因此未赋值 → NameError）。
+    return [f"{var} = [{args}]"]
+
+
+def _split_top_level_args(args: str) -> list[str]:
+    """Split build_array args on commas not inside [] () {}."""
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in args:
+        if ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _build_array_arg_expr(arg: str) -> str:
+    """
+    LabVIEW Build Array (concatenate) flattens array/slice inputs into 1D.
+
+    ``build_array(a, para[1:5], b)`` → ``[a, *para[1:5], b]`` not nested list.
+    """
+    a = arg.strip()
+    if not a:
+        return a
+    # Slice or list/tuple literal → unpack
+    if re.search(r"\[[^\]]*:[^\]]*\]", a) or (a.startswith("[") and a.endswith("]")):
+        return f"*{a}"
+    if a.startswith("(") and a.endswith(")") and "," in a:
+        return f"*{a}"
+    return a
+
+
+def _translate_build_array(s: str) -> list[str] | None:
+    m = re.match(r"^(\w+)\s*=\s*viarray\.build_array\((.*)\)\s*$", s.strip())
+    if not m:
+        return None
+    var = m.group(1)
+    raw_args = m.group(2).strip()
+    if not raw_args:
+        return [f"{var} = []"]
+    parts = [_build_array_arg_expr(p) for p in _split_top_level_args(raw_args)]
+    return [f"{var} = [{', '.join(parts)}]"]
 
 
 def _translate_viarray(s: str) -> str:
@@ -348,7 +523,9 @@ def _translate_viarray(s: str) -> str:
     )
     m = re.match(r"(\w+)\s*=\s*viarray\.build_array\((.*)\)$", s)
     if m:
-        return f"{m.group(1)} = [{m.group(2)}]"
+        # Prefer dedicated _translate_build_array; keep fallback for in-expr forms
+        parts = [_build_array_arg_expr(p) for p in _split_top_level_args(m.group(2))]
+        return f"{m.group(1)} = [{', '.join(parts)}]"
     return s
 
 
@@ -369,6 +546,16 @@ def _translate_vimath(s: str) -> str:
     return s
 
 
+def _translate_vistring(s: str) -> str:
+    """vistring.string_length(x) → len(x)（Python 有干净等价）。
+    其余 vistring（match_pattern/subset 等）无干净等价，保留原样触发 unlowered。"""
+    return re.sub(r"\bvistring\.string_length\(", "len(", s)
+
+
+def is_untranslated_vistring(s: str) -> bool:
+    return "vistring." in s
+
+
 def _field_name(label: str) -> str:
     name = _sanitize(label)
     if name in ("sn", "rs", "rr", "lm", "lls", "llr", "p"):
@@ -383,12 +570,13 @@ def _field_name(label: str) -> str:
 
 
 def _sanitize(label: str) -> str:
-    name = re.sub(r"[^\w]+", "_", label.strip().lower())
-    return name.strip("_") or "value"
+    from ..types.type_system import sanitize_py_identifier
+
+    return sanitize_py_identifier(label)
 
 
 def _param_name(name: str) -> str:
-    return name.lstrip("_").replace(" ", "_").lower()
+    return _sanitize(name)
 
 
 def should_rename_to_output(

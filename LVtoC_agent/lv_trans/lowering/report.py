@@ -11,18 +11,22 @@ from typing import Any
 
 @dataclass
 class UnsupportedEntry:
-    kind: str
-    source_line: str = ""
+    """One construct that Phase 0 could not lower to typed IR."""
+
+    kind: str              # classifier tag (ViArray, SubVICall, …)
+    source_line: str = ""  # truncated original for triage
     line_hint: int = 0
-    subvi_path: str = ""
+    subvi_path: str = ""   # filled when vibridge.subvi(...) is detected
     detail: str = ""
 
 
 @dataclass
 class LoweringReport:
+    """Per-VI lowering status; DEGRADED when any unsupported entry exists."""
+
     vi_name: str = ""
     vi_path: str = ""
-    status: str = "SUCCESS"
+    status: str = "SUCCESS"  # SUCCESS | DEGRADED
     unsupported: list[UnsupportedEntry] = field(default_factory=list)
 
     @property
@@ -30,6 +34,7 @@ class LoweringReport:
         return bool(self.unsupported)
 
     def add(self, entry: UnsupportedEntry) -> None:
+        """Append and flip status so ci/release modes can fail the run."""
         self.unsupported.append(entry)
         self.status = "DEGRADED"
 

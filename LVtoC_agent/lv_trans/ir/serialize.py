@@ -8,6 +8,13 @@ from .nodes import IrModule, TypedIrNode
 
 
 def module_to_dict(module: IrModule) -> dict:
+    """
+    Canonical IR dict for persistence and hashing.
+
+    刻意不含 pseudo_source / pseudo_params / extraction_source / semantic_bindings：
+    这些是调试或旁路元数据，变动不应触发 ir_hash stale。节点也不序列化 children
+    （当前 builder 把结构展平进 body/attrs）。
+    """
     return {
         "ir_version": module.ir_version,
         "semantic_version": module.semantic_version,
@@ -48,6 +55,7 @@ def _node_to_dict(node: TypedIrNode) -> dict:
 
 
 def compute_ir_hash(module: IrModule) -> str:
+    """Stable hash of ``module_to_dict`` — registry stale key for IR content."""
     from ..registry.hashing import sha256_text
 
     payload = json.dumps(module_to_dict(module), sort_keys=True, ensure_ascii=False)

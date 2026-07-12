@@ -46,6 +46,8 @@ class SingleVIResult:
     validation: dict[str, Any] = field(default_factory=dict)
     steps: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Soft issues (AI review, pending subVI) — code may still be usable/degraded
+    warnings: list[str] = field(default_factory=list)
 
 
 class SingleVIPipeline:
@@ -83,6 +85,7 @@ class SingleVIPipeline:
         subvi_info: str | None = None,
         run_exec: bool = False,
         export_ir: bool = True,
+        emit_c: bool = False,
     ) -> SingleVIResult:
         vi_path = vi_path.resolve()
         ensure_guide_output_tree(self.output_dir)
@@ -108,8 +111,10 @@ class SingleVIPipeline:
         result.steps.append("1.2 parse")
 
         register_subvi_from_info(self.sdk, str(vi_path), subvi_text)
+        # Even when pseudo is pre-supplied, still fetch missing callee signatures
+        # unless we are in pure fixture/offline mode (use_fixture=True).
         fetch_fn = None
-        if not use_fixture and pseudo is None:
+        if not use_fixture:
             fetch_fn = lambda p: self.agent.client.get_subvi_info(p, need_pic=False)
         pending = ensure_subvi_signatures(ast, self.sdk, fetch_fn=fetch_fn)
         if pending:
@@ -122,10 +127,12 @@ class SingleVIPipeline:
 
         raw = parse_raw_output(vi_path, pseudo_text, subvi_text)
         internal = normalize_advisor_output(raw)
+        # AI 策略已在 __init__ 经 resolve_ai_client 决策：_ai_fn 为 None 即 AI 关闭。
+        # 不允许下游按配置重新探测，否则 use_ai=False 会被 ai_config.json 静默推翻。
         semantic_doc = build_semantic_document(
             internal,
             ai_fn=self._ai_fn,
-            use_ai_if_configured=self._ai_fn is None,
+            use_ai_if_configured=False,
         )
         var_sem = self.semantic.apply_semantic_bindings(var_sem, semantic_doc.bindings)
         result.validation["semantic_sources"] = semantic_doc.sources
@@ -154,13 +161,27 @@ class SingleVIPipeline:
             )
             result.validation["ir_file"] = str(ir_path)
 
-        subvis = subvis_from_sdk(self.sdk)
+        subvis = subvis_from_sdk(self.sdk, callees=list(module.callees))
         source, _, quality_report, lowering = generate_from_ir(module, subvis, TargetLanguage.PYTHON)
         py_dir = vi_modules_dir(self.output_dir)
         out_path = py_dir / out_name
         out_path.write_text(source, encoding="utf-8")
         result.source_file = str(out_path)
         result.steps.append("1.9 codegen")
+
+        if emit_c:
+            # M4：同一 IR 附带产出 C 文件对；Python 仍是验证载体
+            from ..codegen.c_gen import CGenerator
+            from ..types.naming import vi_to_function_name as _fn_name
+
+            header_content, c_source = CGenerator().generate(module, subvis)
+            c_dir = self.output_dir / "c"
+            c_dir.mkdir(parents=True, exist_ok=True)
+            c_fn = _fn_name(vi_path, TargetLanguage.C)
+            (c_dir / f"{c_fn}.h").write_text(header_content, encoding="utf-8")
+            (c_dir / f"{c_fn}.c").write_text(c_source, encoding="utf-8")
+            result.validation["c_files"] = [str(c_dir / f"{c_fn}.h"), str(c_dir / f"{c_fn}.c")]
+            result.steps.append("1.9 codegen_c")
 
         syntax = validate_python_file(out_path)
         result.validation["syntax_ok"] = syntax.get("syntax_ok", False)
@@ -204,14 +225,37 @@ class SingleVIPipeline:
             ai_client=self._ai_client,
         )
         result.validation["ai_validation"] = ai_check
+        # AI / soft rule issues must not flip topology "failed" when codegen succeeded.
+        # Hard errors stay: extract abort, syntax, optional exec.
         if not ai_check["passed"] and ai_check.get("source") == "ai":
-            result.errors.append(f"AI validation: {', '.join(ai_check.get('issues', [])[:3])}")
+            msg = f"AI validation: {', '.join(ai_check.get('issues', [])[:3])}"
+            result.warnings.append(msg)
+            result.validation["degraded"] = True
         elif not result_check["result_ok"] and not result.errors:
-            failed = [c["item"] for c in result_check["checks"] if not c["ok"]]
-            result.errors.append(f"result validation failed: {', '.join(failed)}")
+            hard_items = {"no_ter_residual", "no_ctl_terminal_residual"}
+            hard = [c["item"] for c in result_check["checks"] if not c["ok"] and c["item"] in hard_items]
+            soft = [c["item"] for c in result_check["checks"] if not c["ok"] and c["item"] not in hard_items]
+            if hard:
+                result.errors.append(f"result validation failed: {', '.join(hard)}")
+            if soft:
+                result.warnings.append(f"result validation soft: {', '.join(soft)}")
+                result.validation["degraded"] = True
         result.steps.append("1.11 result_validate")
 
         fn_name = vi_to_function_name(vi_path, TargetLanguage.PYTHON)
+        # Persist connector order used by codegen so callers can align args.
+        from ..ir.types import TerminalDirection
+
+        params = [
+            {"name": t.name, "type": t.lv_type.kind.value}
+            for t in module.terminals
+            if t.direction == TerminalDirection.INPUT
+        ]
+        returns = [
+            {"name": t.name, "type": t.lv_type.kind.value}
+            for t in module.terminals
+            if t.direction == TerminalDirection.OUTPUT
+        ]
         self.sdk.add_converted_vi(
             str(vi_path),
             {
@@ -219,6 +263,8 @@ class SingleVIPipeline:
                 "function_name": fn_name,
                 "source_file": str(out_path),
                 "ops": result.ast_ops,
+                "params": params,
+                "returns": returns,
             },
             source,
         )

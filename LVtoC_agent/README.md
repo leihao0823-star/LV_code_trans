@@ -12,14 +12,25 @@ pip install -r requirements.txt
 # 复制转换配置（目标语言 python | c）
 copy config\conversion.json.example config\conversion.json
 
-# 单 VI 提取（须在 LVtoC_agent 目录下执行，或 pip install -e .）
-python -m lv_trans path/to/file.vi --target python --output output
+# 单 VI 提取（只提取伪代码存档；须在 LVtoC_agent 目录下执行，或 pip install -e .）
+python -m lv_trans path/to/file.vi --output output
+
+# 单 VI 完整转换（M1 管线：伪代码 → IR → Python；--target c 附带 c/<fn>.h/.c）
+python -m lv_trans path/to/file.vi --convert --target c --output output
+# 等价脚本入口（可加 --exec 运行验证）
+python scripts/run_single_vi_pipeline.py path/to/file.vi --exec --emit-c
 
 # 实验脚本（compare_dfig_ai_semantic.py 已自动加入 PYTHONPATH）
 python scripts/compare_dfig_ai_semantic.py
 
-# 批量转换（读取 config/conversion.json，CLI 可覆盖）
+# 批量转换（读取 config/conversion.json，CLI 可覆盖；--target python|c 在此路径生效）
 python -m lv_trans path/to/vi_folder --folder --config config/conversion.json --resume
+
+# 跨项目共享 SDK（M3）：运行前加载、结束回灌，冲突自动改名并重写引用
+python scripts/run_batch_pipeline.py path/to/vi_folder --shared-sdk D:\sdk_store
+
+# C 后端覆盖率报告（M4；扫描 output/**/ir/*.json）
+python scripts/c_coverage_report.py
 ```
 
 - 交付代码：`output/<run>/python/` 或 `c/`

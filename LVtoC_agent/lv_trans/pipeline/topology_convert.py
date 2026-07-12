@@ -27,6 +27,8 @@ ProgressFn = Callable[[int, int, str], None]
 class TopologyConvertResult:
     converted: list[SingleVIResult] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
+    # syntax_ok / written but AI or soft rule warnings (UNLOWERED, pending subVI)
+    degraded: dict[str, str] = field(default_factory=dict)
     # No pseudo and use_fixture=False — cannot convert this pass
     skipped: list[str] = field(default_factory=list)
     # Already in sdk.converted_python — intentionally not re-run
@@ -115,6 +117,9 @@ class TopologyConverter:
                     continue
                 if item.errors:
                     result.failed[vi_path] = "; ".join(item.errors)
+                elif item.warnings:
+                    result.degraded[vi_path] = "; ".join(item.warnings)
+                    result.converted.append(item)
                 else:
                     result.converted.append(item)
                 done += 1
@@ -149,9 +154,19 @@ class TopologyConverter:
                 vi_path,
                 success=len(result.converted),
                 failed=len(result.failed),
+                degraded=len(result.degraded),
             )
 
-    def write_progress(self, done: int, total: int, vi_path: str, *, success: int, failed: int) -> None:
+    def write_progress(
+        self,
+        done: int,
+        total: int,
+        vi_path: str,
+        *,
+        success: int,
+        failed: int,
+        degraded: int = 0,
+    ) -> None:
         """Persist progress.json for long batch runs (guide §8.4)."""
         ensure_reports_dir(self.output_dir)
         pct = int(100 * done / total) if total else 0
@@ -159,6 +174,7 @@ class TopologyConverter:
             "progress": f"{done}/{total} ({pct}%)",
             "success": success,
             "failed": failed,
+            "degraded": degraded,
             "last_vi": Path(vi_path).name if vi_path else "",
         }
         (self.output_dir / "reports" / "progress.json").write_text(

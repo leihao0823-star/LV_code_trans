@@ -9,6 +9,12 @@ from .conversion_config import ConversionConfig
 
 
 def main() -> None:
+    """
+    CLI entry: single-VI extract, or folder batch via BatchConverter.
+
+    Config loads from conversion.json then merges CLI overrides so scripts
+    and interactive use share one settings surface.
+    """
     parser = argparse.ArgumentParser(
         description="LabVIEW VI → Python/C conversion via vi_advisor"
     )
@@ -33,6 +39,11 @@ def main() -> None:
         help="Output directory (overrides config)",
     )
     parser.add_argument("--pic", action="store_true", help="Capture block diagram images")
+    parser.add_argument(
+        "--convert",
+        action="store_true",
+        help="单文件走 M1 完整转换管线（伪代码→IR→Python；target=c 时附带 .h/.c）。默认仅提取伪代码",
+    )
     parser.add_argument(
         "--folder",
         action="store_true",
@@ -181,6 +192,27 @@ def main() -> None:
             extra = f" → {item.source_file}" if item.source_file else ""
             msg = f" ({item.message})" if item.message else ""
             print(f"  [{tag}] {item.vi_name or Path(item.vi_path).name}{fn}{extra}{msg}")
+        return
+
+    if args.convert:
+        from .pipeline import SingleVIPipeline
+
+        pipe = SingleVIPipeline(output_dir=output_dir)
+        r = pipe.run(
+            input_path,
+            use_fixture=False,
+            run_exec=False,
+            emit_c=(target == TargetLanguage.C),
+        )
+        print(f"[OK] Steps: {' → '.join(r.steps)}")
+        if r.source_file:
+            print(f"[OK] Python: {r.source_file}")
+        for c_file in r.validation.get("c_files", []):
+            print(f"[OK] C: {c_file}")
+        if r.errors:
+            print("[WARN] Errors:")
+            for err in r.errors:
+                print(f"  - {err}")
         return
 
     task = ConversionTask(

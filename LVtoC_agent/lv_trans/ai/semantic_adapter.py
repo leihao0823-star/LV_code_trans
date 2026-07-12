@@ -27,9 +27,14 @@ def make_ai_semantic_fn(client: AiClient | None = None):
             "subvi_info": internal.subvi_info[:4000],
             "connector_pane": internal.connector_pane,
         }, ensure_ascii=False)
+        # AI 是增强而非必需：任何失败（网络/超时/空响应/JSON解析/结构异常）
+        # 都优雅回退到规则语义，绝不崩溃整个 VI 转换。
+        # 此前只 catch RuntimeError，漏了 json.loads("") 的 JSONDecodeError(ValueError)。
         try:
             data = client.chat_json(_SYSTEM, user)
-        except RuntimeError:
+        except Exception:
+            return []
+        if not isinstance(data, dict):
             return []
         out: List[SemanticBinding] = []
         for b in data.get("bindings", []):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .stmt import Stmt
 
+# Truncated 2π from LabVIEW DBL display; replace with TWO_PI = 2 * math.pi.
 TWO_PI_LITERAL = "6.28319"
 
 

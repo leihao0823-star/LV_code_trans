@@ -32,6 +32,7 @@ class ViIndex:
 
 
 def discover_vis(root: Path, *, recursive: bool = True) -> ViIndex:
+    """扫描目录建立 VI 索引；同名 VI 后写入覆盖先写入（按 sorted 路径）。"""
     root = root.resolve()
     index = ViIndex(root=root)
 

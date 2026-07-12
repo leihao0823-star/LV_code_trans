@@ -20,6 +20,14 @@ def build_module_from_pseudo(
     *,
     scc_strategy: str = "none",
 ) -> IrModule:
+    """
+    Shared IR stage: Parser → Semantic → IR → cluster/array enrich.
+
+    1. PseudocodeParser → VI_AST
+    2. SemanticAnalyzer verify/trace/enrich（参数对齐 + 变量语义）
+    3. build_ir_from_enriched → Typed IrModule
+    4. enrich_cluster_array_nodes — 补齐 cluster/array 节点细节供 codegen
+    """
     parser = PseudocodeParser()
     semantic = SemanticAnalyzer()
     ast = parser.parse(vi_path, pseudo)

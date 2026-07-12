@@ -50,7 +50,9 @@ def ai_validate_conversion(
     )
     try:
         data = ai_client.chat_json(_SYSTEM, user)
-    except RuntimeError:
+    except Exception:
+        return base
+    if not isinstance(data, dict):
         return base
     return {
         "passed": bool(data.get("passed", base["passed"])),

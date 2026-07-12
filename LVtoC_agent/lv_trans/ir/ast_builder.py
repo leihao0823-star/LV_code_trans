@@ -1,4 +1,8 @@
-"""Build Typed IR from VI_AST / EnrichedVI_AST (指南 §3.4, §4 步骤1.8)."""
+"""Build Typed IR from VI_AST / EnrichedVI_AST (指南 §3.4, §4 步骤1.8).
+
+``build_ir_from_enriched`` is the enriched path (Parser→Semantic→IR); the
+lighter ``builder.build_ir`` path parses pseudo lines directly.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ from ..ast.models import OpKind, OpNode
 from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import parse_interface
 from ..graph.terminal_merge import merge_terminals
+from ..lowering.rules.subvi import align_call_args_to_signature
 from ..sdk.library import SDKLibrary
 from ..semantic.enrich import EnrichedVI_AST
 from ..types.naming import normalize_key, vi_to_function_name
@@ -17,19 +22,23 @@ from ..types.type_system import infer_type_from_literal
 from ..types.vi_mode import detect_vi_mode
 from .nodes import IrModule, IrNodeKind, TypedIrNode
 from .types import LvType, LvTypeKind, Terminal, TerminalDirection
+from .bundle_parse import fold_diagram_constants, parse_bundle_fields
+
 
 _SUBVI_CALL_RE = re.compile(
     r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
     re.I | re.DOTALL,
 )
+# Optional trailing [0] / [i] — common when unbundling a single field.
 _NAMED_UNBUNDLE_RE = re.compile(
-    r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)\s*$",
+    r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)(?:\[[^\]]*\])?\s*$",
     re.I,
 )
 _NAMED_BUNDLE_RE = re.compile(
     r"^([\w,\s]+)=\s*vicluster\.NamedBundle\(([^,]+),\{(.+)\}\)\s*$",
     re.I | re.DOTALL,
 )
+_BUNDLE_FIELD_PAIR_RE = re.compile(r'["\']([^"\']+)["\']\s*:\s*([^,{}]+)')
 
 
 def build_ir_from_enriched(
@@ -41,7 +50,11 @@ def build_ir_from_enriched(
     scc_strategy: str = "none",
     pseudo: str = "",
 ) -> IrModule:
-    """VI_AST → IrModule with CALL.resolved for known subVI callees."""
+    """
+    EnrichedVI_AST → IrModule：合并 interface/面板 terminals，并把 OpNode 降为 TypedIrNode。
+
+    CALL.resolved 依赖 SDK 已缓存的 callee；deps 本身不在此计算。
+    """
     ast = enriched.ast
     vi_path = vi_path.resolve()
     iface = parse_interface(subvi_info)
@@ -55,6 +68,9 @@ def build_ir_from_enriched(
     for op in ast.operations:
         node = _op_to_ir_node(op, enriched, sdk)
         if node is not None:
+            # 透传缩进层级（parser 记录）：C 后端结构折叠依赖它重建块
+            if "indent" in op.attrs:
+                node.attrs.setdefault("indent", op.attrs["indent"])
             body.append(node)
 
     return IrModule(
@@ -97,15 +113,28 @@ def resolve_subvi_fn(callee_path: str, sdk: SDKLibrary) -> tuple[str, bool]:
     return "", False
 
 
-def subvis_from_sdk(sdk: SDKLibrary) -> list:
-    """Build ConvertedVI list from SDK cache for codegen imports."""
+def subvis_from_sdk(
+    sdk: SDKLibrary,
+    callees: list[str] | None = None,
+) -> list:
+    """Build ConvertedVI list from SDK cache for codegen imports.
+
+    When ``callees`` is provided (module.callees / call-graph deps), only those
+    entries are returned — never the entire SDK (avoids unused imports).
+    """
     from ..registry import ConvertedVI
+
+    wanted: set[str] | None = None
+    if callees is not None:
+        wanted = {normalize_key(Path(c).stem) for c in callees if c}
 
     out: list[ConvertedVI] = []
     seen: set[str] = set()
     for key, ir in sdk.converted_functions.items():
         stem = normalize_key(Path(key).stem)
         if stem in seen:
+            continue
+        if wanted is not None and stem not in wanted:
             continue
         seen.add(stem)
         fn = ir.get("function_name") if isinstance(ir, dict) else None
@@ -123,6 +152,7 @@ def subvis_from_sdk(sdk: SDKLibrary) -> list:
 
 
 def _terminals_from_controls(ast) -> list[Terminal]:
+    """Fallback when interface+merge yield no pins — panel controls only."""
     terminals: list[Terminal] = []
     for ctl in ast.input_controls:
         terminals.append(
@@ -144,6 +174,7 @@ def _terminals_from_controls(ast) -> list[Terminal]:
 
 
 def _dtype_to_lv(dtype: str) -> LvType:
+    """Map panel dtype tokens to LvType; unknown stays UNKNOWN (no silent DBL)."""
     d = (dtype or "").lower()
     if d in ("double", "dbl", "f64"):
         return LvType(kind=LvTypeKind.DBL)
@@ -170,6 +201,10 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
         fn, resolved = resolve_subvi_fn(callee_path, sdk)
         targets = op.result_vars
         args, index_suffix = _parse_subvi_args(line)
+        # vibridge wire order ≠ Python def order — align when signature known.
+        sig = sdk.get_subvi_signature(callee_path)
+        if sig and sig.params:
+            args = align_call_args_to_signature(args, sig.params)
         return TypedIrNode(
             kind=IrNodeKind.CALL,
             attrs={
@@ -224,6 +259,22 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
             },
             source_line=line,
         )
+    if op.op_kind == OpKind.CONSTANT:
+        # Prefer literal value= over DiagramAPI stub for Ring/Numeric constants.
+        from ..codegen.viscript import translate_viscript_statements
+
+        lowered = translate_viscript_statements(line, {})
+        if lowered and len(lowered) == 1 and "=" in lowered[0]:
+            lhs, _, rhs = lowered[0].partition("=")
+            tgt = lhs.strip()
+            val = rhs.strip()
+            return TypedIrNode(
+                kind=IrNodeKind.ASSIGN,
+                attrs={"target": tgt, "value": val},
+                source_line=f"{tgt} = {val}",
+                result_type=infer_type_from_literal(val),
+            )
+
     if op.op_kind in (OpKind.FOR_LOOP, OpKind.CASE):
         return TypedIrNode(
             kind=IrNodeKind.UNSUPPORTED_INTRINSIC,
@@ -233,6 +284,22 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
 
     if op.op_kind == OpKind.CONNECT_TO:
         return TypedIrNode(IrNodeKind.RAW, attrs={"text": line}, source_line=line)
+
+    # RingConstant with value= is lowerable — do not mark DiagramAPI.
+    if line and ("RingConstant(" in line or "NumericConstant(" in line):
+        from ..codegen.viscript import translate_viscript_statements
+
+        lowered = translate_viscript_statements(line, {})
+        if lowered and len(lowered) == 1 and "=" in lowered[0]:
+            lhs, _, rhs = lowered[0].partition("=")
+            tgt = lhs.strip()
+            val = rhs.strip()
+            return TypedIrNode(
+                kind=IrNodeKind.ASSIGN,
+                attrs={"target": tgt, "value": val},
+                source_line=f"{tgt} = {val}",
+                result_type=infer_type_from_literal(val),
+            )
 
     if line and any(k in line for k in ("main_diagram.", "addCaseStructure", "addForLoop")):
         kind = "DiagramControlFlow" if "addCase" in line or "addForLoop" in line else "DiagramAPI"
@@ -277,11 +344,74 @@ def _parse_named_bundle(line: str) -> tuple[list[str], str, dict[str, str]]:
         return [], "", {}
     targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
     base = m.group(2).strip()
-    dict_body = "{" + m.group(3) + "}"
-    try:
-        fields = py_ast.literal_eval(dict_body)
-        if not isinstance(fields, dict):
-            fields = {}
-    except (SyntaxError, ValueError):
-        fields = {}
+    inner = m.group(3)
+    fields = _parse_named_bundle_fields(inner)
     return targets, base, fields
+
+
+def _parse_named_bundle_fields(inner: str) -> dict[str, str]:
+    """Parse NamedBundle field map; values may be ter_* or nested RingConstant(...)."""
+    try:
+        parsed = py_ast.literal_eval("{" + inner + "}")
+        if isinstance(parsed, dict):
+            return {str(k): str(v) for k, v in parsed.items()}
+    except (SyntaxError, ValueError):
+        pass
+    return _parse_dict_fields_balanced(inner)
+
+
+def _parse_dict_fields_balanced(inner: str) -> dict[str, str]:
+    """Split ``"k": v, "k2": f(a,b)`` without breaking on commas inside calls/lists."""
+    fields: dict[str, str] = {}
+    s = inner or ""
+    i = 0
+    n = len(s)
+    while i < n:
+        while i < n and s[i] in " \t\r\n,":
+            i += 1
+        if i >= n:
+            break
+        km = re.match(r"""["']([^"']+)["']\s*:\s*""", s[i:])
+        if not km:
+            break
+        key = km.group(1)
+        i += km.end()
+        start = i
+        depth_paren = depth_brack = depth_brace = 0
+        in_str: str | None = None
+        while i < n:
+            ch = s[i]
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                in_str = ch
+                i += 1
+                continue
+            if ch == "(":
+                depth_paren += 1
+            elif ch == ")":
+                depth_paren = max(0, depth_paren - 1)
+            elif ch == "[":
+                depth_brack += 1
+            elif ch == "]":
+                depth_brack = max(0, depth_brack - 1)
+            elif ch == "{":
+                depth_brace += 1
+            elif ch == "}":
+                depth_brace = max(0, depth_brace - 1)
+            elif (
+                ch == ","
+                and depth_paren == 0
+                and depth_brack == 0
+                and depth_brace == 0
+            ):
+                break
+            i += 1
+        fields[key] = s[start:i].strip()
+    return fields

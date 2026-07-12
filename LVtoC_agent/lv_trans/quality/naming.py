@@ -40,8 +40,8 @@ def rename_terminals(
             continue
 
         if len(stmt.targets) == 1 and is_ter_name(stmt.targets[0]):
-            if re.match(r"^[a-z_][\w]*\[\d+\]$", stmt.expr.strip()):
-                continue
+            # Index aliases (ter_x = para[1]) must still rename — skipping left
+            # ter_* in returns and tripped no_ter_residual / AI validation.
             new_name = namer.get_name(stmt.targets[0], expr=stmt.expr, rename_so_far=rename)
             if new_name and new_name != stmt.targets[0]:
                 if _is_semantic_name(stmt.targets[0], new_name, semantic):
@@ -53,8 +53,6 @@ def rename_terminals(
 
         parts = [p.strip() for p in stmt.expr.split(",")]
         if len(stmt.targets) == len(parts):
-            if all(re.match(r"^[a-z_][\w]*\[\d+\]$", p) for p in parts):
-                continue
             for tgt, part in zip(stmt.targets, parts):
                 if not is_ter_name(tgt):
                     continue

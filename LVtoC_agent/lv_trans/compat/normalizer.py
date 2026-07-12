@@ -14,13 +14,13 @@ class InternalFormat:
 
     vi_path: str
     vi_name: str
-    pseudo: str
-    subvi_info: str
-    connector_pane: list[dict] = field(default_factory=list)
-    source: str = "unknown"
+    pseudo: str              # cleaned block-diagram pseudo-Python
+    subvi_info: str          # raw connector / terminal text from advisor
+    connector_pane: list[dict] = field(default_factory=list)  # parsed terminals
+    source: str = "unknown"  # AdvisorSource value — for debug / version forks
     diagram_image: str | None = None
     terminal_image: str | None = None
-    compat_version: int = 1
+    compat_version: int = 1  # bump when normalizer semantics change
 
 
 def normalize_advisor_output(raw: RawAdvisorOutput) -> InternalFormat:

@@ -1,4 +1,8 @@
-"""Batch orchestrator: fault tolerance, retry, resume, metrics."""
+"""
+批量转换编排：容错、重试、断点续跑、指标落盘。
+
+两阶段设计——先全量 extract 再建依赖序 codegen——避免「父 VI 先于子 VI」导致的签名缺失。
+"""
 
 from __future__ import annotations
 
@@ -55,42 +59,59 @@ from .state import BatchState, BatchStateStore, TaskStatus
 
 @dataclass
 class BatchItemResult:
+    """单个 VI 的转换结果快照；写入 batch_report / ConversionRecord。"""
+
     vi_path: str
-    status: str
+    status: str  # TaskStatus 字符串；聚合与 resume 均依赖此字段
     vi_name: str = ""
-    function_name: str = ""
+    function_name: str = ""  # 目标语言函数名；finalize 时补齐便于报告阅读
     source_file: str = ""
-    header_file: str = ""
+    header_file: str = ""  # C 头文件路径；Python 目标为空
     message: str = ""
-    error_kind: str = ""
-    extraction_source: str = ""
+    error_kind: str = ""  # 粗分类（extract/unlowered/异常类名），便于 failure_reasons 聚合
+    extraction_source: str = ""  # vi_advisor | cache | fixture
     attempts: int = 0
-    scc_group: str = ""
+    scc_group: str = ""  # 环依赖分组 id；无环为空
     scc_strategy: str = "none"
     vi_mode: str = "function"
     capability_strategy: str = "standard"
     pipeline: list[str] = field(default_factory=list)
-    golden_passed: bool | None = None
+    golden_passed: bool | None = None  # None=未跑；与 PARTIAL_SUCCESS 对应
 
 
 @dataclass
 class BatchResult:
+    """一次 convert_folder 的汇总；对应 reports/batch_report.json。"""
+
     root: str
     target: str
     total: int = 0
     success: int = 0
-    degraded: int = 0
-    partial_success: int = 0
-    reused: int = 0
+    degraded: int = 0  # 有未降低节点但仍产出代码（DEV 模式）
+    partial_success: int = 0  # codegen 成功但 golden 未过
+    reused: int = 0  # registry / topology / resume 跳过
     failed: int = 0
-    skipped: int = 0
-    converted: int = 0
+    skipped: int = 0  # 如 MANUAL_REVIEW
+    converted: int = 0  # success+degraded+partial；不含 reused
+    dialogs_dismissed: int = 0  # DialogGuard 自动关闭的 LabVIEW 报错弹窗数（无人值守可见性）
     items: list[BatchItemResult] = field(default_factory=list)
     failure_reasons: dict[str, int] = field(default_factory=dict)
 
     def record_failure(self, reason: str) -> None:
+        """截断原因键，避免报告里出现超长唯一字符串。"""
         key = (reason[:80] if reason else "unknown")
         self.failure_reasons[key] = self.failure_reasons.get(key, 0) + 1
+
+    @staticmethod
+    def _dialogs_dismissed_count() -> int:
+        """读取进程级 DialogGuard 已关闭弹窗数；守卫未启动/非Windows返回0。"""
+        try:
+            from ..bridge.client import ViAdvisorClient
+
+            guard = getattr(ViAdvisorClient, "_dialog_guard", None)
+            return int(getattr(guard, "closed_count", 0)) if guard else 0
+        except Exception:
+            return 0
 
     def to_dict(self) -> dict:
         return {
@@ -104,12 +125,20 @@ class BatchResult:
             "failed": self.failed,
             "skipped": self.skipped,
             "converted": self.converted,
+            "dialogs_dismissed": self.dialogs_dismissed,
             "failure_reasons": self.failure_reasons,
             "items": [item.__dict__ for item in self.items],
         }
 
 
 class BatchConverter:
+    """
+    目录级批量转换入口。
+
+    流程：discover →（可跳过已完成）extract → 依赖拓扑/SCC 排序 → codegen → registry 登记。
+    force/resume/max_retries 控制是否打 LabVIEW、是否断点续跑、瞬时失败是否重试。
+    """
+
     def __init__(
         self,
         agent: LvTransAgent | None = None,
@@ -123,6 +152,7 @@ class BatchConverter:
     ):
         self.config = config
         self.agent = agent or LvTransAgent()
+        # config 优先：CLI/JSON 统一入口，避免散落参数与配置不一致
         self.force = force if config is None else config.force
         self.resume = resume if config is None else config.resume
         self.max_retries = max_retries if config is None else config.max_retries
@@ -146,6 +176,8 @@ class BatchConverter:
         order_paths: list[Path] | None = None,
     ) -> BatchResult:
         """
+        转换 folder 下全部 VI。
+
         Parameters
         ----------
         skip_path_keys:
@@ -153,6 +185,7 @@ class BatchConverter:
             Skipped at extract and codegen — recorded as REUSED, no LabVIEW call.
         order_paths:
             Preferred conversion order (guide Kahn order). Remaining VIs append.
+            有外部序时优先用；否则用拓扑层 flatten，保证 callee 先于 caller。
         """
         folder = folder.resolve()
         output_dir = output_dir.resolve()
@@ -176,6 +209,7 @@ class BatchConverter:
         # Paths already counted as REUSED (topology or resume) — skip codegen loop.
         already_recorded: set[str] = set()
 
+        # —— Phase 1: extract（收集伪代码与接口，不写业务代码）——
         for vi_path in index.all_paths():
             path_key = str(vi_path).lower()
             task = batch_state.get(vi_path)
@@ -247,6 +281,7 @@ class BatchConverter:
             plans[path_key] = build_vi_plan(path_key, extract["pseudo"], extract["subvi_info"])
             self.metrics.end_vi(t0)
 
+        # 依赖图必须等全部 subvi_info 齐备后再建，否则边会缺失
         graph = build_dependency_graph_from_subvi(index, subvi_by_path)
         scc_groups = find_scc_groups(graph, index, pseudo_by_path)
         scc_map = {str(p).lower(): g.group_id for g in scc_groups for p in g.vi_paths}
@@ -263,6 +298,7 @@ class BatchConverter:
         lang_dir.mkdir(parents=True, exist_ok=True)
         cache_dir(output_dir).mkdir(parents=True, exist_ok=True)
 
+        # —— Phase 2: codegen（按序；子 VI 登记进 registry 后父 VI 才能 lookup）——
         for vi_path in order:
             path_key = str(vi_path).lower()
             # Already REUSED during extract (topology skip / resume).
@@ -312,6 +348,7 @@ class BatchConverter:
 
     def _convert_one(self, vi_path, target, output_dir, registry, index,
                      pseudo, subvi_info, plan, scc_groups, scc_map, lang_dir) -> BatchItemResult:
+        """单 VI：语义 → IR → stale 检查 → 生成 → registry 登记。"""
         path_key = str(vi_path).lower()
         iface = parse_interface(subvi_info)
         dep_paths = resolve_callees(parse_call_graph(subvi_info), index, vi_path)
@@ -334,6 +371,7 @@ class BatchConverter:
         from ..pipeline.ir_stage import build_module_from_pseudo
         from ..registry.sdk_bridge import sdk_from_registry
 
+        # registry → SDK：让 codegen 看到本批已转换子 VI 的签名
         sdk = sdk_from_registry(registry)
         module = build_module_from_pseudo(
             vi_path,
@@ -358,6 +396,7 @@ class BatchConverter:
             if dk in index.by_path and registry.get_by_path(index.by_path[dk])
         }
 
+        # IR/接口/语义/依赖任一变化才重生成；否则 REUSED 省 COM/AI/写盘
         if not self.force and not registry.is_stale(
             vi_path, ir_hash=ir_hash, interface_hash=interface_hash,
             semantic_hash=semantic_hash, dep_keys=dep_keys,
@@ -501,6 +540,7 @@ class BatchConverter:
         )
 
     def _mark_failed(self, batch_state, vi_path, task, exc, result, state_store, error_kind=""):
+        """extract 阶段失败：立刻落盘 state，避免中断后状态卡在 RUNNING。"""
         msg = str(exc)
         task.touch(status=TaskStatus.FAILED.value, message=msg, error_kind=error_kind or type(exc).__name__)
         state_store.save(batch_state)
@@ -514,6 +554,7 @@ class BatchConverter:
         self._tally_result(result, TaskStatus.FAILED.value, msg)
 
     def _tally_result(self, result: BatchResult, status: str, message: str = "") -> None:
+        """把单条 status 累加到 BatchResult 计数器（与 RunMetrics 字段对齐）。"""
         if status == TaskStatus.SUCCESS.value:
             result.success += 1
             result.converted += 1
@@ -542,6 +583,7 @@ class BatchConverter:
         target: TargetLanguage,
         registry: ConversionRegistry | None = None,
     ) -> BatchItemResult:
+        """补齐报告字段（函数名、extraction_source、源文件路径）。"""
         item.vi_name = vi_path.stem
         item.function_name = vi_to_function_name(vi_path, target)
         path_key = str(vi_path).lower()
@@ -586,7 +628,9 @@ class BatchConverter:
         root: str,
         registry: ConversionRegistry | None = None,
     ) -> None:
+        """收尾：补齐 items、写 conversion records / config / metrics / batch_report。"""
         state_store.save(batch_state)
+        result.dialogs_dismissed = BatchResult._dialogs_dismissed_count()
         reg = registry or ConversionRegistry(output_dir, target)
         for item in result.items:
             self._enrich_item(item, Path(item.vi_path), target, reg)
@@ -611,6 +655,10 @@ class BatchConverter:
         )
 
     def _extract_one(self, vi_path, target, output_dir, registry):
+        """
+        抽取伪代码：优先 registry 缓存 → vi_advisor COM → 旁路 fixture。
+        非 force 时复用已有 extract，减少 LabVIEW 往返。
+        """
         pre = check_before_extract(Path(vi_path))
         if not pre.ok and pre.error is not None:
             self._save_extract_record(
@@ -695,6 +743,7 @@ class BatchConverter:
         self, output_dir, vi_path, pseudo, subvi_info, source: str,
         errors: list[str] | None = None,
     ) -> Path:
+        """落盘 extract 产物，供 resume 与 registry.pseudo_file 指向。"""
         pseudo_dir(output_dir).mkdir(parents=True, exist_ok=True)
         path = extract_record_path(output_dir, vi_path.stem)
         payload: dict = {

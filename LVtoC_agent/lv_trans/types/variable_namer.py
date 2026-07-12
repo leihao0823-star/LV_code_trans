@@ -92,49 +92,79 @@ class VariableNamer:
 
     def _propagate_name(self, wire_id: str, expr: str, rename: dict[str, str]) -> str:
         expr = expr.strip()
+        out: str | None = None
         m = re.match(r"([a-z_][\w]*)\[(\d+)\]\[(\d+)\]$", expr)
         if m:
             base = rename.get(m.group(1), m.group(1)).rstrip("_")
-            return f"{base}_{m.group(2)}_{m.group(3)}"
-        m = re.match(r"([a-z_][\w]*)\[(\d+)\]$", expr)
-        if m:
+            out = f"{base}_{m.group(2)}_{m.group(3)}"
+        elif (m := re.match(r"([a-z_][\w]*)\[(\d+)\]$", expr)):
             base = rename.get(m.group(1), m.group(1))
-            return f"{base}_{m.group(2)}"
-        m = re.match(r"([a-z_][\w]*)\[(\d+):(\d+)\]$", expr)
-        if m:
+            out = f"{base}_{m.group(2)}"
+        elif (m := re.match(r"([a-z_][\w]*)\[(\d+):(\d+)\]$", expr)):
             base = rename.get(m.group(1), m.group(1))
-            return f"{base}_{m.group(2)}_to_{m.group(3)}"
-        m = re.match(r"1\s*/\s*(\w+)$", expr)
-        if m:
-            return f"inv_{rename.get(m.group(1), m.group(1))}"
-        m = re.match(r"(\w+)\s*\*\s*" + re.escape(_TWO_PI_STR) + r"$", expr)
-        if m:
-            return f"omega_{rename.get(m.group(1), m.group(1))}"
-        m = re.match(r"(\w+)\s*\*\s*1\.5(?:0+)?$", expr)
-        if m:
+            out = f"{base}_{m.group(2)}_to_{m.group(3)}"
+        elif (m := re.match(r"1\s*/\s*(\w+)$", expr)):
+            out = f"inv_{rename.get(m.group(1), m.group(1))}"
+        elif (m := re.match(r"(\w+)\s*\*\s*" + re.escape(_TWO_PI_STR) + r"$", expr)):
+            out = f"omega_{rename.get(m.group(1), m.group(1))}"
+        elif (m := re.match(r"(\w+)\s*\*\s*1\.5(?:0+)?$", expr)):
             base = rename.get(m.group(1), m.group(1))
-            return f"{base}_x_1p5"
-        m = re.match(r"(\w+)\s*/\s*(\d+(?:\.\d+)?)$", expr)
-        if m:
+            out = f"{base}_x_1p5"
+        elif (m := re.match(r"(\w+)\s*/\s*(\d+(?:\.\d+)?)$", expr)):
             base = rename.get(m.group(1), m.group(1))
             denom = m.group(2).replace(".", "p")
-            return f"{base}_over_{denom}"
-        m = re.match(r"(\w+)\s*/\s*(\w+)$", expr)
-        if m:
-            return f"{rename.get(m.group(1), m.group(1))}_over_{rename.get(m.group(2), m.group(2))}"
-        m = re.match(r"(\w+)\s*\*\s*(\w+)$", expr)
-        if m:
-            return f"{rename.get(m.group(1), m.group(1))}_times_{rename.get(m.group(2), m.group(2))}"
-        m = re.match(r"(\w+)\s*\+\s*(\w+)$", expr)
-        if m:
-            return f"{rename.get(m.group(1), m.group(1))}_plus_{rename.get(m.group(2), m.group(2))}"
-        m = re.match(r"math\.sqrt\(([\d.]+)\)$", expr)
-        if m:
-            return f"sqrt_{m.group(1).replace('.', 'p')}"
-        m = re.match(r"(\w+)\[(\d+)\]$", expr)
-        if m:
-            return f"{rename.get(m.group(1), m.group(1))}_{m.group(2)}"
-        return wire_id
+            out = f"{base}_over_{denom}"
+        elif (m := re.match(r"(\w+)\s*/\s*(\w+)$", expr)):
+            out = f"{rename.get(m.group(1), m.group(1))}_over_{rename.get(m.group(2), m.group(2))}"
+        elif (m := re.match(r"(\w+)\s*\*\s*(\w+)$", expr)):
+            out = f"{rename.get(m.group(1), m.group(1))}_times_{rename.get(m.group(2), m.group(2))}"
+        elif (m := re.match(r"(\w+)\s*\+\s*(\w+)$", expr)):
+            out = f"{rename.get(m.group(1), m.group(1))}_plus_{rename.get(m.group(2), m.group(2))}"
+        elif (m := re.match(r"math\.sqrt\(([\d.]+)\)$", expr)):
+            out = f"sqrt_{m.group(1).replace('.', 'p')}"
+        elif (m := re.match(r"abs\((\w+)\)$", expr)):
+            out = f"abs_{rename.get(m.group(1), m.group(1))}"
+        elif (m := re.match(r"math\.sin\((\w+)\)$", expr)):
+            out = f"sin_{rename.get(m.group(1), m.group(1))}"
+        elif (m := re.match(r"math\.cos\((\w+)\)$", expr)):
+            out = f"cos_{rename.get(m.group(1), m.group(1))}"
+        elif re.match(r"3\.14159\s*/\s*180(?:\.0+)?$", expr):
+            out = "deg_to_rad"
+        elif (m := re.match(r"([\d.]+)\s*/\s*([\d.]+)$", expr)):
+            a = m.group(1).replace(".", "p")
+            b = m.group(2).replace(".", "p")
+            out = f"ratio_{a}_over_{b}"
+        elif (m := re.match(r"(\w+)\s*\*\s*([\d.]+)$", expr)):
+            base = rename.get(m.group(1), m.group(1))
+            lit = m.group(2).replace(".", "p")
+            out = f"{base}_x_{lit}"
+        elif (m := re.match(r"([\d.]+)\s*-\s*(\w+)$", expr)):
+            out = f"{m.group(1).replace('.', 'p')}_minus_{rename.get(m.group(2), m.group(2))}"
+        elif (m := re.match(r"\((\d+(?:\.\d+)?)\s*-\s*(\w+)\)\s*\*\s*(\w+)$", expr)):
+            out = (
+                f"{m.group(1).replace('.', 'p')}_minus_"
+                f"{rename.get(m.group(2), m.group(2))}_times_"
+                f"{rename.get(m.group(3), m.group(3))}"
+            )
+        elif (m := re.match(r"\(math\.sin\((\w+)\)\)\s*/\s*(\w+)$", expr)):
+            out = (
+                f"sin_{rename.get(m.group(1), m.group(1))}_over_"
+                f"{rename.get(m.group(2), m.group(2))}"
+            )
+        elif is_ter_name(wire_id):
+            out = f"tmp_{wire_id.split('_', 1)[1].lower()}"
+        else:
+            out = wire_id
+        return _safe_ident(out)
+
+
+def _safe_ident(name: str) -> str:
+    """Python identifiers cannot start with a digit (e.g. 120p0_minus_x)."""
+    if not name:
+        return name
+    if name[0].isdigit():
+        return f"n_{name}"
+    return name
 
 
 def _is_usable_semantic_name(name: str) -> bool:

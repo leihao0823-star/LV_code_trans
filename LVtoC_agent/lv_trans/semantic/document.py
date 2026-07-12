@@ -16,6 +16,19 @@ SEMANTIC_VERSION = 1
 
 @dataclass
 class SemanticDocument:
+    """Merged rule/AI semantic overlay for one VI (registry semantic_hash input).
+
+    Attributes:
+        vi_path / vi_name: Source identity.
+        semantic_version: Schema epoch for stale checks.
+        vi_mode: Optional pattern hint (function / state_machine / …).
+        domain_terms: Domain phrases (DFIG, PLL, …) for capability routing.
+        bindings: Per-wire/constant SemanticBinding list (rule ∪ AI, higher conf wins).
+        algorithms: Deduped algorithm tags extracted from bindings.
+        confidence: Aggregate binding confidence for strategy thresholds.
+        sources: Provenance tags (``rule_frontend``, ``ai_semantic``, …).
+    """
+
     vi_path: str
     vi_name: str
     semantic_version: int = SEMANTIC_VERSION
@@ -39,13 +52,18 @@ def build_semantic_document(
     internal: InternalFormat,
     *,
     ai_fn: AiSemanticFn | None = None,
-    use_ai_if_configured: bool = True,
+    use_ai_if_configured: bool = False,
 ) -> SemanticDocument:
     """
     Rule Frontend + optional AI Semantic Frontend → merged semantic document.
 
     AI inputs (via InternalFormat):
       pseudo, subvi_info, vi_name, connector_pane, diagram/terminal images
+
+    ``use_ai_if_configured`` 默认 False：AI 策略由调用方（管线经
+    resolve_ai_client）决策并通过 ai_fn 注入；若默认 True，上游显式
+    use_ai=False 会被 ai_config.json 静默推翻并触发真实网络调用。
+    仅独立脚本明确想"有配置就用AI"时才传 True。
     """
     rule_result = analyze_rules(internal)
     sources = ["rule_frontend"]

@@ -13,6 +13,8 @@ from .scc_strategy import ClassifiedScc, classify_scc_group
 
 @dataclass
 class DependencyGraph:
+    """Caller → resolved callee path keys (lowercased), project-scoped only."""
+
     edges: dict[str, list[str]] = field(default_factory=dict)
 
     def callees_of(self, caller_key: str) -> list[str]:
@@ -23,6 +25,11 @@ def build_dependency_graph_from_subvi(
     index: ViIndex,
     subvi_by_path: dict[str, str],
 ) -> DependencyGraph:
+    """
+    从各 VI 的 subvi_info 建依赖图（禁止从 pseudo 抽依赖）。
+
+    仅保留 index 内可解析的 callee，避免外部/系统 VI 干扰拓扑排序。
+    """
     graph = DependencyGraph()
     for path_key, vi_path in index.by_path.items():
         cg = parse_call_graph(subvi_by_path.get(path_key, ""))
@@ -36,7 +43,7 @@ def find_scc_groups(
     index: ViIndex,
     pseudo_by_path: dict[str, str] | None = None,
 ) -> list[ClassifiedScc]:
-    """Tarjan SCC + classify_scc strategy (each VI stays separate)."""
+    """Tarjan SCC + classify strategy；组内 VI 仍分开转换，仅影响策略标签。"""
     nodes = list(index.by_path.keys())
     adj: dict[str, list[str]] = {n: graph.callees_of(n) for n in nodes}
     stack: list[str] = []
@@ -96,7 +103,11 @@ def topological_layers(
     index: ViIndex,
     classified_sccs: list[ClassifiedScc],
 ) -> list[list[Path]]:
-    """Order VIs leaf-first; SCCs inform strategy but do NOT merge files."""
+    """
+    Leaf-first 分层：先转被调用方，保证 SDK 里已有 callee。
+
+    以 SCC group 为节点缩环；环内策略由 classify 决定，文件不合并。
+    """
     scc_key: dict[str, str] = {}
     for g in classified_sccs:
         for p in g.vi_paths:
@@ -140,10 +151,12 @@ def topological_layers(
 
 
 def flatten_layers(layers: list[list[Path]]) -> list[Path]:
+    """Batch convert order: concat leaf-first layers."""
     return [p for layer in layers for p in layer]
 
 
 def scc_strategy_for_vi(path_key: str, groups: list[ClassifiedScc]) -> str:
+    """Lookup SCC strategy tag for one VI (or ``none`` if not in a cycle group)."""
     for g in groups:
         if any(str(p).lower() == path_key for p in g.vi_paths):
             return g.strategy.value

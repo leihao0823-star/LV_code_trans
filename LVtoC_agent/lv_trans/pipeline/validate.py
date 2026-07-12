@@ -112,6 +112,16 @@ def validate_conversion_result(
     unresolved = [c for c in (subvi_checks or []) if c.get("status") in ("no_signature", "manual")]
     checks.append({"item": "subvi_signatures", "ok": len(unresolved) == 0, "pending": len(unresolved)})
 
+    # Whole-body honest stub (state_machine / heavy unlowered) must not look like success.
+    honest_stub = bool(
+        re.search(r"""raise\s+NotImplementedError\(\s*['\"]UNLOWERED:""", source)
+    )
+    checks.append({"item": "no_honest_stub", "ok": not honest_stub})
+
+    # ``None[i]`` from unavailable subscript substitution — invalid at runtime.
+    none_index = bool(re.search(r"\bNone\s*\[", source))
+    checks.append({"item": "no_none_subscript", "ok": not none_index})
+
     if run_result is not None:
         checks.append({"item": "runtime", "ok": run_result.get("run_ok", False)})
 

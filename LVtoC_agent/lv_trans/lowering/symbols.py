@@ -13,6 +13,8 @@ _DIAGRAM_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("DiagramControlFlow", re.compile(r"\bCaseStructure_\w+", re.I)),
     ("DiagramControlFlow", re.compile(r"\bForLoop_\w+", re.I)),
     ("DiagramControlFlow", re.compile(r"\bTunnel_\w+", re.I)),
+    ("DiagramControlFlow", re.compile(r"\bloopTunnel_\w+", re.I)),
+    ("DiagramControlFlow", re.compile(r"\.(?:tis|ti)\b", re.I)),
     ("DiagramAPI", re.compile(r"\.RingConstant\b", re.I)),
     ("DiagramControlFlow", re.compile(r"\.addInput\b", re.I)),
     ("DiagramControlFlow", re.compile(r"\.addOutput\b", re.I)),
@@ -92,17 +94,51 @@ def references_unavailable(source_line: str, unavailable: set[str]) -> bool:
     return bool(refs & unavailable)
 
 
+def substitute_unavailable(expr: str, unavailable: set[str]) -> str:
+    """Replace unavailable wire names with ``None`` so lowered lines stay valid."""
+    if not expr or not unavailable:
+        return expr
+    out = expr
+    for name in sorted(unavailable, key=len, reverse=True):
+        # Tunnel/case accessors: replace whole ``Name.tis[i]`` / ``Name.ti`` (avoid None.tis).
+        out = re.sub(
+            rf"\b{re.escape(name)}\.(?:tis|ti|to)\b(?:\[[^\]]*\])?",
+            "None",
+            out,
+        )
+        # Indexing an unavailable wire → whole ``Name[i]`` / ``Name[i][j]`` is None
+        # (never emit ``None[6]``, which is a SyntaxWarning / runtime TypeError).
+        out = re.sub(
+            rf"\b{re.escape(name)}(?:\[[^\]]*\])+",
+            "None",
+            out,
+        )
+        out = re.sub(rf"\b{re.escape(name)}\b", "None", out)
+    return out
+
+
 def needs_honest_stub(
     *,
     kinds: set[str],
     vi_mode: str = "function",
     has_unlowered: bool,
 ) -> bool:
-    """Replace mixed stub/executable body with a single NotImplementedError."""
+    """
+    Whether to replace the whole body with a single NotImplementedError.
+
+    For plain ``function`` VIs we keep partial lowering (e.g. NamedUnbundle
+    succeeded while a few DiagramAPI lines remain). State-machine / AE modes
+    still prefer an honest stub when any critical kind is present — mixed
+    stubs there are usually misleading.
+    """
     if not has_unlowered:
         return False
-    if kinds & _HONEST_STUB_KINDS:
+    if vi_mode in ("state_machine", "action_engine", "task", "stream"):
         return True
-    if vi_mode in ("state_machine", "action_engine", "task", "stream") and has_unlowered:
-        return True
+    # function / object: only wipe when diagram control-flow dominates
+    # (Case/For) — stray DiagramAPI comments alone should not erase lowered math.
+    if "DiagramControlFlow" in kinds and not (kinds - _HONEST_STUB_KINDS - {"DiagramControlFlow"}):
+        # Only control-flow + honest kinds, no other unlowered → still allow
+        # partial if caller has executable body; force stub only via empty-body path.
+        return False
     return False

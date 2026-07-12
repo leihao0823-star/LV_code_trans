@@ -11,18 +11,29 @@ from ..registry.hashing import sha256_text
 
 @dataclass
 class ViInterface:
+    """Connector-pane snapshot from get_subvi_info (not call-graph deps).
+
+    Attributes:
+        description: VI help / #Description# text for docs and registry identity.
+        terminals: Ordered I/O pins; drives IR signature and SDK ParamSignature.
+        raw: Original subvi_info; hash fallback when terminals empty.
+    """
+
     description: str = ""
     terminals: list[Terminal] = field(default_factory=list)
     raw: str = ""
 
     @property
     def interface_hash(self) -> str:
+        # Stable identity for stale checks — semantic prose in ``raw`` alone is ignored
+        # once terminals exist, so wording churn does not invalidate the registry.
         parts = [self.description]
         for t in self.terminals:
             parts.append(f"{t.direction.value}:{t.name}:{t.lv_type.kind.value}:{t.required}:{t.default}")
         return sha256_text("\n".join(parts) if parts else self.raw)
 
 
+# Normalize LabVIEW / English type tokens from free-form subvi_info lines.
 _LV_TYPE_MAP = {
     "dbl": LvTypeKind.DBL,
     "double": LvTypeKind.DBL,
@@ -39,6 +50,7 @@ _LV_TYPE_MAP = {
     "enum": LvTypeKind.ENUM,
 }
 
+# Accept both section headers and inline "Input:/Output:" prefixes.
 _DIR_MAP = {
     "input": TerminalDirection.INPUT,
     "in": TerminalDirection.INPUT,
@@ -51,7 +63,12 @@ _DIR_MAP = {
 
 
 def parse_interface(subvi_info: str) -> ViInterface:
-    """Parse connector-pane terminals only (decoupled from call graph)."""
+    """
+    从 get_subvi_info 文本解析 connector pane，与 call graph 解耦。
+
+    优先结构化 Inputs/Outputs 段；失败则 vibridge 原型兜底，再用 #Call Example#
+    补数组维度等面板细节。
+    """
     text = subvi_info or ""
     iface = ViInterface(raw=text)
     if not text:
@@ -106,19 +123,67 @@ def _enrich_terminals_from_call_example(text: str, terminals: list[Terminal]) ->
         label = label_m.group(1).strip() if label_m else ""
         dim_m = re.search(r"dim=(\d+)", args)
         dtype_m = re.search(r'dtype="([^"]*)"', args)
-        dtype = (dtype_m.group(1) if dtype_m else "double").lower()
+        class_m = re.search(r'className="([^"]*)"', args)
+        classname = (class_m.group(1) if class_m else "").lower()
         is_output = re.search(r"is_indicator\s*=\s*True", args, re.I) is not None
 
-        elem_kind = _LV_TYPE_MAP.get(dtype, LvTypeKind.DBL)
-        if "addArray" in add_kind or dim_m is not None:
-            dim = int(dim_m.group(1)) if dim_m else 1
-            lv_type = _nested_array_type(dim, LvType(kind=elem_kind))
-        else:
-            lv_type = LvType(kind=elem_kind)
+        lv_type = _lv_type_from_panel_add(add_kind, args, classname, dtype_m, dim_m)
+        if lv_type is None:
+            continue
 
         term = _match_terminal(ctl, label, terminals, prefer_output=is_output)
         if term:
-            term.lv_type = lv_type
+            # Prefer more specific kinds (STRING/CLUSTER) over weak DBL defaults.
+            if _TYPE_RANK.get(lv_type.kind, 0) >= _TYPE_RANK.get(term.lv_type.kind, 0):
+                term.lv_type = lv_type
+
+
+# Mirror terminal_merge ranks so Call Example upgrades beat prototype DBL.
+_TYPE_RANK = {
+    LvTypeKind.UNKNOWN: 0,
+    LvTypeKind.DBL: 1,
+    LvTypeKind.I32: 2,
+    LvTypeKind.STRING: 3,
+    LvTypeKind.BOOLEAN: 4,
+    LvTypeKind.ARRAY: 5,
+    LvTypeKind.CLUSTER: 6,
+    LvTypeKind.ENUM: 6,
+    LvTypeKind.VARIANT: 4,
+    LvTypeKind.PATH: 3,
+}
+
+
+def _lv_type_from_panel_add(
+    add_kind: str,
+    args: str,
+    classname: str,
+    dtype_m: re.Match | None,
+    dim_m: re.Match | None,
+) -> LvType | None:
+    """Infer type from panel.add* line; return None when evidence is too weak."""
+    kind_l = add_kind.lower()
+    if "addarray" in kind_l or dim_m is not None:
+        dtype = (dtype_m.group(1) if dtype_m else "double").lower()
+        # Structured dtype dicts (cluster elements) → unknown element, not DBL.
+        if dtype.startswith("{") or not dtype:
+            elem = LvType(kind=LvTypeKind.UNKNOWN)
+        else:
+            elem = LvType(kind=_LV_TYPE_MAP.get(dtype, LvTypeKind.DBL))
+        dim = int(dim_m.group(1)) if dim_m else 1
+        return _nested_array_type(dim, elem)
+    if "addcluster" in kind_l:
+        return LvType(kind=LvTypeKind.CLUSTER)
+    if "addstring" in kind_l or "string" in classname:
+        return LvType(kind=LvTypeKind.STRING)
+    if "addboolean" in kind_l or "boolean" in classname:
+        return LvType(kind=LvTypeKind.BOOLEAN)
+    if "addring" in kind_l:
+        return LvType(kind=LvTypeKind.ENUM)
+    if dtype_m:
+        dtype = dtype_m.group(1).lower()
+        return LvType(kind=_LV_TYPE_MAP.get(dtype, LvTypeKind.DBL))
+    # Generic addControl / missing dtype: do not invent double.
+    return None
 
 
 def _nested_array_type(dim: int, element: LvType) -> LvType:

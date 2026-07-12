@@ -1,4 +1,7 @@
-"""VI_AST — Parser output per LabVIEW转换工具落地实施指南 §3.2."""
+"""VI_AST — Parser 输出（落地实施指南 §3.2）。
+
+伪代码解析结果；语义层 / IR 构建以此为输入，而非直接吃原文行。
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,8 @@ from typing import Any
 
 
 class OpKind(str, Enum):
+    """框图操作分类；RAW/SCAFFOLD 表示尚未结构化的残余。"""
+
     SUBVI_CALL = "subvi_call"
     POLYMORPHIC_SUBVI_CALL = "polymorphic_subvi_call"
     NAMED_UNBUNDLE = "named_unbundle"
@@ -24,37 +29,43 @@ class OpKind(str, Enum):
     ARITHMETIC = "arithmetic"
     COMPARISON = "comparison"
     CONSTANT = "constant"
-    CONNECT_TO = "connect_to"
+    CONNECT_TO = "connect_to"  # 接线到控件端子，驱动输出绑定
     FOR_LOOP = "for_loop"
     CASE = "case"
     ASSIGN = "assign"
-    SCAFFOLD = "scaffold"
-    RAW = "raw"
+    SCAFFOLD = "scaffold"  # viscript 脚手架行，通常 codegen 跳过
+    RAW = "raw"  # 未识别行，保留原文便于排错
 
 
 @dataclass
 class ControlNode:
-    ctl_name: str
-    label: str = ""
-    control_type: str = "Numeric"
-    is_indicator: bool = False
-    dtype: str = ""
+    """前面板控件；is_indicator 区分输入/输出端子。"""
+
+    ctl_name: str  # ctl_* 标识
+    label: str = ""  # 人类可读标签 → 生成参数名
+    control_type: str = "Numeric"  # Numeric|String|Boolean|Cluster|Ring|Array
+    is_indicator: bool = False  # True=输出指示器
+    dtype: str = ""  # 伪代码 dtype= 提示
     attrs: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class OpNode:
+    """单条（或一块结构）操作；嵌套结构用 body_ops / case_branches。"""
+
     op_kind: OpKind
-    source_line: str = ""
+    source_line: str = ""  # 原始伪代码行，便于追溯
     result_vars: list[str] = field(default_factory=list)
     inputs: list[str] = field(default_factory=list)
     attrs: dict[str, Any] = field(default_factory=dict)
-    body_ops: list["OpNode"] = field(default_factory=list)
-    case_branches: dict[str, list["OpNode"]] = field(default_factory=dict)
+    body_ops: list["OpNode"] = field(default_factory=list)  # For/While 等循环体
+    case_branches: dict[str, list["OpNode"]] = field(default_factory=dict)  # Case 分支
 
 
 @dataclass
 class VI_AST:
+    """单 VI 的控件 + 操作图；connector_pane_order 决定签名参数序。"""
+
     vi_path: str
     vi_name: str
     input_controls: list[ControlNode] = field(default_factory=list)

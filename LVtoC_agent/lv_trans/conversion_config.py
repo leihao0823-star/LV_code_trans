@@ -1,4 +1,8 @@
-"""Conversion run configuration (target language python|c, output, batch options)."""
+"""Conversion run configuration (target language python|c, output, batch options).
+
+加载优先级：显式 path → cwd config/conversion.json → 包内 config → 环境变量默认值。
+CLI merge 在加载后覆盖同名字段，不写回磁盘。
+"""
 
 from __future__ import annotations
 
@@ -18,17 +22,18 @@ class ConversionConfig:
     target: TargetLanguage = TargetLanguage.PYTHON
     output_dir: Path = Path("output")
     recursive: bool = True
-    force: bool = False
-    resume: bool = False
+    force: bool = False  # True 时忽略 registry，强制重转
+    resume: bool = False  # 断点续跑：跳过 registry 中仍新鲜的条目
     max_retries: int = 3
-    use_ai: bool = True
-    run_golden: bool = False
+    use_ai: bool = True  # AI 辅助修复 / 补全开关
+    run_golden: bool = False  # 是否跑 golden 对比
     mode: ConversionMode = ConversionMode.DEV
-    deps_first: bool = False
-    top_callees: int = 20
+    deps_first: bool = False  # 依赖优先：先转被调用最多的叶子 VI
+    top_callees: int = 20  # deps_first 时取调用频次 Top-N
 
     @classmethod
     def load(cls, path: Path | None = None) -> "ConversionConfig":
+        """从 JSON 或环境变量构造配置；无文件时返回带环境覆盖的默认值。"""
         pkg_root = Path(__file__).resolve().parents[1]
         candidates = [
             path,
@@ -83,6 +88,7 @@ class ConversionConfig:
         deps_first: bool | None = None,
         top_callees: int | None = None,
     ) -> "ConversionConfig":
+        """就地合并 CLI 非空参数；返回 self 便于链式调用。"""
         if target is not None:
             self.target = TargetLanguage(target)
         if output is not None:
@@ -108,6 +114,7 @@ class ConversionConfig:
         return self
 
     def to_dict(self) -> dict:
+        """序列化为可写入 conversion.json 的字典。"""
         return {
             "target": self.target.value,
             "output_dir": str(self.output_dir),

@@ -13,16 +13,19 @@ from typing import List, Optional
 
 @dataclass
 class AiConfig:
-    enabled: bool = False
-    base_url: str = "https://api.openai.com/v1"
-    api_key: str = ""
+    """OpenAI-compatible endpoint settings; env vars override file for CI secrets."""
+
+    enabled: bool = False          # master switch; also requires api_key
+    base_url: str = "https://api.openai.com/v1"  # any /v1-compatible host
+    api_key: str = ""              # prefer LV_TRANS_AI_API_KEY over committing keys
     model: str = "gpt-4o-mini"
     timeout_seconds: int = 60
-    max_retries: int = 2
-    provider_hint: str = "openai"
+    max_retries: int = 2           # reserved for callers; client itself is single-shot
+    provider_hint: str = "openai"  # documentation only — not sent on the wire
 
     @classmethod
     def load(cls, path: Path | None = None) -> "AiConfig":
+        """Resolve ai_config.json from cwd/pkg; fill secrets from env."""
         pkg_root = Path(__file__).resolve().parents[2]
         candidates = [
             path,
@@ -47,7 +50,11 @@ class AiConfig:
 
 
 class AiClient:
-    """Minimal chat-completions client; no provider framework."""
+    """
+    Minimal chat-completions client; no provider framework.
+
+    Kept stdlib-only so semantic / golden LLM hooks work without extra deps.
+    """
 
     def __init__(self, config: AiConfig | None = None):
         self.config = config or AiConfig.load()
@@ -57,9 +64,11 @@ class AiClient:
 
     @property
     def enabled(self) -> bool:
+        """True only when both flag and key are set — avoids silent empty calls."""
         return self.config.enabled and bool(self.config.api_key)
 
     def chat(self, system: str, user: str) -> str:
+        """POST /chat/completions; temperature fixed low for deterministic patches."""
         if not self.enabled:
             raise RuntimeError("AI client not enabled — set ai_config.json or LV_TRANS_AI_API_KEY")
 
@@ -93,8 +102,19 @@ class AiClient:
             raise RuntimeError(f"AI call failed: {exc}") from exc
 
     def chat_json(self, system: str, user: str) -> dict:
+        """Like chat(), but strip markdown fences models often wrap around JSON.
+
+        空响应或非法 JSON 返回 {}（不抛）：AI 是增强而非必需，解析失败应让
+        调用方回退到规则语义，而非崩溃整个转换。
+        """
         text = self.chat(system, user)
         text = text.strip()
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
-        return json.loads(text)
+        if not text.strip():
+            return {}
+        try:
+            result = json.loads(text)
+        except (ValueError, TypeError):
+            return {}
+        return result if isinstance(result, dict) else {}

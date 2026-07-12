@@ -7,6 +7,8 @@ from enum import Enum
 
 
 class LvTypeKind(str, Enum):
+    """LabVIEW scalar / aggregate kinds used across interface, IR, and codegen."""
+
     DBL = "DBL"
     I32 = "I32"
     I64 = "I64"
@@ -22,6 +24,8 @@ class LvTypeKind(str, Enum):
 
 
 class TerminalDirection(str, Enum):
+    """Connector-pane direction; INPUT_OUTPUT kept for true bidirectional pins."""
+
     INPUT = "input"
     OUTPUT = "output"
     INPUT_OUTPUT = "input_output"
@@ -29,6 +33,8 @@ class TerminalDirection(str, Enum):
 
 @dataclass
 class LvType:
+    """Recursive LV type: ARRAY nests ``element_type``; CLUSTER uses ``fields``."""
+
     kind: LvTypeKind = LvTypeKind.UNKNOWN
     element_type: LvType | None = None
     fields: list[tuple[str, LvType]] = field(default_factory=list)
@@ -36,6 +42,8 @@ class LvType:
 
 @dataclass
 class Terminal:
+    """One connector-pane pin (name + direction + type) for signatures and merge."""
+
     name: str
     direction: TerminalDirection
     lv_type: LvType

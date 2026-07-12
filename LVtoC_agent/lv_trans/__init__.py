@@ -1,3 +1,9 @@
+"""LabVIEW → Python/C 转换核心包。
+
+公开 API：批处理、COM 桥、调用图、IR、增量 registry、类型与 VI 模式。
+CLI 入口见 ``python -m lv_trans``。
+"""
+
 from .batch import BatchConverter, BatchResult
 from .bridge import (
     ConversionResult,
