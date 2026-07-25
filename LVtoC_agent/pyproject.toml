@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 lv-trans = "lv_trans.__main__:main"
+lv-agent-desktop = "lv_trans.desktop_app:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

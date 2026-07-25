@@ -72,6 +72,25 @@ set LV_TRANS_AI_MODEL=glm-4.7
 copy config\ai_config.json.example config\ai_config.json
 ```
 
+## 桌面 Agent（GLM / 通用大模型）
+
+Windows 下可直接双击 `run_lv_agent.bat`，或在项目目录运行：
+
+```bash
+python scripts/run_desktop_agent.py
+```
+
+安装项目后也可使用：
+
+```bash
+lv-agent-desktop
+```
+
+桌面端默认使用 GLM，并会读取现有的 `config/ai_config.json` 或
+`LV_TRANS_AI_*` 环境变量。也可以在“模型设置”中填写任意兼容
+Chat Completions 协议的服务地址和模型名。API Key 只保留在当前进程，
+不会写入桌面端设置文件；对话记录保存在当前 Windows 用户的应用数据目录。
+
 ## 详细文档
 
 - [docs/架构-v3-Planner.md](docs/架构-v3-Planner.md) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First  
