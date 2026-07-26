@@ -1,0 +1,32 @@
+"""Desktop startup checks for the LabVIEW COM runtime."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from typing import List
+
+
+def missing_desktop_modules() -> List[str]:
+    missing: List[str] = []
+    for name in ("pythoncom", "win32com.client", "tkinterdnd2"):
+        try:
+            importlib.import_module(name)
+        except (ImportError, ModuleNotFoundError):
+            missing.append(name)
+    return missing
+
+
+def desktop_runtime_problem() -> str:
+    """Return a user-facing startup error, or an empty string when ready."""
+
+    missing = missing_desktop_modules()
+    if not missing:
+        return ""
+    return (
+        "当前启动 LV Agent 的 Python 缺少桌面运行依赖：{}\n\n"
+        "当前解释器：{}\n\n"
+        "请关闭窗口并执行：\n"
+        '"{}" -m pip install -r requirements.txt\n\n'
+        "也可以直接双击 run_lv_agent.bat；它会自动选择依赖完整的 Python。"
+    ).format("、".join(missing), sys.executable, sys.executable)

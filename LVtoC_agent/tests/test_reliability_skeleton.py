@@ -22,6 +22,17 @@ def test_classify_1099():
     assert err.session_valid is True
 
 
+def test_classfactory_failure_is_com_disconnect():
+    err = classify_message(
+        "(-2147221231, 'ClassFactory 无法供应请求的类')",
+        vi_path="last.vi",
+    )
+
+    assert err.code == ExtractErrorCode.COM_DISCONNECTED
+    assert err.retryable is True
+    assert err.session_valid is False
+
+
 def test_stub_session_manager_restart():
     mgr = StubSessionManager(connect_fn=lambda: "2020 SP1")
     s1 = mgr.acquire()

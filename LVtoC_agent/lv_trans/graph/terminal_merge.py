@@ -11,7 +11,7 @@ _NAMED_UNBUNDLE_RE = re.compile(
     r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)(?:\[[^\]]*\])?\s*$",
     re.I,
 )
-_CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\(([\w.]+)\)\s*$")
+_CONNECT_TO_RE = re.compile(r"^([\w.]+)\.connectTo\(([\w.]+)\)\s*$")
 # 容器无关：panel.add* 以及 tab_control.pages[N].add* 等任意容器的控件定义。
 # 此前只认 panel.，导致 Tab 控件页里的前面板控件未并入签名 → body 引用未定义 ctl_X。
 _PANEL_CTL_RE = re.compile(
@@ -21,6 +21,21 @@ _PANEL_CTL_RE = re.compile(
 _LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
 _IS_IND_RE = re.compile(r"is_indicator\s*=\s*(True|False)", re.I)
 _DTYPE_RE = re.compile(r'dtype="([^"]*)"', re.I)
+_FUZZY_STOP_KEYS = frozenset(
+    {
+        "array",
+        "boolean",
+        "cluster",
+        "data",
+        "input",
+        "numeric",
+        "output",
+        "path",
+        "result",
+        "string",
+        "value",
+    }
+)
 
 # Higher rank = more specific. Prefer structured/typed kinds over UNKNOWN/DBL so
 # a weak panel dtype cannot erase connector-pane CLUSTER/ARRAY/ENUM info.
@@ -127,6 +142,12 @@ def output_terminal_names_from_pseudo(pseudo: str) -> list[str]:
         if not m:
             continue
         ctl_ref = m.group(2).replace(".t", "")
+        # connectTo is also used for internal wiring (notably
+        # ``next_value.connectTo(shift_register_tri_alias)``).  Only panel
+        # controls can become connector outputs; treating arbitrary ter_*/reg_*
+        # targets as indicators creates phantom return values.
+        if ctl_ref not in label_by_ctl and not ctl_ref.lower().startswith("ctl_"):
+            continue
         label = label_by_ctl.get(ctl_ref, ctl_ref.replace("ctl_", ""))
         py_name = _sanitize_py_name(label)
         if py_name not in seen:
@@ -214,6 +235,8 @@ def _find_terminal_index(
             continue
         term_key = _normalize_key(term.name)
         for key in (label_key, ctl_key):
+            if key in _FUZZY_STOP_KEYS or term_key in _FUZZY_STOP_KEYS:
+                continue
             if len(key) >= 6 and (key in term_key or term_key in key):
                 return i
     return None
@@ -293,6 +316,29 @@ def _label_by_ctl_from_pseudo(pseudo: str) -> dict[str, str]:
     return mapping
 
 
+def find_control_id_collisions(pseudo: str) -> dict[str, list[str]]:
+    """Return Advisor control identifiers reused for distinct panel objects.
+
+    vi_advisor derives ``ctl_*`` names from labels. Duplicate labels on
+    different Tab pages can therefore collapse multiple controls into one
+    identifier, losing the source/output association. The raw definitions are
+    retained for diagnostics; downstream must not guess which control a wire
+    meant.
+    """
+
+    definitions: dict[str, list[str]] = {}
+    for line in (pseudo or "").splitlines():
+        m = _PANEL_CTL_RE.search(line)
+        if not m:
+            continue
+        ctl = m.group(1)
+        source = line.strip()
+        bucket = definitions.setdefault(ctl, [])
+        if source not in bucket:
+            bucket.append(source)
+    return {ctl: lines for ctl, lines in definitions.items() if len(lines) > 1}
+
+
 def _controls_from_pseudo(pseudo: str) -> list[ControlNode]:
     """Parse panel controls directly from pseudo when AST omitted them."""
     controls: list[ControlNode] = []
@@ -344,6 +390,8 @@ def _ensure_connect_to_outputs(merged: list[Terminal], pseudo: str) -> None:
         if not m:
             continue
         ctl_ref = m.group(2).replace(".t", "")
+        if ctl_ref not in label_by_ctl and not ctl_ref.lower().startswith("ctl_"):
+            continue
         label = label_by_ctl.get(ctl_ref, ctl_ref.replace("ctl_", ""))
         idx = _find_terminal_index(merged, label, ctl_ref, TerminalDirection.OUTPUT)
         if idx is None:

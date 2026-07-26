@@ -32,6 +32,7 @@ class OpKind(str, Enum):
     CONNECT_TO = "connect_to"  # 接线到控件端子，驱动输出绑定
     FOR_LOOP = "for_loop"
     CASE = "case"
+    ADVISOR_GRAPH_CYCLE = "advisor_graph_cycle"
     ASSIGN = "assign"
     SCAFFOLD = "scaffold"  # viscript 脚手架行，通常 codegen 跳过
     RAW = "raw"  # 未识别行，保留原文便于排错

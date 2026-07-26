@@ -16,7 +16,7 @@ from ..sdk.library import ParamSignature, SDKLibrary, SubVISignature
 from ..semantic import SemanticAnalyzer
 
 _SUBVI_ARGS_RE = re.compile(
-    r"vibridge\.subvi\(\s*r?[\"'][^\"']+[\"']\s*,?(.*)\)\s*(?:\[[^\]]*\])?\s*$",
+    r"vibridge\.subvi\(\s*(?:BASE_PATH\s*\+\s*)?r?[\"'][^\"']+[\"']\s*,?(.*)\)\s*(?:\[[^\]]*\])?\s*$",
     re.I | re.DOTALL,
 )
 

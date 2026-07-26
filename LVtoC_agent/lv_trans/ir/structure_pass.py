@@ -19,6 +19,9 @@ _DECL_RE = re.compile(
 )
 _WITH_RE = re.compile(r"^with\s+(\w+)\.diagrams?(?:\[(\d+)\])?\s+as\s+\w+\s*:\s*$")
 _N_KW_RE = re.compile(r"\bN\s*=\s*([^,)]+)")
+_CONDITION_KW_RE = re.compile(r"\b(?:condition|continue_while)\s*=\s*([^,)]+)", re.I)
+_STOP_IF_TRUE_RE = re.compile(r"^(\w+)\.StopIfTrue\s*=\s*(True|False)\s*$", re.I)
+_END_CONNECT_RE = re.compile(r"^(.+?)\.connectTo\((\w+)\.End\)\s*$", re.I)
 _SELECTOR_RE = re.compile(r"selector\s*=\s*([^,)]+)")
 _FRAMES_RE = re.compile(r"FrameNames\s*=\s*\[([^\]]*)\]")
 
@@ -37,6 +40,8 @@ class _Decl:
     node_index: int
     used: bool = False
     branches: list[TypedIrNode] = field(default_factory=list)
+    stop_if_true: bool | None = None
+    end_source: str = ""
 
 
 def _node_text(node: TypedIrNode) -> str:
@@ -68,6 +73,11 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
         if d is not None:
             d.node_index = i
             decls[d.struct_id] = d
+
+    for node in body:
+        stop_mode = _STOP_IF_TRUE_RE.match(_node_text(node))
+        if stop_mode and stop_mode.group(1) in decls:
+            decls[stop_mode.group(1)].stop_if_true = stop_mode.group(2).lower() == "true"
 
     if not decls:
         return list(body)
@@ -106,6 +116,16 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
             i += 1
             continue
 
+        if decl.struct_type == "WhileLoop":
+            body_children: list[TypedIrNode] = []
+            for child in children:
+                end_connect = _END_CONNECT_RE.match(_node_text(child))
+                if end_connect and end_connect.group(2) == decl.struct_id:
+                    decl.end_source = end_connect.group(1).strip()
+                    continue
+                body_children.append(child)
+            children = body_children
+
         folded_children = fold_structures(children)
         branch_idx = int(m.group(2)) if m.group(2) is not None else None
         frames = _parse_frames(decl.args)
@@ -124,8 +144,19 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
             children=folded_children,
             source_line=node.source_line or node.attrs.get("text"),
         )
+        first_branch = not decl.used
         decl.branches.append(branch)
         decl.used = True
+        if first_branch:
+            # Keep the structure at the first ``with`` location, after wiring
+            # declarations such as addInput / shift-register init / output-list
+            # initialization.  Replacing the declaration in place put the loop
+            # before those prerequisites (use-before-init in both backends).
+            out.append(TypedIrNode(
+                IrNodeKind.COMMENT,
+                attrs={"role": "structure_marker", "struct_id": decl.struct_id},
+                source_line=node.source_line or node.attrs.get("text"),
+            ))
         consumed.update(range(i, j))
         i = j
 
@@ -134,7 +165,11 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
     for node in out:
         d = _decl_of(node)
         if d is not None and decls.get(d.struct_id, d).used:
-            decl = decls[d.struct_id]
+            # Declaration is replaced by the marker at the first with-block,
+            # so intervening structure wiring remains before the executable block.
+            continue
+        if node.attrs.get("role") == "structure_marker":
+            decl = decls[str(node.attrs.get("struct_id", ""))]
             attrs: dict = {
                 "role": "structure",
                 "struct_id": decl.struct_id,
@@ -144,6 +179,22 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
             if decl.struct_type in ("ForLoop", "WhileLoop"):
                 nm = _N_KW_RE.search(decl.args)
                 attrs["count"] = (nm.group(1).strip() if nm else "None")
+                if decl.struct_type == "WhileLoop":
+                    condition = _CONDITION_KW_RE.search(decl.args)
+                    if condition:
+                        attrs["condition"] = condition.group(1).strip()
+                        attrs["condition_source"] = "declaration"
+                    elif decl.end_source:
+                        # LabVIEW defaults to Stop if True, while Python/C loop
+                        # conditions mean Continue while True.
+                        stop_if_true = decl.stop_if_true is not False
+                        attrs["condition"] = (
+                            f"not ({decl.end_source})" if stop_if_true else decl.end_source
+                        )
+                        attrs["condition_source"] = "end_terminal"
+                        attrs["stop_if_true"] = stop_if_true
+                    else:
+                        attrs["condition"] = ""
             else:
                 sm = _SELECTOR_RE.search(decl.args)
                 attrs["selector"] = sm.group(1).strip() if sm else ""
@@ -152,7 +203,7 @@ def fold_structures(body: list[TypedIrNode]) -> list[TypedIrNode]:
                 _KIND_MAP[decl.struct_type],
                 attrs=attrs,
                 children=list(decl.branches),
-                source_line=node.source_line,
+                source_line=body[decl.node_index].source_line,
             ))
         else:
             result.append(node)

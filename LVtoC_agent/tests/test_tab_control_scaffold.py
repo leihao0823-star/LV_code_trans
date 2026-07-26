@@ -57,6 +57,10 @@ def test_vi_server_reference_ops_are_scaffold():
     assert not is_scaffold_line("reference_value = a + b")
 
 
+def test_move_to_diagram_is_scaffold_after_control_renaming():
+    assert is_scaffold_line("stop.movetoDiagram(diagram_55, position=(1, 2))")
+
+
 def test_vistring_string_length_to_len():
     out = translate_viscript_statements("n = vistring.string_length(s)", {})
     assert out == ["n = len(s)"]
@@ -79,6 +83,73 @@ def test_mapped_vimath_still_translates():
     # 已映射的 vimath 仍正常翻译
     assert translate_viscript_statements("r = vimath.sqrt(x)", {}) == ["r = math.sqrt(x)"]
     assert translate_viscript_statements("r = vimath.abs(x)", {}) == ["r = abs(x)"]
+
+
+def test_real_waveform_primitives_translate_to_stdlib_and_dicts():
+    assert translate_viscript_statements("r = vimath.random()", {}) == [
+        "r = random.random()"
+    ]
+    assert translate_viscript_statements(
+        'stamp=vibridge.func("Get Date/Time In Seconds",)[0]', {}
+    ) == ["stamp = time.time() + 2082844800.0"]
+    assert translate_viscript_statements(
+        'wave=viwave.BuildWaveform(None,{"Y":ys,"t0":stamp,"dt":0.2})', {}
+    ) == ['wave = {**{"Y":ys,"t0":stamp,"dt":0.2}, "attributes": {}}']
+    lowered = translate_viscript_statements(
+        'out,replaced,error_out=vibridge.func("Set Waveform Attribute",wave,name,value,error_in)',
+        {},
+    )
+    assert lowered == [
+        'replaced = name in wave.get("attributes", {})',
+        'out = {**wave, "attributes": {**wave.get("attributes", {}), name: value}}',
+        "error_out = error_in",
+    ]
+
+
+def test_running_average_primitives_lower_to_python():
+    assert translate_viscript_statements("vitime.WaitMs(250)", {}) == [
+        "time.sleep((250) / 1000.0)"
+    ]
+    assert translate_viscript_statements(
+        'total=vilogic.CompoundArithmetic(inputs=(a,b,c),mode="Add",invert_output=False,)',
+        {},
+    ) == ["total = (a) + (b) + (c)"]
+    assert translate_viscript_statements("plot=vicluster.Bundle(sample,average)", {}) == [
+        "plot = (sample, average)"
+    ]
+
+
+def test_file_io_primitives_lower_to_python_stdlib():
+    assert translate_viscript_statements(
+        'p=vibridge.func("Build Path",base,name)[0]', {}
+    ) == ["p = str(Path(base) / name)"]
+    assert translate_viscript_statements(
+        'refnum,cancelled,error=vibridge.func("Open/Create/Replace File",p,2,2,None,None,False)', {}
+    ) == [
+        'if int(2) not in (1, 2, 4): raise NotImplementedError("Open/Create/Replace File operation")',
+        'if int(2) not in (2,): raise NotImplementedError("Open/Create/Replace File access")',
+        'refnum = open(p, "wb")',
+        "cancelled = False",
+        "error = None",
+    ]
+    lowered = translate_viscript_statements(
+        'refnum,cancelled,error=vibridge.func("Write to Binary File",refnum,data,2,None,None,False)',
+        {},
+    )
+    assert any(line.startswith("refnum.write(") for line in lowered)
+    assert any("struct.pack" in line for line in lowered)
+    assert "__refnum_endian = {0: '>', 1: '=', 2: '<'}[int(2)]" in lowered
+    assert translate_viscript_statements(
+        'path,error=vibridge.func("Close File",refnum,None)', {}
+    ) == ["refnum.close()", "path = None", "error = None"]
+
+
+def test_enum_constant_folds_before_file_io_lowering():
+    lowered = translate_viscript_statements(
+        'file_path,operation,access,error,prompt,buffer=path,main_diagram.EnumConstant(enumNames=["open","replace","create"],value=2).t,main_diagram.EnumConstant(enumNames=["read/write","read-only","write-only"],value=2).t,None,None,False',
+        {},
+    )
+    assert lowered == ["file_path,operation,access,error,prompt,buffer=path,2,2,None,None,False"]
 
 
 def test_stack_array_uses_real_target_not_hardcoded_matrix_in():
@@ -112,6 +183,19 @@ def test_build_control_map_container_agnostic():
     assert cmap.get("ctl_Out1") == "x_and_y"
     assert cmap.get("ctl_Out2") == "result"
     assert cmap.get("ctl_Out1.t") == "x_and_y"
+
+
+def test_duplicate_tab_control_ids_are_reported_as_lossy_advisor_output():
+    from lv_trans.graph.terminal_merge import find_control_id_collisions
+
+    pseudo = (
+        'ctl_sin_x_=tab.pages[0].addNumericControl(is_indicator=True,label="sin(x)")\n'
+        'ctl_sin_x_=tab.pages[1].addArray(is_indicator=True,label="sin(x)",dim=1)\n'
+        'ctl_unique=tab.pages[2].addNumericControl(is_indicator=False,label="x")\n'
+    )
+    collisions = find_control_id_collisions(pseudo)
+    assert list(collisions) == ["ctl_sin_x_"]
+    assert len(collisions["ctl_sin_x_"]) == 2
 
 
 def test_bare_tab_control_assignment_dropped_in_python():

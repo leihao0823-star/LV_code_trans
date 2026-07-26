@@ -25,6 +25,7 @@ class Stmt:
     is_viarray: bool = False  # still needs array lowering; emit as comment
     is_comment: bool = False  # e.g. # UNLOWERED — pass through
     is_raise: bool = False    # NotImplementedError stub — pass through
+    is_code: bool = False     # control-flow header / call / break — pass through
 
 
 def is_ter_name(name: str) -> bool:
@@ -53,6 +54,12 @@ def parse_lines(lines: list[str]) -> list[Stmt]:
             continue
         m = _ASSIGN_RE.match(line)
         if not m:
+            # Structured Python (for/if/while/else), standalone calls and
+            # break/continue are executable statements too.  Dropping them here
+            # used to flatten freshly lowered control flow back into a list of
+            # assignments during the quality pass.
+            indent = line[: len(line) - len(line.lstrip())]
+            stmts.append(Stmt(indent, [], stripped, is_code=True))
             continue
         targets = [t.strip() for t in m.group(2).split(",")]
         expr = m.group(3).strip()
@@ -64,7 +71,7 @@ def parse_lines(lines: list[str]) -> list[Stmt]:
 def emit_lines(stmts: list[Stmt], *, extra_prefix: list[str] | None = None) -> list[str]:
     out: list[str] = list(extra_prefix or [])
     for s in stmts:
-        if s.is_comment or s.is_raise:
+        if s.is_comment or s.is_raise or s.is_code:
             out.append(f"{s.indent}{s.expr}")
             continue
         if s.is_return:
@@ -96,6 +103,7 @@ def apply_rename(stmt: Stmt, rename: dict[str, str]) -> Stmt:
         stmt.is_viarray,
         stmt.is_comment,
         stmt.is_raise,
+        stmt.is_code,
     )
 
 

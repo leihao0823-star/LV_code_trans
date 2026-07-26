@@ -17,6 +17,8 @@ from lv_trans.sdk import SDKLibrary
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="M1 single-VI pipeline")
     ap.add_argument("vi_path", type=Path)
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "output" / "m1_pipeline")
@@ -46,6 +48,7 @@ def main() -> int:
             "source_file": result.source_file,
             "validation": result.validation,
             "errors": result.errors,
+            "warnings": result.warnings,
         },
         ensure_ascii=False,
         indent=2,

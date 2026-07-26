@@ -45,6 +45,8 @@ def is_scaffold_line(line: str) -> bool:
     # 非可转换算法逻辑；且 ctl_<带空格标签> 会产出非法标识符（NI Comparison 语料发现）。
     if re.search(r"\.(?:create|get)Reference\(", s, re.I):
         return True
+    if re.search(r"\.movetoDiagram\(", s, re.I):
+        return True
     if _VIPATH.search(s):
         return True
     if re.match(r"^matrix_in\s*=\s*ter_\w+\s*$", s, re.I):
@@ -52,12 +54,6 @@ def is_scaffold_line(line: str) -> bool:
     if re.match(r"^\w+\s*=\s*inverse_matrix\s*$", s, re.I):
         return True
     if re.match(r"^error\s*=\s*0\s*$", s):
-        return True
-    if "viarray.index_array(ter_01F2" in s or "viarray.index_array(inverse_matrix" in s.lower():
-        return True
-    if re.search(r"\bter_0970\b", s):
-        return True
-    if re.search(r"\bter_08E9\b", s):
         return True
     return False
 
@@ -132,6 +128,7 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
 
     for key, val in sorted(control_map.items(), key=lambda kv: -len(kv[0])):
         s = s.replace(key, val)
+    s = _fold_enum_constants(s)
 
     # 移位寄存器：reg_N = <Loop>.addShiftRegister(init=X) → reg_N = X（循环前初始化）
     sr_init = _translate_shift_register_init(s)
@@ -149,6 +146,13 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
         return []
 
     for fn in (
+        _translate_wait_ms,
+        _translate_file_io,
+        _translate_compound_arithmetic,
+        _translate_cluster_bundle,
+        _translate_get_datetime_seconds,
+        _translate_build_waveform,
+        _translate_set_waveform_attribute,
         _translate_diagram_constant,
         _translate_matrix_inverse,
         _translate_named_unbundle,
@@ -170,8 +174,11 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
         "viarray." in translated
         or "vicluster." in translated
         or "vibridge." in translated
+        or "vilogic." in translated
+        or "vitime." in translated
         or "vistring." in translated
         or "vimath." in translated  # 未映射的 vimath.*（abs/sqrt 之外）→ 诚实 stub，勿泄漏
+        or "viwave." in translated
         or "main_diagram." in translated
         or re.search(r"\bdiagram_\d+\.", translated)
     ):
@@ -188,24 +195,26 @@ def find_output_bindings(
     outputs = [t for t in (terminals or []) if t.direction == TerminalDirection.OUTPUT]
     default_name = _param_name(outputs[0].name) if outputs else None
     bindings: list[tuple[str, str]] = []
-    seen: set[str] = set()
+    seen_outputs: set[str] = set()
 
     for node in body:
         line = node.source_line or node.attrs.get("text") or ""
-        m = re.match(r"(\w+)\.connectTo\(([\w.]+)\)", line.strip())
+        m = re.match(r"([\w.]+)\.connectTo\(([\w.]+)\)", line.strip())
         if not m:
             continue
         src = m.group(1)
         ctl_ref = m.group(2).replace(".t", "")
         out_name = control_map.get(ctl_ref) or control_map.get(f"{ctl_ref}.t")
-        if not out_name and len(outputs) == 1:
+        if not out_name and len(outputs) == 1 and ctl_ref.lower().startswith("ctl_"):
             out_name = default_name
         if not out_name:
             continue
-        if src in seen:
+        if out_name in seen_outputs:
             continue
-        seen.add(src)
+        seen_outputs.add(out_name)
         bindings.append((src, out_name))
+    output_order = {_param_name(t.name): i for i, t in enumerate(outputs)}
+    bindings.sort(key=lambda item: output_order.get(item[1], len(output_order)))
     return bindings
 
 
@@ -218,7 +227,7 @@ def find_output_binding(
     output_py = _param_name(outputs[0].name) if outputs else None
     for node in body:
         line = node.source_line or node.attrs.get("text") or ""
-        m = re.match(r"(\w+)\.connectTo\(", line.strip())
+        m = re.match(r"(\w+)\.connectTo\((ctl_\w+)(?:\.t)?\)", line.strip(), re.I)
         if m:
             return m.group(1), output_py
     return None, output_py
@@ -234,9 +243,15 @@ def return_value_from_body(
     if not bindings:
         _, output_py = find_output_binding(body, terminals)
         return output_py
-    if len(bindings) == 1:
-        return bindings[0][1]
-    return ", ".join(name for _, name in bindings)
+    values = [
+        control_map.get(source, output_name)
+        if source.lower().startswith("ctl_")
+        else output_name
+        for source, output_name in bindings
+    ]
+    if len(values) == 1:
+        return values[0]
+    return ", ".join(values)
 
 
 def _translate_named_unbundle(s: str) -> list[str] | None:
@@ -266,6 +281,227 @@ _MATRIX_ELEM_ALIASES = {
     "ter_0995": "f_to_i_rr",
     "ter_0970_1": "f_to_i_rr",
 }
+
+
+def _translate_get_datetime_seconds(s: str) -> list[str] | None:
+    """Lower LabVIEW's 1904-epoch timestamp primitive to the system clock."""
+    m = re.match(
+        r'^([A-Za-z_]\w*)\s*=\s*vibridge\.func\(\s*["\']Get Date/Time In Seconds["\']\s*,?\s*\)\s*\[0\]\s*$',
+        s.strip(),
+        re.I,
+    )
+    if not m:
+        return None
+    return [f"{m.group(1)} = time.time() + 2082844800.0"]
+
+
+def _translate_wait_ms(s: str) -> list[str] | None:
+    """Lower LabVIEW's millisecond wait primitive to ``time.sleep``."""
+    m = re.match(r"^vitime\.WaitMs\(\s*(.*?)\s*\)\s*$", s.strip(), re.I | re.DOTALL)
+    if not m or not m.group(1):
+        return None
+    return [f"time.sleep(({m.group(1)}) / 1000.0)"]
+
+
+def _fold_enum_constants(s: str) -> str:
+    """Fold the numeric value carried by a LabVIEW EnumConstant node."""
+    return re.sub(
+        r"(?:main_diagram|diagram_\d+)\.EnumConstant\([^)]*?\bvalue\s*=\s*([^,)]+)[^)]*\)\.t",
+        r"\1",
+        s,
+        flags=re.I,
+    )
+
+
+def _translate_file_io(s: str) -> list[str] | None:
+    """Lower deterministic LabVIEW File I/O primitives to Python stdlib calls.
+
+    Refnums become Python file objects. Dynamic-data conversion subVIs are not
+    guessed here; this helper only handles path and file lifecycle operations.
+    """
+    text = _fold_enum_constants(s.strip())
+
+    m = re.match(
+        r'^([A-Za-z_]\w*)\s*=\s*vibridge\.func\(\s*["\']Build Path["\']\s*,(.*?)\)\[0\]\s*$',
+        text,
+        re.I | re.DOTALL,
+    )
+    if m:
+        args = _split_top_level_args(m.group(2))
+        if len(args) == 2:
+            target, base, name = m.group(1), args[0].strip(), args[1].strip()
+            return [f"{target} = str(Path({base}) / {name})"]
+
+    m = re.match(
+        r'^([\w,\s]+)=\s*vibridge\.func\(\s*["\']Delete["\']\s*,(.*?)\)\s*$',
+        text,
+        re.I | re.DOTALL,
+    )
+    if m:
+        targets = [part.strip() for part in m.group(1).split(",") if part.strip()]
+        args = _split_top_level_args(m.group(2))
+        if len(targets) == 3 and args:
+            path = args[0]
+            return [
+                f"Path({path}).unlink(missing_ok=True)",
+                f"{targets[0]} = {path}",
+                f"{targets[1]} = False",
+                f"{targets[2]} = None",
+            ]
+
+    m = re.match(
+        r'^([\w,\s]+)=\s*vibridge\.func\(\s*["\']Open/Create/Replace File["\']\s*,(.*?)\)\s*$',
+        text,
+        re.I | re.DOTALL,
+    )
+    if m:
+        targets = [part.strip() for part in m.group(1).split(",") if part.strip()]
+        args = _split_top_level_args(m.group(2))
+        if len(targets) == 3 and len(args) >= 3:
+            operation, access = args[1].strip(), args[2].strip()
+            return [
+                f"if int({operation}) not in (1, 2, 4): "
+                'raise NotImplementedError("Open/Create/Replace File operation")',
+                f"if int({access}) not in (2,): "
+                'raise NotImplementedError("Open/Create/Replace File access")',
+                f'{targets[0]} = open({args[0]}, "wb")',
+                f"{targets[1]} = False",
+                f"{targets[2]} = None",
+            ]
+
+    m = re.match(
+        r'^([\w,\s]+)=\s*vibridge\.func\(\s*["\']Write to Binary File["\']\s*,(.*?)\)\s*$',
+        text,
+        re.I | re.DOTALL,
+    )
+    if m:
+        targets = [part.strip() for part in m.group(1).split(",") if part.strip()]
+        args = _split_top_level_args(m.group(2))
+        if len(targets) == 3 and len(args) >= 2:
+            refnum, data = args[0].strip(), args[1].strip()
+            byte_order = args[2].strip() if len(args) >= 3 else "2"
+            prepend_size = args[5].strip() if len(args) >= 6 else "False"
+            endian = f"__{targets[0]}_endian"
+            payload = (
+                f"({data} if isinstance({data}, (bytes, bytearray)) else "
+                f"struct.pack({endian} + str(len({data})) + 'd', *{data}))"
+            )
+            return [
+                f"if bool({prepend_size}): "
+                'raise NotImplementedError("prepend array or string size")',
+                f"if int({byte_order}) not in (0, 1, 2): raise ValueError('byte order')",
+                f"{endian} = {{0: '>', 1: '=', 2: '<'}}[int({byte_order})]",
+                f"{refnum}.write({payload})",
+                f"{targets[0]} = {refnum}",
+                f"{targets[1]} = False",
+                f"{targets[2]} = None",
+            ]
+
+    m = re.match(
+        r'^([\w,\s]+)=\s*vibridge\.func\(\s*["\']Close File["\']\s*,(.*?)\)\s*$',
+        text,
+        re.I | re.DOTALL,
+    )
+    if m:
+        targets = [part.strip() for part in m.group(1).split(",") if part.strip()]
+        args = _split_top_level_args(m.group(2))
+        if len(targets) == 2 and args:
+            refnum = args[0].strip()
+            return [
+                f"{refnum}.close()",
+                f"{targets[0]} = None",
+                f"{targets[1]} = None",
+            ]
+    return None
+
+
+def _translate_compound_arithmetic(s: str) -> list[str] | None:
+    """Lower the n-input Compound Arithmetic primitive when its mode is known."""
+    m = re.match(
+        r"^([A-Za-z_]\w*)\s*=\s*vilogic\.CompoundArithmetic\((.*)\)\s*$",
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    target, raw_args = m.groups()
+    inputs_m = re.search(r"\binputs\s*=\s*\((.*?)\)\s*(?:,|$)", raw_args, re.I | re.DOTALL)
+    mode_m = re.search(r"\bmode\s*=\s*['\"]([^'\"]+)['\"]", raw_args, re.I)
+    invert_m = re.search(r"\binvert_output\s*=\s*(True|False)", raw_args, re.I)
+    if not inputs_m or not mode_m:
+        return None
+    inputs = _split_top_level_args(inputs_m.group(1))
+    if not inputs:
+        return None
+    mode = mode_m.group(1).strip().lower().replace(" ", "")
+    operators = {"add": "+", "multiply": "*", "and": "and", "or": "or", "xor": "^"}
+    operator = operators.get(mode)
+    if operator is None:
+        return None
+    expression = f" {operator} ".join(f"({item})" for item in inputs)
+    if invert_m and invert_m.group(1).lower() == "true":
+        if mode in {"and", "or", "xor"}:
+            expression = f"not ({expression})"
+        else:
+            return None
+    return [f"{target} = {expression}"]
+
+
+def _translate_cluster_bundle(s: str) -> list[str] | None:
+    """Represent an unnamed LabVIEW Bundle cluster as an ordered tuple."""
+    m = re.match(
+        r"^([A-Za-z_]\w*)\s*=\s*vicluster\.Bundle\((.*)\)\s*$",
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    target, raw_args = m.groups()
+    args = _split_top_level_args(raw_args)
+    if not args:
+        return None
+    suffix = "," if len(args) == 1 else ""
+    return [f"{target} = ({', '.join(args)}{suffix})"]
+
+
+def _translate_build_waveform(s: str) -> list[str] | None:
+    """Represent a LabVIEW waveform as a plain serializable mapping."""
+    m = re.match(
+        r"^([A-Za-z_]\w*)\s*=\s*viwave\.BuildWaveform\(\s*([^,]+)\s*,\s*(\{.*\})\s*\)\s*$",
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    target, base, fields = m.groups()
+    base = base.strip()
+    if base in ("None", "null"):
+        return [f'{target} = {{**{fields}, "attributes": {{}}}}']
+    return [
+        f'{target} = {{**{base}, **{fields}, "attributes": dict({base}.get("attributes", {{}}))}}'
+    ]
+
+
+def _translate_set_waveform_attribute(s: str) -> list[str] | None:
+    """Lower Set Waveform Attribute without requiring the LabVIEW runtime."""
+    m = re.match(
+        r'^([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*=\s*'
+        r'vibridge\.func\(\s*["\']Set Waveform Attribute["\']\s*,\s*'
+        r'([^,]+)\s*,\s*([^,]+)\s*,\s*([^,]+)\s*,\s*([^)]+)\)\s*$',
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    out, replaced, error_out, waveform, name, value, error_in = (
+        part.strip() for part in m.groups()
+    )
+    attrs = f'{waveform}.get("attributes", {{}})'
+    return [
+        f"{replaced} = {name} in {attrs}",
+        f'{out} = {{**{waveform}, "attributes": {{**{attrs}, {name}: {value}}}}}',
+        f"{error_out} = {error_in}",
+    ]
 
 
 def _translate_diagram_constant(s: str) -> list[str] | None:
@@ -502,6 +738,10 @@ def _translate_build_array(s: str) -> list[str] | None:
 
 
 def _translate_viarray(s: str) -> str:
+    # LabVIEW Add Array Elements is a scalar reduction with Python's exact
+    # built-in equivalent.  This is also the reference path used to validate
+    # Parallel For Loop Reduction end to end.
+    s = re.sub(r"\bviarray\.add_array_elements\(([^()]+)\)", r"sum(\1)", s)
     m = re.match(r"([\w,\s]+)=\s*viarray\.index_array\(([^,]+),(.+)\)$", s)
     if m:
         targets = [t.strip() for t in m.group(1).split(",")]
@@ -516,9 +756,13 @@ def _translate_viarray(s: str) -> str:
         r"=\1[\2]",
         s,
     )
+    def _array_subset_1d(match: re.Match[str]) -> str:
+        array, start, length = match.groups()
+        return f"{array}[{start}:{start}+{length}]"
+
     s = re.sub(
         r"viarray\.array_subset\(([^,]+),\((\d+),(\d+)\)\)",
-        r"\1[\2:\3+1]",
+        _array_subset_1d,
         s,
     )
     m = re.match(r"(\w+)\s*=\s*viarray\.build_array\((.*)\)$", s)
@@ -541,6 +785,7 @@ def _translate_vilogic_select(s: str) -> list[str] | None:
 
 
 def _translate_vimath(s: str) -> str:
+    s = re.sub(r"\bvimath\.random\(\s*\)", "random.random()", s, flags=re.I)
     s = re.sub(r"\b(?:vimath|math)\.abs\b", "abs", s)
     s = re.sub(r"\bvimath\.(sqrt|sin|cos|tan|log|exp|pow)\b", r"math.\1", s)
     return s

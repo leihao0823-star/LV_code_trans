@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -67,10 +69,22 @@ def run_pipeline(
         interface=interface,
         min_confidence=cfg.min_semantic_confidence,
     )
-    stmts = drop_unused_assignments(stmts)
-    stmts = dedupe_identical_rhs(stmts)
-    stmts = inline_singletons(stmts)
-    stmts, inline = inline_into_output(stmts)
+    # Flat SSA-style bodies can be safely simplified globally.  Once a body
+    # contains real control flow, those transforms need CFG/liveness knowledge:
+    # e.g. ``acc = 0`` followed by ``for ...: acc = acc + x`` must not inline
+    # the initial 0 into every iteration.  Keep naming/normalization, but defer
+    # data-flow optimization until it is control-flow aware.
+    has_control_flow = any(
+        re.match(r"^\s*(?:for|while|if|elif|else)\b", line)
+        for line in raw_lines
+    )
+    if has_control_flow:
+        inline = InlineStats()
+    else:
+        stmts = drop_unused_assignments(stmts)
+        stmts = dedupe_identical_rhs(stmts)
+        stmts = inline_singletons(stmts)
+        stmts, inline = inline_into_output(stmts)
     stmts = format_output_list(stmts, min_items=cfg.format_min_list_items)
     stmts, _needs_math_decl = apply_constants(stmts)
 

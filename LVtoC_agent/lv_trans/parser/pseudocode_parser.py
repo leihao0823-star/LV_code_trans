@@ -6,8 +6,13 @@ import re
 from pathlib import Path
 
 from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
+from ..compat.advisor_cycle import parse_advisor_graph_cycle
 
-_SUBVI_RE = re.compile(r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']", re.I)
+_SUBVI_RE = re.compile(
+    r"vibridge\.subvi\(\s*(?P<base>BASE_PATH\s*\+\s*)?r?[\"'](?P<path>[^\"']+)[\"']",
+    re.I,
+)
+_BASE_PATH_RE = re.compile(r"#BASE_PATH:\s*([^\r\n]+)", re.I)
 _CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I)
 _CTL_NAME_RE = re.compile(
     r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
@@ -40,7 +45,23 @@ class PseudocodeParser:
     def parse(self, vi_path: str | Path, pseudo: str) -> VI_AST:
         vi_path = Path(vi_path)
         body = strip_diagram_footer(pseudo or "")
+        base_match = _BASE_PATH_RE.search(body)
+        base_path = base_match.group(1).strip() if base_match else ""
         ast = VI_AST(vi_path=str(vi_path.resolve()), vi_name=vi_path.stem)
+
+        graph_cycle = parse_advisor_graph_cycle(body)
+        if graph_cycle is not None:
+            ast.operations.append(
+                OpNode(
+                    op_kind=OpKind.ADVISOR_GRAPH_CYCLE,
+                    source_line=graph_cycle.raw,
+                    attrs={
+                        "nodes": list(graph_cycle.nodes),
+                        "detail": graph_cycle.detail,
+                    },
+                )
+            )
+            return ast
 
         for line in body.splitlines():
             s = line.strip()
@@ -50,7 +71,7 @@ class PseudocodeParser:
                 continue
             if self._try_parse_connector_pane(s, ast):
                 continue
-            op = self._parse_operation(s)
+            op = self._parse_operation(s, base_path=base_path)
             if op is not None:
                 # 保留缩进层级（4空格=1级）：C 等花括号后端重建块结构必需，
                 # 经 _op_to_ir_node 透传到 IR（builder.py 路径已有同规则）
@@ -104,7 +125,7 @@ class PseudocodeParser:
         ]
         return True
 
-    def _parse_operation(self, line: str) -> OpNode | None:
+    def _parse_operation(self, line: str, *, base_path: str = "") -> OpNode | None:
         if line.startswith("from viscriptpy") or line.startswith("VI=") or line.startswith("VI."):
             return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
         if "main_diagram=" in line or line.startswith("panel="):
@@ -123,11 +144,17 @@ class PseudocodeParser:
             lhs, _, rhs = line.partition("=")
             targets = [t.strip() for t in lhs.split(",") if t.strip()] if "=" in line else []
             m = _SUBVI_RE.search(line)
+            callee_path = ""
+            if m:
+                callee_path = m.group("path")
+                if m.group("base") and base_path:
+                    separator = "\\" if re.match(r"^[A-Za-z]:", base_path) else "/"
+                    callee_path = base_path.rstrip("\\/") + separator + callee_path.lstrip("\\/")
             return OpNode(
                 op_kind=OpKind.SUBVI_CALL,
                 source_line=line,
                 result_vars=targets,
-                attrs={"callee_path": m.group(1) if m else "", "call_expr": rhs.strip()},
+                attrs={"callee_path": callee_path, "call_expr": rhs.strip()},
             )
 
         if "vicluster.NamedUnbundle" in line:

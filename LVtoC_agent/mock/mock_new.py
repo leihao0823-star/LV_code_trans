@@ -80,4 +80,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 print("Listening :8080")
-HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

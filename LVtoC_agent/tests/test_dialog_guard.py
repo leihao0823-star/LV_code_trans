@@ -32,6 +32,16 @@ def test_title_pattern_opt_in():
     assert not g._is_dialog("X", "Normal Window")
 
 
+def test_detects_standard_labview_modal_titles_without_opt_in():
+    g = dg.DialogGuard()
+    assert g._is_dialog("#32770", "Authentication")
+    assert g._is_dialog("#32770", "Password")
+    assert g._is_dialog("LVDChild", "Error 1099")
+    assert g._is_dialog("#32770", "LabVIEW Warning")
+    assert not g._is_dialog("#32770", "Open")
+    assert not g._is_dialog("LVFrame", "Authentication")
+
+
 def test_sweep_closes_and_counts(monkeypatch):
     """两轮：首轮命中弹窗发关闭；次轮弹窗消失 → closed_count 结算。"""
     posted: list[int] = []
@@ -72,6 +82,42 @@ def test_escalates_to_esc_on_persistent_dialog(monkeypatch):
     msgs = [m for _, m in posted]
     assert dg.WM_CLOSE in msgs
     assert dg.WM_KEYDOWN in msgs  # 升级发了 ESC
+
+
+def test_escalates_to_cancel_on_third_attempt(monkeypatch):
+    posted: list[tuple[int, int]] = []
+    monkeypatch.setattr(dg, "_user32", _FakeUser32(posted, record_msg=True))
+    monkeypatch.setattr(
+        dg,
+        "_labview_windows",
+        lambda: [(0x444, "#32770", "Authentication")],
+    )
+
+    g = dg.DialogGuard()
+    g.sweep_once()
+    g.sweep_once()
+    g.sweep_once()
+
+    assert (0x444, dg.WM_COMMAND) in posted
+    assert g.handled_count == 1
+    assert g.handled_log == ["class=#32770 title=Authentication"]
+
+
+def test_close_advisor_tool_windows_closes_vi2python_but_not_user_vi(monkeypatch):
+    posted: list[tuple[int, int]] = []
+    monkeypatch.setattr(dg, "_user32", _FakeUser32(posted, record_msg=True))
+    monkeypatch.setattr(
+        dg,
+        "_labview_windows",
+        lambda: [
+            (0x555, "LVFrame", "VI2Python_SubVI.vi"),
+            (0x556, "LVFrame", "StarSim User Model.vi"),
+        ],
+    )
+
+    assert dg.close_advisor_tool_windows() == 1
+    assert (0x555, dg.WM_CLOSE) in posted
+    assert all(hwnd != 0x556 for hwnd, _msg in posted)
 
 
 class _FakeUser32:

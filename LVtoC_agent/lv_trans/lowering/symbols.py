@@ -25,6 +25,7 @@ _ASSIGN_RE = re.compile(r"^([\w,\s]+)\s*=")
 _IDENT_RE = re.compile(r"\b([A-Za-z_][\w]*)\b")
 
 _HONEST_STUB_KINDS = frozenset({"DiagramAPI", "DiagramControlFlow", "UnavailableRef"})
+_LOSSY_ADVISOR_KINDS = frozenset({"AdvisorControlIdCollision", "AdvisorGraphCycle"})
 
 _BUILTIN_NAMES = frozenset(
     {
@@ -133,6 +134,8 @@ def needs_honest_stub(
     """
     if not has_unlowered:
         return False
+    if kinds & _LOSSY_ADVISOR_KINDS:
+        return True
     if vi_mode in ("state_machine", "action_engine", "task", "stream"):
         return True
     # function / object: only wipe when diagram control-flow dominates

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -39,6 +43,109 @@ def test_for_loop_unresolved_count_todo_block():
     )
     assert "TODO: loop count unresolved" in src
     assert src.count("{") == src.count("}")
+
+
+def test_while_end_terminal_emits_real_c_condition():
+    src = _gen(
+        "def demo(stop):\n"
+        '    WhileLoop_2=main_diagram.addWhileLoop(Label="While Loop")\n'
+        "    with WhileLoop_2.diagram as diagram_3:\n"
+        "        stop.connectTo(WhileLoop_2.End)\n"
+        "        value = 1\n"
+    )
+    assert "TODO: while-loop stop condition unresolved" not in src
+    assert "while (!(stop)) {" in src
+    assert "WhileLoop_2.End" not in src
+
+
+def test_while_shift_register_emits_init_read_and_writeback():
+    src = _gen(
+        "def demo(stop):\n"
+        '    WhileLoop_2=main_diagram.addWhileLoop(Label="While Loop")\n'
+        "    reg_3=WhileLoop_2.addShiftRegister(init=0)\n"
+        "    write_terminal=reg_3.tri\n"
+        "    with WhileLoop_2.diagram as diagram_3:\n"
+        "        vitime.WaitMs(0)\n"
+        '        current=vilogic.CompoundArithmetic(inputs=(reg_3.tli,1),mode="Add",invert_output=False,)\n'
+        "        current.connectTo(write_terminal)\n"
+        "        stop.connectTo(WhileLoop_2.End)\n"
+        "    final=reg_3.tro\n"
+    )
+    assert "double reg_3 = 0;" in src
+    assert "lv_wait_ms((unsigned long)(0));" in src
+    assert "double current = ((reg_3) + (1));" in src
+    assert "reg_3 = current;" in src
+    assert "double final = reg_3;" in src
+    assert ".tri" not in src
+    assert ".tli" not in src
+    assert ".tro" not in src
+
+
+def test_shift_register_output_compiles_with_msvc(tmp_path: Path):
+    """Compile the generated state loop when a local VS C toolchain exists."""
+    vs_root = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft Visual Studio"
+    vcvars = next(vs_root.glob("*/*/VC/Auxiliary/Build/vcvars64.bat"), None)
+    cl = next(vs_root.glob("*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe"), None)
+    if vcvars is None or cl is None:
+        pytest.skip("MSVC x64 toolchain is not installed")
+
+    module = build_ir(
+        Path("D:/x/Demo.vi"),
+        "def demo(stop):\n"
+        '    WhileLoop_2=main_diagram.addWhileLoop(Label="While Loop")\n'
+        "    reg_3=WhileLoop_2.addShiftRegister(init=0)\n"
+        "    write_terminal=reg_3.tri\n"
+        "    with WhileLoop_2.diagram as diagram_3:\n"
+        "        vitime.WaitMs(0)\n"
+        '        current=vilogic.CompoundArithmetic(inputs=(reg_3.tli,1),mode="Add",invert_output=False,)\n'
+        "        current.connectTo(write_terminal)\n"
+        "        stop.connectTo(WhileLoop_2.End)\n",
+        "",
+    )
+    header, source = CGenerator().generate(module, [])
+    (tmp_path / "Demo.h").write_text(header, encoding="utf-8")
+    source_path = tmp_path / "Demo.c"
+    source_path.write_text(source, encoding="utf-8")
+
+    env_script = tmp_path / "msvc_env.bat"
+    env_script.write_text(f'@call "{vcvars}" >nul\n@set\n', encoding="utf-8")
+    env_dump = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(env_script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout
+    env = os.environ.copy()
+    env.update(
+        line.split("=", 1) for line in env_dump.splitlines() if "=" in line
+    )
+    result = subprocess.run(
+        [str(cl), "/nologo", "/W4", "/WX", "/c", str(source_path), f"/Fo{tmp_path / 'Demo.obj'}"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_wait_and_compound_arithmetic_emit_real_c():
+    src = _gen(
+        "def demo(a, b, c):\n"
+        "    vitime.WaitMs(0)\n"
+        '    total=vilogic.CompoundArithmetic(inputs=(a,b,c),mode="Add",invert_output=False,)\n'
+        "    sample=vimath.random()\n"
+        "    result=total+sample\n"
+    )
+    assert "lv_wait_ms((unsigned long)(0));" in src
+    assert "double total = ((a) + (b) + (c));" in src
+    assert "double sample = ((double)rand() / (double)RAND_MAX);" in src
+    assert "vitime." not in src
+    assert "CompoundArithmetic" not in src
 
 
 def test_boolean_case_to_if_else():

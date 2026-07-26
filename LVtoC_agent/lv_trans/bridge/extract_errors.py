@@ -45,6 +45,8 @@ _DISCONNECT_PATTERNS = (
     r"rpc server",
     r"remote procedure call",
     r"labview connection failed",
+    r"classfactory",
+    r"-2147221231",
 )
 
 

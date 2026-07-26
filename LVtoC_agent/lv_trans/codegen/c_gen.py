@@ -70,6 +70,12 @@ _MATH_ATTR_RE = re.compile(r"\b(?:vimath|math|np|numpy)\.(\w+)")
 # vilogic.Select(cond, t, f) → C 三目；仅平凡参数（无嵌套括号/逗号），嵌套形式保留可见
 _SELECT_RE = re.compile(r"vilogic\.Select\(([^,()]+),\s*([^,()]+),\s*([^,()]+)\)")
 _BOOL01_RE = re.compile(r"vilogic\.BoolTo_0_1\(([^()]+)\)")
+_COMPOUND_RE = re.compile(
+    r"vilogic\.CompoundArithmetic\(\s*inputs\s*=\s*\((.*?)\)\s*,\s*"
+    r"mode\s*=\s*['\"]([^'\"]+)['\"]\s*,\s*"
+    r"invert_output\s*=\s*(True|False)\s*,?\s*\)",
+    re.I | re.DOTALL,
+)
 # index_array(arr, i [, None...]) → arr[i]；索引为 None（未接线）或多维形式保留可见
 _INDEX_RE = re.compile(
     r"viarray\.index_array\(([A-Za-z_]\w*(?:\.\w+)*)\s*,\s*([^,()]+?)\s*((?:,\s*None)*)\)"
@@ -132,6 +138,36 @@ def _map_math_attr(m: re.Match) -> str:
     return _MATH_FN_MAP.get(name, m.group(0))
 
 
+def _split_top_level_c_args(blob: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    for i, ch in enumerate(blob):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(blob[start:i].strip())
+            start = i + 1
+    tail = blob[start:].strip()
+    if tail:
+        parts.append(tail)
+    return [part for part in parts if part]
+
+
+def _map_compound_arithmetic(m: re.Match) -> str:
+    inputs = _split_top_level_c_args(m.group(1))
+    mode = m.group(2).strip().lower().replace(" ", "")
+    invert = m.group(3).lower() == "true"
+    operators = {"add": "+", "multiply": "*", "and": "&&", "or": "||", "xor": "^"}
+    operator = operators.get(mode)
+    if not inputs or operator is None or (invert and mode in {"add", "multiply"}):
+        return m.group(0)
+    expression = f" {operator} ".join(f"({item})" for item in inputs)
+    return f"(!({expression}))" if invert else f"({expression})"
+
+
 def py_expr_to_c(expr: str) -> str:
     """尽力把 Python 风格表达式翻成 C（True/and/**/vimath.*等）；翻不动的原样保留。
 
@@ -139,6 +175,13 @@ def py_expr_to_c(expr: str) -> str:
     coverage/grep can find gaps — never invent a wrong C operator silently.
     """
     out = expr
+    out = re.sub(
+        r"\bvimath\.random\(\s*\)",
+        "((double)rand() / (double)RAND_MAX)",
+        out,
+        flags=re.I,
+    )
+    out = _COMPOUND_RE.sub(_map_compound_arithmetic, out)
     prev = None
     while prev != out:
         prev = out
@@ -248,7 +291,23 @@ class CGenerator(BaseGenerator):
             "",
         ])
 
-        source = [f'#include "{fn_name}.h"', "", f"{ret_type} {fn_name}({params})", "{"]
+        source = [f'#include "{fn_name}.h"', ""]
+        if self._uses_wait_ms(module.body):
+            source.extend([
+                "#ifdef _WIN32",
+                "#include <windows.h>",
+                "static void lv_wait_ms(unsigned long ms) { Sleep((DWORD)ms); }",
+                "#else",
+                "#include <time.h>",
+                "static void lv_wait_ms(unsigned long ms)",
+                "{",
+                "    struct timespec req = {(time_t)(ms / 1000UL), (long)((ms % 1000UL) * 1000000UL)};",
+                "    nanosleep(&req, NULL);",
+                "}",
+                "#endif",
+                "",
+            ])
+        source.extend([f"{ret_type} {fn_name}({params})", "{"])
         body_lines = self._emit_body(module)
         if body_lines:
             source.extend(body_lines)
@@ -257,6 +316,16 @@ class CGenerator(BaseGenerator):
 
         source.extend(["}", ""])
         return "\n".join(header), "\n".join(source)
+
+    @classmethod
+    def _uses_wait_ms(cls, nodes) -> bool:
+        for node in nodes:
+            text = str(node.attrs.get("text") or node.source_line or "")
+            if re.search(r"\bvitime\.WaitMs\(", text, re.I):
+                return True
+            if node.children and cls._uses_wait_ms(node.children):
+                return True
+        return False
 
     # ------------------------------------------------------------------
 
@@ -289,7 +358,83 @@ class CGenerator(BaseGenerator):
         # `NameValueArray` 与参数 `namevaluearray` 对不上（真实VI冒烟发现）
         declared = {_sanitize_name(t.name) for t in module.terminals}
         declared.update(_sanitize_name(p) for p in (module.pseudo_params or []))
-        return self._emit_seq(fold_structures(module.body), 1, declared)
+        body = self._lower_shift_registers(module.body)
+        return self._emit_seq(fold_structures(body), 1, declared)
+
+    _SHIFT_INIT_RE = re.compile(
+        r"^(reg_\w+)\s*=\s*\w+\.addShiftRegister\(\s*init\s*=\s*([^)]*?)\s*\)\s*$"
+    )
+    _SHIFT_TRI_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*(reg_\w+)\.tri\s*$")
+    _SHIFT_WRITE_RE = re.compile(r"^(.+?)\.connectTo\((\w+)\)\s*$")
+
+    @classmethod
+    def _lower_shift_registers(cls, nodes):
+        """Turn advisor shift-register terminals into a scalar C accumulator.
+
+        The advisor represents the right terminal as an alias (``reg.tri``),
+        reads as ``reg.tli`` and the final value as ``reg.tro``.  C needs one
+        variable initialized before the loop and assigned inside it.
+        """
+        aliases: dict[str, str] = {}
+
+        def text_of(node) -> str:
+            if node.kind == IrNodeKind.ASSIGN:
+                return f"{node.attrs.get('target', '')}={node.attrs.get('value', '')}".strip()
+            return str(node.attrs.get("text") or node.source_line or "").strip()
+
+        for node in nodes:
+            alias_m = cls._SHIFT_TRI_ALIAS_RE.match(text_of(node))
+            if alias_m:
+                aliases[alias_m.group(1)] = alias_m.group(2)
+
+        lowered = []
+        terminal_re = re.compile(r"\b(reg_\w+)\.(?:tli|tro)\b")
+        for node in nodes:
+            original = text_of(node)
+            init_m = cls._SHIFT_INIT_RE.match(original)
+            if init_m:
+                attrs = dict(node.attrs)
+                attrs.update({"target": init_m.group(1), "value": init_m.group(2).strip() or "0"})
+                lowered.append(dc_replace(
+                    node,
+                    kind=IrNodeKind.ASSIGN,
+                    attrs=attrs,
+                    source_line=f"{init_m.group(1)} = {init_m.group(2).strip() or '0'}",
+                ))
+                continue
+
+            alias_m = cls._SHIFT_TRI_ALIAS_RE.match(original)
+            if alias_m:
+                continue
+
+            write_m = cls._SHIFT_WRITE_RE.match(original)
+            if write_m and write_m.group(2) in aliases:
+                source = terminal_re.sub(r"\1", write_m.group(1).strip())
+                reg = aliases[write_m.group(2)]
+                attrs = dict(node.attrs)
+                attrs.update({"target": reg, "value": source})
+                lowered.append(dc_replace(
+                    node,
+                    kind=IrNodeKind.ASSIGN,
+                    attrs=attrs,
+                    source_line=f"{reg} = {source}",
+                ))
+                continue
+
+            # A write-terminal alias has no readable value; cosmetic copies
+            # and standalone terminal references must not become invalid C.
+            if node.kind == IrNodeKind.ASSIGN and str(node.attrs.get("value", "")).strip() in aliases:
+                continue
+            if re.fullmatch(r"reg_\w+\.(?:tli|tro)", original):
+                continue
+
+            attrs = {
+                key: terminal_re.sub(r"\1", value) if isinstance(value, str) else value
+                for key, value in node.attrs.items()
+            }
+            source_line = terminal_re.sub(r"\1", node.source_line) if node.source_line else None
+            lowered.append(dc_replace(node, attrs=attrs, source_line=source_line))
+        return lowered
 
     def _emit_seq(self, nodes, depth: int, declared: set[str]) -> list[str]:
         """按序发射节点序列，用 indent 差维护 ``{}`` 嵌套。"""
@@ -424,7 +569,11 @@ class CGenerator(BaseGenerator):
             # 正常只有一个 diagram 分支；异常折叠出多个时全部保留（不静默丢语义）
             body_nodes = [n for b in node.children for n in b.children]
             count = str(node.attrs.get("count", "None")).strip()
-            resolved = struct_type == "ForLoop" and count and count != "None"
+            condition = str(node.attrs.get("condition", "")).strip()
+            resolved = (
+                (struct_type == "ForLoop" and bool(count) and count != "None")
+                or (struct_type == "WhileLoop" and bool(condition))
+            )
             var = f"i_{struct_id.lower()}"
             body_nodes = self._lower_tunnels(
                 body_nodes, hoists,
@@ -434,7 +583,10 @@ class CGenerator(BaseGenerator):
             declared.update(hoists)
             inner = self._emit_seq(body_nodes, depth + 1, set(declared))
             if resolved:
-                head = f"{pad}for (int {var} = 0; {var} < (int)({self._expr(count)}); {var}++) {{"
+                if struct_type == "ForLoop":
+                    head = f"{pad}for (int {var} = 0; {var} < (int)({self._expr(count)}); {var}++) {{"
+                else:
+                    head = f"{pad}while ({self._expr(condition)}) {{"
             elif struct_type == "ForLoop":
                 head = f"{pad}{{ /* TODO: loop count unresolved (N=None): {struct_id} */"
             else:
@@ -668,6 +820,11 @@ class CGenerator(BaseGenerator):
             if not callee:
                 return [f"{pad}/* {node.source_line or 'call'} */"]
             return [f"{pad}{callee}({args});"]
+        if node.kind == IrNodeKind.UNSUPPORTED_INTRINSIC:
+            kind = str(node.attrs.get("kind") or "UnsupportedIntrinsic")
+            nodes = ", ".join(str(item) for item in (node.attrs.get("nodes") or []))
+            suffix = f"; nodes: {nodes}" if nodes else ""
+            return [f"{pad}/* UNLOWERED: {kind}{suffix} */"]
         if node.kind == IrNodeKind.CLUSTER_UNBUNDLE:
             emitted = self._emit_cluster_unbundle_c(node, pad, declared)
             if emitted:
@@ -739,6 +896,9 @@ class CGenerator(BaseGenerator):
     def _emit_raw_c(self, node, pad: str, declared: set[str]) -> list[str] | None:
         """RAW 节点尽力降级为 C 赋值（如 M1 ast_builder 产出的 vilogic.Select 行）。"""
         text = str(node.attrs.get("text") or node.source_line or "").strip()
+        wait = re.match(r"^vitime\.WaitMs\(\s*(.*?)\s*\)\s*$", text, re.I | re.DOTALL)
+        if wait and wait.group(1):
+            return [f"{pad}lv_wait_ms((unsigned long)({self._expr(wait.group(1))}));"]
         emitted = self._emit_vicluster_c(text, pad, declared)
         if emitted:
             return emitted

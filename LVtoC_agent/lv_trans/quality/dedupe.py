@@ -70,6 +70,7 @@ def dedupe_identical_rhs(stmts: list[Stmt]) -> list[Stmt]:
                     stmt.is_viarray,
                     stmt.is_comment,
                     stmt.is_raise,
+                    stmt.is_code,
                 )
             )
             continue
@@ -90,6 +91,7 @@ def dedupe_identical_rhs(stmts: list[Stmt]) -> list[Stmt]:
                 stmt.is_viarray,
                 stmt.is_comment,
                 stmt.is_raise,
+                stmt.is_code,
             )
         )
     return out

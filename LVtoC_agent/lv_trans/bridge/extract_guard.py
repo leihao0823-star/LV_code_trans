@@ -13,6 +13,7 @@ from ..common.exceptions import (
     ViBrokenError,
     ViNotFoundError,
 )
+from ..compat.advisor_cycle import parse_advisor_graph_cycle
 from .extract_errors import classify_message
 
 _PLACEHOLDER_VI = re.compile(r"(?:^|[/\\])x\.vi$", re.I)
@@ -121,8 +122,12 @@ def check_after_extract(
         )
         return ExtractGuardResult(ok=False, error=err)
 
-    # vi_advisor 对无法提取的图（循环依赖等）返回 "error:\n<描述>" 而非伪代码。
-    # 有效 viscriptpy 伪代码总以 "from viscriptpy" 开头，故 ^error: 必为错误响应。
+    # Advisor 的图循环错误仍含有可保真的节点标签和失败边界。下游把它表示为
+    # AdvisorGraphCycle 并发射诚实 stub；由于没有 wire endpoint，绝不猜执行顺序。
+    # 其他 error: 响应仍然是致命提取错误。
+    if parse_advisor_graph_cycle(pseudo_stripped) is not None:
+        return ExtractGuardResult(ok=True)
+
     if re.match(r"error\s*:", pseudo_stripped, re.IGNORECASE):
         err = ViBrokenError(
             f"vi_advisor returned an error instead of pseudo ({vi_path.name}): "

@@ -29,6 +29,7 @@ class IrNodeKind(str, Enum):
     CLUSTER_UNBUNDLE = "cluster_unbundle"
     ARRAY_BUILD = "array_build"
     ARRAY_INDEX = "array_index"
+    INTRINSIC = "intrinsic"
     UNSUPPORTED_INTRINSIC = "unsupported_intrinsic"
     COMMENT = "comment"
     RAW = "raw"  # opaque passthrough until a pass lowers it

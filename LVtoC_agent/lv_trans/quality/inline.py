@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .inline_singletons import _rhs_reassigned_between
-from .stmt import Stmt, count_uses, find_output_list_stmt, replace_word
+from .stmt import (
+    Stmt,
+    count_uses,
+    find_output_list_stmt,
+    replace_word,
+    split_list_items,
+)
 
 
 @dataclass
@@ -41,7 +48,7 @@ def inline_into_output(stmts: list[Stmt]) -> tuple[list[Stmt], InlineStats]:
         # reassigned between the temp's definition and the output list.
         if _rhs_reassigned_between(rhs, stmts, def_idx[var], out_idx):
             continue
-        list_expr = replace_word(list_expr, var, rhs)
+        list_expr = _replace_output_list_binding(list_expr, var, rhs)
         to_drop.add(var)
 
     new_stmts: list[Stmt] = []
@@ -54,6 +61,41 @@ def inline_into_output(stmts: list[Stmt]) -> tuple[list[Stmt], InlineStats]:
             new_stmts.append(stmt)
 
     return new_stmts, InlineStats(inlined_vars=len(to_drop))
+
+
+def _replace_output_list_binding(list_expr: str, var: str, rhs: str) -> str:
+    """Inline one binding while preserving Build Array concatenate semantics."""
+
+    stripped = list_expr.strip()
+    if not (stripped.startswith("[") and stripped.endswith("]")):
+        return replace_word(list_expr, var, rhs)
+    items = split_list_items(stripped[1:-1])
+    replaced: list[str] = []
+    for item in items:
+        value = item.strip()
+        if value == var:
+            replacement = rhs
+            if _is_array_value(rhs):
+                replacement = "*" + rhs
+            replaced.append(replacement)
+        elif value == "*" + var:
+            replaced.append("*" + rhs)
+        else:
+            replaced.append(replace_word(item, var, rhs))
+    return "[{}]".format(", ".join(replaced))
+
+
+def _is_array_value(expr: str) -> bool:
+    value = expr.strip()
+    return bool(
+        re.search(r"\[[^\[\]]*:[^\[\]]*\]", value)
+        or (value.startswith("[") and value.endswith("]"))
+        or (
+            value.startswith("(")
+            and value.endswith(")")
+            and "," in value
+        )
+    )
 
 
 def _uses_only_in_output_list(var: str, stmts: list[Stmt], out_idx: int) -> bool:

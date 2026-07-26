@@ -365,3 +365,15 @@ def test_shift_register_refs_commented_not_leaked():
     # reg_N.tri/.tro 对标量做成员访问，非法
     n2 = TypedIrNode(IrNodeKind.ASSIGN, attrs={"target": "ter_0044", "value": "reg_63.tri"})
     assert _emit(n2)[0].strip().startswith("/*")
+
+
+def test_running_average_expressions_lower_to_c():
+    from lv_trans.codegen.c_gen import py_expr_to_c
+
+    assert py_expr_to_c("vimath.random()") == "((double)rand() / (double)RAND_MAX)"
+    assert py_expr_to_c(
+        'vilogic.CompoundArithmetic(inputs=(a,b,c),mode="Add",invert_output=False,)'
+    ) == "((a) + (b) + (c))"
+    assert py_expr_to_c(
+        'vilogic.CompoundArithmetic(inputs=(a,b),mode="And",invert_output=True,)'
+    ) == "(!((a) && (b)))"

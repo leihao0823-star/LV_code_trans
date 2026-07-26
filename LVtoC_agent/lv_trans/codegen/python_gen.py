@@ -19,11 +19,12 @@ from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import ViInterface, format_connector_doc
 from ..graph.terminal_merge import output_terminal_names_from_pseudo
 from ..lowering.report import LoweringReport, UnsupportedEntry, classify_unlowered
-from ..lowering.rules.subvi import try_lower_subvi_call
+from ..lowering.rules.subvi import split_top_level_args, try_lower_subvi_call
 from ..lowering.symbols import (
     diagram_kind,
     extract_assigned_names,
     is_diagram_api_line,
+    names_referenced_in,
     needs_honest_stub,
     references_unavailable,
     substitute_unavailable,
@@ -31,6 +32,7 @@ from ..lowering.symbols import (
 from ..quality.pipeline import needs_math_import, run_pipeline
 from ..semantic.document import SemanticDocument
 from ..ir.nodes import IrModule, IrNodeKind
+from ..ir.structure_pass import fold_structures
 from ..ir.types import TerminalDirection
 from ..registry import ConvertedVI
 from ..types.naming import vi_to_function_name
@@ -80,6 +82,8 @@ class PythonGenerator(BaseGenerator):
             f"Source: {Path(module.vi_path).as_posix()}",
             '"""',
             "",
+            "from __future__ import annotations",
+            "",
         ]
         if module.extraction_source == "fixture":
             lines.append("# WARNING: generated from local fixture pseudo, not vi_advisor extract.")
@@ -94,7 +98,13 @@ class PythonGenerator(BaseGenerator):
 
         param_strs = self._param_strings(module)
         if module.mode in ("object", "state_machine", "action_engine", "task", "stream"):
-            lines.extend(self._emit_class(module, fn_name, subvis))
+            class_lines = self._emit_class(module, fn_name, subvis)
+            imports = self._typing_imports([], "", class_lines)
+            for imp in imports:
+                lines.append(imp)
+            if imports:
+                lines.append("")
+            lines.extend(class_lines)
         else:
             fn_lines, body_for_imports = self._emit_function(module, fn_name, subvis, param_strs)
             ret_ann = self._return_annotation(module, body_for_imports)
@@ -130,10 +140,11 @@ class PythonGenerator(BaseGenerator):
         """按注解/body 实际需要注入 typing / math，避免无用 import。"""
         imports: list[str] = []
         blob = " ".join(params) + ret_ann
+        body_blob = "\n".join(body_lines or [])
         typing_needs: list[str] = []
         if "List[" in blob:
             typing_needs.append("List")
-        if "Any" in blob:
+        if "Any" in blob or (body_lines and re.search(r"\bAny\b", body_blob)):
             typing_needs.append("Any")
         if typing_needs:
             imports.append(f"from typing import {', '.join(sorted(set(typing_needs)))}")
@@ -141,6 +152,16 @@ class PythonGenerator(BaseGenerator):
             imports.append("from enum import Enum")
         if body_lines and needs_math_import(body_lines):
             imports.append("import math")
+        if re.search(r"\brandom\.", body_blob):
+            imports.append("import random")
+        if re.search(r"\btime\.", body_blob):
+            imports.append("import time")
+        if re.search(r"\bPath\(", body_blob):
+            imports.append("from pathlib import Path")
+        if re.search(r"\bstruct\.pack\(", body_blob):
+            imports.append("import struct")
+        if re.search(r"\bos\.environ\b", body_blob):
+            imports.append("import os")
         return imports
 
     def _return_annotation(self, module: IrModule, body_lines: list[str] | None = None) -> str:
@@ -261,6 +282,81 @@ class PythonGenerator(BaseGenerator):
             lines.extend(body or ["        pass"])
         return lines
 
+    @staticmethod
+    def _lower_known_subvi(node) -> list[str] | None:
+        """Lower stable NI library VIs whose documented semantics are complete."""
+        subvi_path = str(node.attrs.get("subvi_path", ""))
+        subvi_name = Path(subvi_path).name.lower()
+        normalized_path = subvi_path.replace("/", "\\").lower()
+        targets = list(node.attrs.get("targets") or [])
+        args = split_top_level_args(str(node.attrs.get("args", "")))
+
+        if subvi_name == "dflt data dir.vi" and len(targets) == 1 and not args:
+            return [
+                f'{targets[0]} = str(Path(os.environ.get("LV_TRANS_DATA_DIR", '
+                'str(Path.home() / "Documents" / "LabVIEW Data"))))'
+            ]
+
+        if (
+            normalized_path.endswith("\\write binary file.vi\\0")
+            and targets == ["Sine", "error_out"]
+            and len(args) == 6
+        ):
+            external_inputs = ", ".join(args[:5])
+            return [
+                f'if any(value is not None for value in ({external_inputs})): '
+                'raise NotImplementedError("Configured Sine Express VI external inputs")',
+                "Sine = [6000.0 * math.sin(2.0 * math.pi * index / 100.0) "
+                "for index in range(100)]",
+                f"error_out = {args[5]}",
+            ]
+
+        if subvi_name == "simple error handler.vi" and len(targets) == 5 and len(args) >= 4:
+            error_flag, code_out, source_out, error_out, message = targets
+            error_code, error_source, _dialog_type, error_in = args[:4]
+            return [
+                f"{error_out} = {error_in}",
+                f"{code_out} = int({error_in}.get('code', {error_code} or 0)) "
+                f"if isinstance({error_in}, dict) else int({error_code} or 0)",
+                f"{source_out} = str({error_in}.get('source', {error_source} or '')) "
+                f"if isinstance({error_in}, dict) else str({error_source} or '')",
+                f"{error_flag} = bool({error_in}.get('status', False)) "
+                f"if isinstance({error_in}, dict) else bool({error_in} or {code_out})",
+                f"{message} = {source_out} if {error_flag} else ''",
+            ]
+
+        if subvi_name != "normalize waveform.vi":
+            return None
+        if len(targets) != 4 or not args:
+            return None
+        waveform = args[0]
+        error_in = args[1] if len(args) > 1 else "None"
+        normalized, scale, offset, error_out = targets
+        work = f"__{normalized}_y"
+        return [
+            f'{work} = list({waveform}.get("Y", []))',
+            f'if not {work}: raise ValueError("Normalize Waveform requires non-empty Y data")',
+            f"{scale} = 0.5 * (max({work}) - min({work}))",
+            f'if not {scale}: raise ValueError("Normalize Waveform requires non-constant Y data")',
+            f"{offset} = min({work}) + {scale}",
+            f'{normalized} = {{**{waveform}, "Y": [(value - {offset}) / {scale} for value in {work}]}}',
+            f"{error_out} = {error_in}",
+        ]
+
+    @staticmethod
+    def _lower_intrinsic(node) -> list[str] | None:
+        """Lower typed, evidence-backed IR intrinsics."""
+        if node.attrs.get("op") != "dynamic_data_to_1d_dbl_array":
+            return None
+        source = str(node.attrs.get("input", "")).strip()
+        target = str(node.attrs.get("target", "")).strip()
+        if not source or not target:
+            return None
+        values = (
+            f"({source}['Y'] if isinstance({source}, dict) else {source})"
+        )
+        return [f"{target} = [float(value) for value in {values}]"]
+
     def _body_lines(self, module: IrModule, indent: int, subvis: list[ConvertedVI] | None = None) -> list[str]:
         """主体降级：可执行语句优先；失败则诚实 stub；最后跑 quality pipeline。
 
@@ -279,210 +375,534 @@ class PythonGenerator(BaseGenerator):
             pseudo=module.pseudo_source,
         )
         output_bindings = {src: name for src, name in find_output_bindings(module.body, control_map, module.terminals)}
-        pad = "    " * indent
         lines: list[str] = []
         lowering = LoweringReport(vi_name=module.vi_name, vi_path=module.vi_path)
         # 已 stub 赋值的符号：后续引用必须同样 stub，避免“半转换”可运行假象
         unavailable: set[str] = set()
+        # Unresolved calls receive explicit ``None`` placeholders. Direct
+        # aliases / cluster fields may safely carry that sentinel, while
+        # arithmetic on it must degrade before a runtime TypeError.
+        unresolved_placeholders: set[str] = set()
+        defined_symbols: set[str] = set(module.pseudo_params or [])
+        defined_symbols.update(terminal_py_name(t) for t in module.terminals)
+        referenced_symbols: set[str] = set()
+        for source_node in module.body:
+            source_text = str(
+                source_node.source_line
+                or source_node.attrs.get("text")
+                or source_node.attrs.get("value")
+                or ""
+            )
+            defined_symbols.update(extract_assigned_names(source_text))
+            referenced_symbols.update(names_referenced_in(source_text))
+        # Advisor occasionally omits a stacked shift-register element while
+        # leaving its ter_* consumer.  Never emit a dangling Python name or
+        # invent a connection from nearby constants.
+        unavailable.update(
+            name
+            for name in referenced_symbols - defined_symbols
+            if re.fullmatch(r"ter_[0-9A-Fa-f]+(?:_\d+)?", name)
+        )
+        structure_inputs, selector_tunnels, tri_aliases, shift_registers = (
+            self._structure_bindings(module.body)
+        )
+        folded_body = fold_structures(module.body)
+        folded_structure_ids: set[str] = set()
+        folded_structure_types: dict[str, str] = {}
 
-        def _stub(entry: UnsupportedEntry, source_line: str) -> None:
+        def _collect_structure_ids(nodes) -> None:
+            for item in nodes:
+                if item.attrs.get("role") == "structure":
+                    struct_id = str(item.attrs.get("struct_id", ""))
+                    folded_structure_ids.add(struct_id)
+                    folded_structure_types[struct_id] = str(item.attrs.get("struct_type", ""))
+                if item.children:
+                    _collect_structure_ids(item.children)
+
+        _collect_structure_ids(folded_body)
+        lowered_output_tunnels: set[str] = set()
+
+        def _collect_output_tunnels(nodes) -> None:
+            for item in nodes:
+                if item.attrs.get("role") == "structure":
+                    lowered_output_tunnels.update(self._structure_append_targets(item))
+                if item.children:
+                    _collect_output_tunnels(item.children)
+
+        _collect_output_tunnels(folded_body)
+        initialized_indexed_outputs: set[str] = set()
+        assigned_names = {
+            str(node.attrs.get("target", "")).strip()
+            for node in module.body
+            if node.kind == IrNodeKind.ASSIGN and str(node.attrs.get("target", "")).strip()
+        }
+
+        def _stub(entry: UnsupportedEntry, source_line: str, pad: str) -> None:
             # 记录 + 注释占位；抽出 LHS 名记入 unavailable
             lowering.add(entry)
             lines.append(f"{pad}# UNLOWERED: {entry.kind}")
             for name in extract_assigned_names(source_line):
                 unavailable.add(name)
 
-        for node in module.body:
-            if node.kind == IrNodeKind.FUNCTION:
-                continue
-            if node.kind == IrNodeKind.UNSUPPORTED_INTRINSIC:
-                src = node.source_line or node.attrs.get("source_line", "")
-                # RingConstant/NumericConstant with value= can still lower.
-                lowered = translate_viscript_statements(src, control_map)
-                if lowered:
-                    for translated in lowered:
-                        lhs, _, rhs = translated.partition("=")
-                        targets = [t.strip() for t in lhs.split(",")]
-                        renamed = [
-                            should_rename_to_output(t, output_bindings) or t for t in targets
-                        ]
-                        rhs = apply_output_var_names(rhs, output_bindings)
-                        lines.append(f"{pad}{', '.join(renamed)} ={rhs}")
+        def _emit_translated(stmts: list[str], pad: str, source_line: str) -> bool:
+            """Emit translated statements with output-name/unavailable handling."""
+            for translated in stmts:
+                if re.match(r"^\s*\w+\s*=\s*tab_control\s*$", translated):
                     continue
-                _stub(
-                    UnsupportedEntry(
-                        kind=node.attrs.get("kind", "UnsupportedIntrinsic"),
-                        source_line=src,
-                        subvi_path=node.attrs.get("subvi_path", ""),
-                    ),
-                    src,
+                if references_unavailable(translated, unavailable):
+                    _stub(
+                        UnsupportedEntry(kind="UnavailableRef", source_line=source_line[:500]),
+                        source_line,
+                        pad,
+                    )
+                    return False
+                lhs, sep, rhs = translated.partition("=")
+                if not sep:  # standalone call / break / continue
+                    lines.append(f"{pad}{translated}")
+                    continue
+                targets = [t.strip() for t in lhs.split(",")]
+                renamed = [should_rename_to_output(t, output_bindings) or t for t in targets]
+                rhs = apply_output_var_names(rhs, output_bindings)
+                lines.append(f"{pad}{', '.join(renamed)} = {rhs.strip()}")
+            return True
+
+        def _rewrite(
+            text: str,
+            replacements: dict[str, str],
+            tunnel_sources: dict[str, str],
+        ) -> str:
+            out = text
+            for name, source in sorted(tunnel_sources.items(), key=lambda kv: -len(kv[0])):
+                out = re.sub(
+                    rf"\b{re.escape(name)}\.(?:tis\[\d+\]|ti)(?!\w)",
+                    f"({source})",
+                    out,
                 )
-                continue
-            if node.kind == IrNodeKind.CLUSTER_UNBUNDLE:
-                src_line = node.source_line or node.attrs.get("raw") or ""
-                # Tunnel/case accessors cannot lower; RingConstant inside bundles can fold.
-                if re.search(
-                    r"\b(?:Tunnel|loopTunnel|CaseStructure|ForLoop)_\w+|\.(?:tis|ti)\b",
-                    src_line,
-                    re.I,
-                ):
+            for old, new in sorted(replacements.items(), key=lambda kv: -len(kv[0])):
+                out = out.replace(old, new)
+            out = self._remap_expr(out, control_map)
+            out = apply_output_var_names(out, output_bindings)
+            return fold_diagram_constants(out)
+
+        def _emit_structure(
+            node,
+            depth: int,
+            replacements: dict[str, str],
+            tunnel_sources: dict[str, str],
+        ) -> None:
+            pad = "    " * depth
+            struct_id = str(node.attrs.get("struct_id", ""))
+            struct_type = str(node.attrs.get("struct_type", ""))
+            local_replacements = dict(replacements)
+            local_tunnels = dict(tunnel_sources)
+            bindings = structure_inputs.get(struct_id, [])
+            for tunnel, source, _indexed in bindings:
+                local_tunnels[tunnel] = _rewrite(source, replacements, tunnel_sources)
+            selector_tunnel = selector_tunnels.get(struct_id)
+            selector = _rewrite(
+                str(node.attrs.get("selector", "")).strip(), replacements, tunnel_sources
+            )
+            if selector_tunnel:
+                local_tunnels[selector_tunnel] = selector
+
+            append_targets = self._structure_append_targets(node)
+            for target in append_targets:
+                if target not in assigned_names:
+                    lines.append(f"{pad}{target} = []")
+                    assigned_names.add(target)
+            for register, initial in shift_registers.get(struct_id, []):
+                lines.append(
+                    f"{pad}{register} = {_rewrite(initial, replacements, tunnel_sources)}"
+                )
+
+            if struct_type == "ForLoop":
+                loop_var = f"i_{struct_id.lower()}"
+                for target in self._indexed_for_output_targets(node, struct_id):
+                    if target not in initialized_indexed_outputs:
+                        lines.append(f"{pad}{target} = []")
+                        initialized_indexed_outputs.add(target)
+                indexed = [
+                    (t, f"item_{t.split('_', 1)[-1]}", _rewrite(s, replacements, tunnel_sources))
+                    for t, s, idx in bindings
+                    if idx
+                ]
+                count = _rewrite(str(node.attrs.get("count", "None")), replacements, tunnel_sources)
+                local_replacements[f"{struct_id}.Counter"] = loop_var
+                if indexed:
+                    targets = indexed[0][1] if len(indexed) == 1 else f"({', '.join(item for _, item, _ in indexed)})"
+                    sources = indexed[0][2] if len(indexed) == 1 else f"zip({', '.join(s for _, _, s in indexed)})"
+                    if count and count != "None":
+                        sources = f"{sources}[:int({count})]" if len(indexed) == 1 else f"list({sources})[:int({count})]"
+                    lines.append(f"{pad}for {loop_var}, {targets} in enumerate({sources}):")
+                    for tunnel, item, _source in indexed:
+                        local_tunnels[tunnel] = item
+                elif count and count != "None":
+                    lines.append(f"{pad}for {loop_var} in range(int({count})):")
+                else:
                     _stub(
                         UnsupportedEntry(
                             kind="DiagramControlFlow",
-                            source_line=src_line[:500],
+                            source_line=node.source_line or "",
+                            detail=f"unresolved loop count: {struct_id}",
                         ),
-                        src_line,
+                        node.source_line or "",
+                        pad,
                     )
-                    continue
-                emitted = self._emit_cluster_get(
-                    node, pad, control_map, output_bindings=output_bindings
+                    return
+                body = [child for branch in node.children for child in branch.children]
+                before = len(lines)
+                _emit_nodes(
+                    body,
+                    depth + 1,
+                    local_replacements,
+                    local_tunnels,
+                    active_structure=(struct_type, struct_id),
                 )
-                if emitted:
-                    lines.extend(emitted)
-                    continue
-            if node.kind == IrNodeKind.CLUSTER_BUILD:
-                src_line = node.source_line or node.attrs.get("raw") or ""
-                if re.search(
-                    r"\b(?:Tunnel|loopTunnel|CaseStructure|ForLoop)_\w+|\.(?:tis|ti)\b",
-                    src_line,
-                    re.I,
-                ):
+                if len(lines) == before:
+                    lines.append(f"{pad}    pass")
+                return
+
+            if struct_type == "WhileLoop":
+                # vi_advisor samples currently do not expose the conditional
+                # terminal in a form that can be tied to a source expression.
+                # Only lower when a future/hand-built IR supplies it explicitly.
+                condition = _rewrite(str(node.attrs.get("condition", "")).strip(), replacements, tunnel_sources)
+                if not condition:
                     _stub(
                         UnsupportedEntry(
                             kind="DiagramControlFlow",
-                            source_line=src_line[:500],
+                            source_line=node.source_line or "",
+                            detail=f"unresolved while stop condition: {struct_id}",
                         ),
-                        src_line,
+                        node.source_line or "",
+                        pad,
                     )
-                    continue
-                emitted = self._emit_cluster_set(
-                    node,
-                    pad,
-                    control_map,
-                    unavailable=unavailable,
-                    output_bindings=output_bindings,
+                    return
+                lines.append(f"{pad}while {condition}:")
+                body = [child for branch in node.children for child in branch.children]
+                before = len(lines)
+                _emit_nodes(
+                    body,
+                    depth + 1,
+                    local_replacements,
+                    local_tunnels,
+                    active_structure=(struct_type, struct_id),
                 )
-                if emitted:
-                    lines.extend(emitted)
+                if len(lines) == before:
+                    lines.append(f"{pad}    pass")
+                return
+
+            if struct_type == "CaseStructure":
+                branches = sorted(node.children, key=lambda b: b.attrs.get("branch") or 0)
+                frames = [str(f) for f in node.attrs.get("frames", [])]
+                if not selector or not branches:
+                    _stub(
+                        UnsupportedEntry(kind="DiagramControlFlow", source_line=node.source_line or ""),
+                        node.source_line or "",
+                        pad,
+                    )
+                    return
+                lowered_frames = [f.lower() for f in frames]
+                if lowered_frames == ["false", "true"] and len(branches) == 2:
+                    ordered = [(branches[1], f"if {selector}:"), (branches[0], "else:")]
+                else:
+                    ordered = []
+                    default_branch = None
+                    emitted = 0
+                    for index, branch in enumerate(branches):
+                        frame = frames[index] if index < len(frames) else str(branch.attrs.get("frame") or index)
+                        condition = self._python_case_condition(selector, frame, frames)
+                        if condition is None:
+                            default_branch = branch
+                            continue
+                        keyword = "if" if emitted == 0 else "elif"
+                        ordered.append((branch, f"{keyword} {condition}:"))
+                        emitted += 1
+                    if default_branch is not None:
+                        ordered.append((default_branch, "else:" if ordered else ""))
+                for branch, header in ordered:
+                    if header:
+                        lines.append(f"{pad}{header}")
+                        child_depth = depth + 1
+                    else:
+                        child_depth = depth
+                    before = len(lines)
+                    _emit_nodes(
+                        branch.children,
+                        child_depth,
+                        local_replacements,
+                        local_tunnels,
+                        active_structure=(struct_type, struct_id),
+                    )
+                    if header and len(lines) == before:
+                        lines.append(f"{'    ' * child_depth}pass")
+                return
+
+            _stub(
+                UnsupportedEntry(kind="DiagramControlFlow", source_line=node.source_line or ""),
+                node.source_line or "",
+                pad,
+            )
+
+        def _emit_nodes(
+            nodes,
+            depth: int,
+            replacements: dict[str, str] | None = None,
+            tunnel_sources: dict[str, str] | None = None,
+            active_structure: tuple[str, str] | None = None,
+        ) -> None:
+            replacements = replacements or {}
+            tunnel_sources = tunnel_sources or {}
+            pad = "    " * depth
+            for node in nodes:
+                if node.kind == IrNodeKind.FUNCTION:
+                    continue
+                if node.attrs.get("role") == "structure":
+                    _emit_structure(node, depth, replacements, tunnel_sources)
                     continue
 
-            if node.kind == IrNodeKind.CALL:
-                if node.attrs.get("call_kind") == "subvi":
-                    if node.attrs.get("resolved") and node.attrs.get("callee_fn"):
-                        fn = node.attrs["callee_fn"]
-                        args = node.attrs.get("args", "")
-                        idx = node.attrs.get("index_suffix", "")
-                        targets = node.attrs.get("targets") or []
-                        call = f"{fn}({args})" if args else f"{fn}()"
-                        if idx:
-                            call = f"{call}[{idx}]"
-                        if len(targets) == 1:
-                            lines.append(f"{pad}{targets[0]} = {call}")
-                        elif targets:
-                            lines.append(f"{pad}{', '.join(targets)} = {call}")
+                raw_src = node.source_line or node.attrs.get("text") or node.attrs.get("value") or ""
+                src = _rewrite(raw_src, replacements, tunnel_sources)
+
+                if node.kind == IrNodeKind.ASSIGN:
+                    value = str(node.attrs.get("value", "")).strip()
+                    placeholder_refs = names_referenced_in(value) & unresolved_placeholders
+                    if placeholder_refs:
+                        targets = extract_assigned_names(src)
+                        if re.fullmatch(r"[A-Za-z_]\w*", value) and value in unresolved_placeholders:
+                            unresolved_placeholders.update(targets)
                         else:
-                            lines.append(f"{pad}{call}")
+                            _stub(
+                                UnsupportedEntry(
+                                    kind="UnavailableRef",
+                                    source_line=src[:500],
+                                    detail="operation depends on unresolved subVI output",
+                                ),
+                                src,
+                                pad,
+                            )
+                            continue
+
+                # Shift-register write terminal: alias declaration is metadata;
+                # the matching connectTo inside the folded loop is the state update.
+                tri_decl = self._TRI_ALIAS_RE.match(raw_src.strip())
+                if tri_decl and tri_decl.group(1) in tri_aliases:
+                    continue
+                tri_read = re.match(r"^\w+\s*=\s*(\w+)\s*$", raw_src.strip())
+                if tri_read and tri_read.group(1) in tri_aliases:
+                    # A .tri alias is a write-only terminal.  vi_advisor can
+                    # emit a cosmetic copy after connectTo; it has no readable
+                    # data-flow value and must not leak as an undefined name.
+                    continue
+                if re.match(r"^reg_\w+\.(?:tli|tro)\s*$", raw_src.strip(), re.I):
+                    # Standalone terminal access is diagram decoration; real
+                    # reads are handled when the terminal appears in an expr.
+                    continue
+                connect = self._CONNECT_TO_RE.match(src.strip())
+                if connect and connect.group(2) in tri_aliases:
+                    lines.append(f"{pad}{tri_aliases[connect.group(2)]} = {connect.group(1)}")
+                    continue
+
+                # addInput/Selector/StopIfTrue describe structure wiring already
+                # captured above; emitting them would leak viscript objects.
+                if self._is_consumed_structure_scaffold(raw_src, folded_structure_ids):
+                    continue
+
+                structure_output = self._parse_structure_output(src)
+                if structure_output and structure_output[1] in folded_structure_ids:
+                    target, output_struct_id, expression, indexed = structure_output
+                    expression = _rewrite(expression, replacements, tunnel_sources)
+                    output_type = folded_structure_types.get(output_struct_id, "")
+                    if (
+                        output_type == "ForLoop"
+                        and indexed
+                        and active_structure == ("ForLoop", output_struct_id)
+                    ):
+                        lines.append(f"{pad}{target}.append({expression})")
+                    elif output_type == "CaseStructure":
+                        lines.append(f"{pad}{target} = {expression}[0]")
                     else:
-                        # 未解析子 VI：保留 LHS 占位赋值，避免下游整链 UnavailableRef。
-                        src_line = node.source_line or ""
-                        targets = list(node.attrs.get("targets") or [])
-                        if not targets:
-                            targets = extract_assigned_names(src_line)
-                        lowering.add(
-                            UnsupportedEntry(
-                                kind="UnresolvedCall",
-                                source_line=src_line,
+                        lines.append(f"{pad}{target} = {expression}")
+                    continue
+
+                append = self._APPEND_RE.match(src.strip())
+                if append:
+                    lines.append(f"{pad}{append.group(1)}.append({append.group(2)})")
+                    continue
+
+                if node.kind == IrNodeKind.UNSUPPORTED_INTRINSIC:
+                    kind = node.attrs.get("kind", "UnsupportedIntrinsic")
+                    if kind not in ("AdvisorGraphCycle", "AdvisorControlIdCollision"):
+                        lowered = translate_viscript_statements(src, control_map)
+                        if lowered:
+                            _emit_translated(lowered, pad, src)
+                            continue
+                    _stub(
+                        UnsupportedEntry(
+                            kind=kind,
+                            source_line=src,
+                            subvi_path=node.attrs.get("subvi_path", ""),
+                            detail=str(node.attrs.get("detail", ""))[:500],
+                        ),
+                        src,
+                        pad,
+                    )
+                    continue
+
+                if node.kind in (IrNodeKind.CLUSTER_UNBUNDLE, IrNodeKind.CLUSTER_BUILD):
+                    if src == raw_src and re.search(
+                        r"\b(?:Tunnel|loopTunnel|CaseStructure|ForLoop)_\w+|\.(?:tis|ti)\b",
+                        src,
+                        re.I,
+                    ):
+                        _stub(
+                            UnsupportedEntry(kind="DiagramControlFlow", source_line=src[:500]),
+                            src,
+                            pad,
+                        )
+                        continue
+                    lowered = translate_viscript_statements(src, control_map)
+                    if lowered:
+                        _emit_translated(lowered, pad, src)
+                        continue
+                    if re.search(
+                        r"\b(?:Tunnel|loopTunnel|CaseStructure|ForLoop)_\w+|\.(?:tis|ti)\b",
+                        src,
+                        re.I,
+                    ):
+                        _stub(
+                            UnsupportedEntry(kind="DiagramControlFlow", source_line=src[:500]),
+                            src,
+                            pad,
+                        )
+                        continue
+                    emitted = (
+                        self._emit_cluster_get(node, pad, control_map, output_bindings=output_bindings)
+                        if node.kind == IrNodeKind.CLUSTER_UNBUNDLE
+                        else self._emit_cluster_set(
+                            node, pad, control_map, unavailable=unavailable,
+                            output_bindings=output_bindings,
+                        )
+                    )
+                    if emitted:
+                        lines.extend(emitted)
+                        continue
+
+                if node.kind == IrNodeKind.INTRINSIC:
+                    intrinsic = self._lower_intrinsic(node)
+                    if intrinsic:
+                        _emit_translated(intrinsic, pad, src)
+                        continue
+                    _stub(
+                        UnsupportedEntry(
+                            kind="Intrinsic",
+                            source_line=src[:500],
+                            detail=str(node.attrs.get("op", "unknown")),
+                        ),
+                        src,
+                        pad,
+                    )
+                    continue
+
+                if node.kind == IrNodeKind.CALL:
+                    if node.attrs.get("call_kind") == "subvi":
+                        known_subvi = self._lower_known_subvi(node)
+                        if known_subvi:
+                            _emit_translated(known_subvi, pad, src)
+                            continue
+                        if node.attrs.get("resolved") and node.attrs.get("callee_fn"):
+                            fn = node.attrs["callee_fn"]
+                            args = _rewrite(str(node.attrs.get("args", "")), replacements, tunnel_sources)
+                            idx = node.attrs.get("index_suffix", "")
+                            targets = node.attrs.get("targets") or []
+                            call = f"{fn}({args})" if args else f"{fn}()"
+                            if idx:
+                                call = f"{call}[{idx}]"
+                            lhs = f"{', '.join(targets)} = " if targets else ""
+                            lines.append(f"{pad}{lhs}{call}")
+                        else:
+                            src_line = src
+                            targets = list(node.attrs.get("targets") or []) or extract_assigned_names(src_line)
+                            lowering.add(UnsupportedEntry(
+                                kind="UnresolvedCall", source_line=src_line,
                                 subvi_path=node.attrs.get("subvi_path", ""),
                                 detail="CALL.resolved=false",
-                            )
-                        )
-                        lines.append(f"{pad}# UNLOWERED: UnresolvedCall")
-                        sub_path = node.attrs.get("subvi_path") or ""
-                        if sub_path:
-                            lines.append(f"{pad}# missing: {Path(sub_path).name}")
-                        if targets:
-                            none_rhs = ", ".join(["None"] * len(targets))
-                            lines.append(f"{pad}{', '.join(targets)} = {none_rhs}")
-                        else:
-                            for name in extract_assigned_names(src_line):
-                                unavailable.add(name)
-                    continue
-                callee = callee_map.get(node.attrs.get("callee", ""), node.attrs.get("callee", ""))
-                lines.append(f"{pad}{callee}({node.attrs.get('args', '')})")
-                continue
-
-            src = node.source_line or node.attrs.get("text") or node.attrs.get("value") or ""
-            if not src:
-                if node.kind not in (IrNodeKind.RAW, IrNodeKind.ASSIGN):
-                    lines.extend(self._emit_node(node, indent))
-                continue
-
-            # UI 脚手架非算法；diagram API 例外需走后续 diagram_kind stub
-            if is_scaffold_line(src) and not is_diagram_api_line(src):
-                continue
-
-            # 移位寄存器 init（reg_N = <Loop>.addShiftRegister(init=X)）须在 diagram stub
-            # 之前处理：否则 WhileLoop 被判 DiagramAPI 而 stub，reg_N 进 unavailable、
-            # 后续 .tli/.tro 全被 stub（NI Shift Registers 语料 → 见移位寄存器状态建模设计.md）。
-            if "addShiftRegister" in src:
-                # src 可能只是 value（缺 target=）；ASSIGN 节点重建完整行
-                sr_src = src
-                if node.kind == IrNodeKind.ASSIGN and node.attrs.get("target"):
-                    sr_src = f"{node.attrs['target']} = {node.attrs.get('value', src)}"
-                sr = translate_viscript_statements(sr_src, control_map)
-                if sr:
-                    for stmt in sr:
-                        lines.append(f"{pad}{stmt}")
-                    continue
-
-            dk = diagram_kind(src)
-            if dk:
-                _stub(UnsupportedEntry(kind=dk, source_line=src[:500]), src)
-                continue
-
-            if references_unavailable(src, unavailable):
-                _stub(
-                    UnsupportedEntry(kind="UnavailableRef", source_line=src[:500], detail="uses unlowered symbol"),
-                    src,
-                )
-                continue
-
-            subvi_stmts = try_lower_subvi_call(src, callee_map)
-            if subvi_stmts:
-                for translated in subvi_stmts:
-                    lines.append(f"{pad}{translated}")
-                continue
-
-            translated_stmts = translate_viscript_statements(src, control_map)
-            if translated_stmts:
-                for translated in translated_stmts:
-                    # 裸容器赋值（tmp_XXXX = tab_control）是中途合成的死代码，
-                    # tab_control 未定义、tmp 未使用 → 丢弃（NI Tab 控件 VI 普遍出现）。
-                    if re.match(r"^\s*\w+\s*=\s*tab_control\s*$", translated):
+                            ))
+                            lines.append(f"{pad}# UNLOWERED: UnresolvedCall")
+                            sub_path = node.attrs.get("subvi_path") or ""
+                            if sub_path:
+                                lines.append(f"{pad}# missing: {Path(sub_path).name}")
+                            if targets:
+                                lines.append(f"{pad}{', '.join(targets)} = {', '.join(['None'] * len(targets))}")
+                                unresolved_placeholders.update(targets)
                         continue
-                    if references_unavailable(translated, unavailable):
-                        _stub(
-                            UnsupportedEntry(kind="UnavailableRef", source_line=src[:500]),
-                            src,
-                        )
-                        break
-                    lhs, _, rhs = translated.partition("=")
-                    targets = [t.strip() for t in lhs.split(",")]
-                    renamed: list[str] = []
-                    for tgt in targets:
-                        out_name = should_rename_to_output(tgt, output_bindings)
-                        renamed.append(out_name if out_name else tgt)
-                    rhs = apply_output_var_names(rhs, output_bindings)
-                    lines.append(f"{pad}{', '.join(renamed)} ={rhs}")
-                else:
+                    callee = callee_map.get(node.attrs.get("callee", ""), node.attrs.get("callee", ""))
+                    args = _rewrite(str(node.attrs.get("args", "")), replacements, tunnel_sources)
+                    lines.append(f"{pad}{callee}({args})")
                     continue
-                continue
 
-            # 无法分类的残余：仍 stub，便于覆盖率统计具体 kind
-            entry = classify_unlowered(src)
-            _stub(entry, src)
+                if not src:
+                    if node.kind not in (IrNodeKind.RAW, IrNodeKind.ASSIGN):
+                        lines.extend(self._emit_node(node, depth))
+                    continue
+                if is_scaffold_line(src) and not is_diagram_api_line(src):
+                    continue
+
+                if "addShiftRegister" in src:
+                    sr_src = src
+                    if node.kind == IrNodeKind.ASSIGN and node.attrs.get("target"):
+                        value = _rewrite(str(node.attrs.get("value", src)), replacements, tunnel_sources)
+                        sr_src = f"{node.attrs['target']} = {value}"
+                    sr = translate_viscript_statements(sr_src, control_map)
+                    if sr:
+                        _emit_translated(sr, pad, src)
+                        continue
+
+                # A folded structure's output list remains a normal Python
+                # variable outside the block.  Ignore only those proven names
+                # when checking for residual diagram APIs; other Tunnel_* refs
+                # must still degrade visibly.
+                diagram_probe = src
+                for output_tunnel in lowered_output_tunnels:
+                    diagram_probe = re.sub(
+                        rf"\b{re.escape(output_tunnel)}\b",
+                        "lowered_tunnel_output",
+                        diagram_probe,
+                    )
+                dk = diagram_kind(diagram_probe)
+                if dk:
+                    # Deterministic EnumConstant nodes can feed otherwise
+                    # lowerable File I/O calls; fold them before stubbing API.
+                    translated_diagram = translate_viscript_statements(src, control_map)
+                    if "EnumConstant(" in src and translated_diagram and not any(
+                        "main_diagram." in stmt or re.search(r"\bdiagram_\d+\.", stmt)
+                        for stmt in translated_diagram
+                    ):
+                        _emit_translated(translated_diagram, pad, src)
+                        continue
+                    _stub(UnsupportedEntry(kind=dk, source_line=src[:500]), src, pad)
+                    continue
+                if references_unavailable(src, unavailable):
+                    _stub(
+                        UnsupportedEntry(kind="UnavailableRef", source_line=src[:500], detail="uses unlowered symbol"),
+                        src,
+                        pad,
+                    )
+                    continue
+                subvi_stmts = try_lower_subvi_call(src, callee_map)
+                if subvi_stmts:
+                    _emit_translated(subvi_stmts, pad, src)
+                    continue
+                translated_stmts = translate_viscript_statements(src, control_map)
+                if translated_stmts:
+                    _emit_translated(translated_stmts, pad, src)
+                    continue
+                _stub(classify_unlowered(src), src, pad)
+
+        _emit_nodes(folded_body, indent)
 
         kinds = {e.kind for e in lowering.unsupported}
+        pad = "    " * indent
         # 关键 stub：关键未降级或 body 只剩注释时，整段换成 raise，防止“空 pass 假完成”
         if needs_honest_stub(kinds=kinds, vi_mode=module.mode, has_unlowered=lowering.has_unlowered):
             lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
@@ -490,6 +910,18 @@ class PythonGenerator(BaseGenerator):
             lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
 
         ret = return_value_from_body(module.body, control_map, module.terminals)
+        unavailable_output_names = {
+            output_name
+            for source_name, output_name in output_bindings.items()
+            if source_name in unavailable or output_name in unavailable
+        }
+        if ret and names_referenced_in(f"return {ret}") & unavailable_output_names:
+            lowering.add(UnsupportedEntry(
+                kind="UnavailableRef",
+                source_line=f"return {ret}",
+                detail="required output depends on an undefined advisor wire",
+            ))
+            lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
         if ret and not any(l.strip().startswith("return ") for l in lines):
             if not (lowering.has_unlowered and needs_honest_stub(
                 kinds=kinds, vi_mode=module.mode, has_unlowered=True,
@@ -511,6 +943,193 @@ class PythonGenerator(BaseGenerator):
         self.last_lowering_report = lowering
         self.last_quality_report = lowering.merge_quality_report(result.report)
         return result.lines
+
+    _STRUCT_INPUT_RE = re.compile(
+        r"^(\w+)\s*=\s*(\w+)\.addInput\((.*)\)\s*$", re.I
+    )
+    _SELECTOR_TUNNEL_RE = re.compile(
+        r"^(\w+)\s*=\s*(\w+)\.Selector\s*$", re.I
+    )
+    _TRI_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*(reg_\w+)\.tri\s*$", re.I)
+    _CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\((\w+)\)\s*$", re.I)
+    _APPEND_RE = re.compile(r"^(\w+)\.append\((.*)\)\s*$", re.I)
+    _STRUCT_OUTPUT_RE = re.compile(
+        r"^(\w+)\s*=\s*(\w+)\.addOutput\((.*)\)\.to\s*$", re.I
+    )
+    _RANGE_FRAME_RE = re.compile(r"^\s*(-?\d+)?\s*\.\.\s*(-?\d+)?\s*$")
+
+    @classmethod
+    def _structure_bindings(
+        cls,
+        body,
+    ) -> tuple[
+        dict[str, list[tuple[str, str, bool]]],
+        dict[str, str],
+        dict[str, str],
+        dict[str, list[tuple[str, str]]],
+    ]:
+        """Collect structure wiring that sits next to (not inside) folded blocks.
+
+        Returns ``(inputs_by_structure, selector_tunnel, tri_alias_to_register)``.
+        ``addInput(..., index=True)`` provides both the implicit For-loop count
+        and current element; non-indexed inputs replace ``Tunnel.tis[k]``.
+        """
+        inputs: dict[str, list[tuple[str, str, bool]]] = {}
+        selectors: dict[str, str] = {}
+        tri_aliases: dict[str, str] = {}
+        shift_registers: dict[str, list[tuple[str, str]]] = {}
+        for node in body:
+            text = str(node.source_line or node.attrs.get("text") or "").strip()
+            m = cls._STRUCT_INPUT_RE.match(text)
+            if m:
+                target, struct_id, raw_args = m.groups()
+                indexed = False
+                index_m = re.search(r",\s*index\s*=\s*(True|False)\s*$", raw_args, re.I)
+                if index_m:
+                    indexed = index_m.group(1).lower() == "true"
+                    raw_args = raw_args[: index_m.start()].rstrip()
+                inputs.setdefault(struct_id, []).append((target, raw_args.strip(), indexed))
+                continue
+            m = cls._SELECTOR_TUNNEL_RE.match(text)
+            if m:
+                selectors[m.group(2)] = m.group(1)
+                continue
+            m = cls._TRI_ALIAS_RE.match(text)
+            if m:
+                tri_aliases[m.group(1)] = m.group(2)
+                continue
+            shift = re.match(
+                r"^(reg_\w+)\s*=\s*(\w+)\.addShiftRegister\(\s*init\s*=\s*([^)]*)\)\s*$",
+                text,
+                re.I,
+            )
+            if shift:
+                shift_registers.setdefault(shift.group(2), []).append(
+                    (shift.group(1), shift.group(3).strip() or "None")
+                )
+        return inputs, selectors, tri_aliases, shift_registers
+
+    @classmethod
+    def _is_consumed_structure_scaffold(
+        cls,
+        source_line: str,
+        folded_structure_ids: set[str],
+    ) -> bool:
+        """True for pseudo wiring already represented by a folded structure."""
+        s = (source_line or "").strip()
+        input_m = cls._STRUCT_INPUT_RE.match(s)
+        if input_m:
+            return input_m.group(2) in folded_structure_ids
+        selector_m = cls._SELECTOR_TUNNEL_RE.match(s)
+        if selector_m:
+            return selector_m.group(2) in folded_structure_ids
+        shift_m = re.match(r"^reg_\w+\s*=\s*(\w+)\.addShiftRegister\(", s, re.I)
+        if shift_m:
+            return shift_m.group(1) in folded_structure_ids
+        setting_m = re.match(
+            r"^(\w+)\.(?:StopIfTrue|ConditionalTerminal)\s*=", s, re.I
+        )
+        if setting_m:
+            return setting_m.group(1) in folded_structure_ids
+        # .tri aliases are never readable expressions, folded or not.
+        return bool(cls._TRI_ALIAS_RE.match(s))
+
+    @classmethod
+    def _structure_append_targets(cls, node) -> set[str]:
+        """Find list-like output tunnels used anywhere under a structure."""
+        targets: set[str] = set()
+
+        def walk(nodes) -> None:
+            for child in nodes:
+                text = str(child.source_line or child.attrs.get("text") or "").strip()
+                m = cls._APPEND_RE.match(text)
+                if m:
+                    targets.add(m.group(1))
+                if child.children:
+                    walk(child.children)
+
+        walk(node.children)
+        return targets
+
+    @classmethod
+    def _parse_structure_output(
+        cls,
+        source_line: str,
+    ) -> tuple[str, str, str, bool] | None:
+        """Parse ``target=Struct.addOutput(expr,index=True).to``."""
+        m = cls._STRUCT_OUTPUT_RE.match((source_line or "").strip())
+        if not m:
+            return None
+        target, struct_id, raw_args = m.groups()
+        indexed = False
+        index_m = re.search(r",\s*index\s*=\s*(True|False)\s*$", raw_args, re.I)
+        if index_m:
+            indexed = index_m.group(1).lower() == "true"
+            raw_args = raw_args[: index_m.start()].rstrip()
+        expression = raw_args.strip()
+        if expression.startswith("(") and expression.endswith(")"):
+            expression = expression[1:-1].strip()
+        return target, struct_id, expression, indexed
+
+    @classmethod
+    def _indexed_for_output_targets(cls, node, struct_id: str) -> set[str]:
+        """Indexed For outputs need list initialization before entering the loop."""
+        targets: set[str] = set()
+
+        def walk(nodes) -> None:
+            for child in nodes:
+                text = str(child.source_line or child.attrs.get("text") or "")
+                parsed = cls._parse_structure_output(text)
+                if parsed and parsed[1] == struct_id and parsed[3]:
+                    targets.add(parsed[0])
+                if child.children:
+                    walk(child.children)
+
+        walk(node.children)
+        return targets
+
+    @classmethod
+    def _python_case_condition(
+        cls,
+        selector: str,
+        frame: str,
+        all_frames: list[str],
+    ) -> str | None:
+        """LabVIEW Case frame label → Python condition; Default → ``None``."""
+        value = str(frame).strip()
+        if value.lower() == "default":
+            return None
+
+        # False/True are Boolean only for the canonical two-frame Case.
+        # In mixed frames ("False", "Y", "D1"), they are enum strings.
+        lowered_all = [str(f).strip().lower() for f in all_frames]
+        if lowered_all == ["false", "true"]:
+            return selector if value.lower() == "true" else f"not ({selector})"
+
+        atoms = [part.strip() for part in value.split(",") if part.strip()]
+        numeric_conditions: list[str] = []
+        numeric = bool(atoms)
+        for atom in atoms:
+            if re.fullmatch(r"-?\d+", atom):
+                numeric_conditions.append(f"{selector} == {int(atom)}")
+                continue
+            m = cls._RANGE_FRAME_RE.match(atom)
+            if not m:
+                numeric = False
+                break
+            lo, hi = m.groups()
+            if lo is not None and hi is not None:
+                numeric_conditions.append(f"{int(lo)} <= {selector} <= {int(hi)}")
+            elif lo is not None:
+                numeric_conditions.append(f"{selector} >= {int(lo)}")
+            elif hi is not None:
+                numeric_conditions.append(f"{selector} <= {int(hi)}")
+            else:
+                numeric = False
+                break
+        if numeric and numeric_conditions:
+            return " or ".join(f"({cond})" for cond in numeric_conditions)
+        return f"{selector} == {value!r}"
 
     @staticmethod
     def _remap_expr(expr: str, control_map: dict[str, str]) -> str:

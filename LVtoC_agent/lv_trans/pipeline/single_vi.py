@@ -14,6 +14,7 @@ from typing import Any
 from ..bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from ..codegen import generate_from_ir
 from ..compat import normalize_advisor_output, parse_raw_output
+from ..compat.advisor_cycle import parse_advisor_graph_cycle
 from ..ir import subvis_from_sdk
 from ..ir.serialize import module_to_dict
 from ..output_layout import ensure_guide_output_tree, guide_ir_dir, vi_modules_dir
@@ -103,6 +104,13 @@ class SingleVIPipeline:
             result.errors.append(err)
             result.steps.append("1.1 extract_aborted")
             return result
+        graph_cycle = parse_advisor_graph_cycle(pseudo_text)
+        if graph_cycle is not None:
+            result.validation["advisor_graph_cycle"] = graph_cycle.to_dict()
+            node_summary = ", ".join(graph_cycle.nodes) or "unlabeled nodes"
+            result.warnings.append(
+                f"AdvisorGraphCycle: wire endpoints unavailable ({node_summary})"
+            )
         result.steps.append("1.1 extract")
 
         ast = self.parser.parse(vi_path, pseudo_text)

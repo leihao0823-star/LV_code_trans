@@ -40,6 +40,14 @@ def demo(n):
             z = 5
 """
 
+WHILE_PSEUDO = """\
+def demo(stop):
+    WhileLoop_2=main_diagram.addWhileLoop(Label="While Loop")
+    with WhileLoop_2.diagram as diagram_3:
+        value = 1
+        stop.connectTo(WhileLoop_2.End)
+"""
+
 
 def _fold(pseudo: str):
     module = build_ir(Path("D:/x/Demo.vi"), pseudo, "")
@@ -93,6 +101,31 @@ def test_nested_case_inside_for():
 def test_no_structures_passthrough():
     body = _fold("def f(x):\n    y = x + 1\n    return y\n")
     assert [n.kind for n in body] == [IrNodeKind.ASSIGN, IrNodeKind.RETURN]
+
+
+def test_while_end_terminal_becomes_continue_condition():
+    body = _fold(WHILE_PSEUDO)
+    loop = next(n for n in body if n.kind == IrNodeKind.WHILE)
+    assert loop.attrs["condition"] == "not (stop)"
+    assert loop.attrs["condition_source"] == "end_terminal"
+    assert loop.attrs["stop_if_true"] is True
+    assert not any(".End" in str(n.source_line or "") for n in loop.children[0].children)
+
+
+def test_while_continue_if_true_mode_is_not_inverted():
+    body = _fold(
+        """\
+def demo(keep_going):
+    WhileLoop_4=main_diagram.addWhileLoop()
+    WhileLoop_4.StopIfTrue=False
+    with WhileLoop_4.diagram as diagram_5:
+        keep_going.connectTo(WhileLoop_4.End)
+        value = 1
+"""
+    )
+    loop = next(n for n in body if n.kind == IrNodeKind.WHILE)
+    assert loop.attrs["condition"] == "keep_going"
+    assert loop.attrs["stop_if_true"] is False
 
 
 def test_missing_indent_is_safe_noop():

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lv_trans.bridge.extract_guard import check_after_extract
 
 
-def test_rejects_error_prefixed_pseudo(tmp_path):
+def test_accepts_graph_cycle_as_structured_degradation(tmp_path):
     vi = tmp_path / "Separate Array Values.vi"
     vi.write_bytes(b"")
     # 真实语料：vi_advisor 对循环依赖图返回 error: 开头的说明而非伪代码
@@ -20,9 +20,8 @@ def test_rejects_error_prefixed_pseudo(tmp_path):
         "for an input from the other and none can execute."
     )
     result = check_after_extract(vi, pseudo)
-    assert not result.ok
-    assert result.error is not None
-    assert "error instead of pseudo" in result.error.message
+    assert result.ok
+    assert result.error is None
 
 
 def test_rejects_error_prefix_case_insensitive(tmp_path):

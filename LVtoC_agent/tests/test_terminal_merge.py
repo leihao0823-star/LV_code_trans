@@ -35,6 +35,20 @@ def test_merge_adds_missing_second_output():
     assert "System_Info_out" in names
 
 
+def test_internal_connect_to_does_not_create_phantom_output():
+    pseudo = (
+        'ctl_result=panel.addNumericControl(label="Result",is_indicator=True)\n'
+        "reg_1=ForLoop_1.addShiftRegister(init=0)\n"
+        "write_terminal=reg_1.tri\n"
+        "next_value.connectTo(write_terminal)\n"
+        "next_value.connectTo(ctl_result.t)\n"
+    )
+    ast = _parse("Reduction.vi", pseudo)
+    merged = merge_terminals([], ast, pseudo=pseudo)
+    outs = [t.name for t in merged if t.direction == TerminalDirection.OUTPUT]
+    assert outs == ["Result"]
+
+
 def test_cluster_info_not_float():
     pseudo = (
         'ctl_in=panel.addNumericControl(label="FPGA_Process_Info",is_indicator=False)\n'
@@ -90,6 +104,24 @@ def test_short_label_r_does_not_steal_info_cluster_type():
     assert by_name["systeminfoin"].lv_type.kind == LvTypeKind.CLUSTER
 
 
+def test_generic_cluster_name_does_not_steal_array_of_cluster_input():
+    pseudo = (
+        'ctl_Cluster=tab.pages[0].addCluster(is_indicator=False,label="Cluster")\n'
+        'ctl_Array_of_Cluster=tab.pages[1].addArray(is_indicator=False,'
+        'label="Array of Cluster",dim=1,dtype={"x": 0.0})\n'
+    )
+    subvi = "Inputs:\n  Cluster (Cluster)\n"
+    merged = merge_terminals(
+        parse_interface(subvi).terminals,
+        _parse("Sine.vi", pseudo),
+        pseudo=pseudo,
+    )
+    inputs = [t for t in merged if t.direction == TerminalDirection.INPUT]
+    assert [t.name for t in inputs] == ["Cluster", "Array of Cluster"]
+    assert inputs[0].lv_type.kind == LvTypeKind.CLUSTER
+    assert inputs[1].lv_type.kind == LvTypeKind.ARRAY
+
+
 def test_codegen_signature_matches_dual_outputs(tmp_path):
     pseudo = (
         'ctl_fpga=panel.addNumericControl(label="FPGA_Process_Info_out",is_indicator=True)\n'
@@ -120,9 +152,66 @@ def test_codegen_signature_matches_dual_outputs(tmp_path):
     assert "name: str" in src
     assert "fpga_process_info: dict" in src
     assert "-> tuple[dict, dict]" in src or "-> tuple[" in src
+    assert "from __future__ import annotations" in src
+    exec(src, {})  # Python 3.8 must not evaluate built-in tuple[...] eagerly.
     # Tick 32 输入别名折叠：输出为输入的纯直通（connectTo 无变换），
     # 故返回按输出顺序直接返回源输入值，而非中间输出别名变量。语义等价且更简。
-    assert "return name, fpga_process_info" in src
+    assert "return fpga_process_info, name" in src
+
+
+def test_return_bindings_follow_connector_order_not_diagram_wire_order():
+    from lv_trans.codegen.viscript import return_value_from_body
+    from lv_trans.ir.nodes import IrNodeKind, TypedIrNode
+    from lv_trans.ir.types import LvType, Terminal, TerminalDirection
+
+    terminals = [
+        Terminal(name=name, direction=TerminalDirection.OUTPUT, lv_type=LvType())
+        for name in ("Scale", "Offset", "Initial Waveform", "Normalized Waveform")
+    ]
+    body = [
+        TypedIrNode(IrNodeKind.RAW, source_line=line, attrs={"text": line})
+        for line in (
+            "initial.connectTo(ctl_Initial_Waveform.t)",
+            "normalized.connectTo(ctl_Normalized_Waveform.t)",
+            "offset_value.connectTo(ctl_Offset.t)",
+            "scale_value.connectTo(ctl_Scale.t)",
+        )
+    ]
+    control_map = {
+        "ctl_Scale": "scale",
+        "ctl_Offset": "offset",
+        "ctl_Initial_Waveform": "initial_waveform",
+        "ctl_Normalized_Waveform": "normalized_waveform",
+    }
+
+    assert return_value_from_body(body, control_map, terminals) == (
+        "scale, offset, initial_waveform, normalized_waveform"
+    )
+
+
+def test_direct_input_to_output_wire_returns_input_value():
+    from lv_trans.codegen.viscript import return_value_from_body
+    from lv_trans.ir.nodes import IrNodeKind, TypedIrNode
+    from lv_trans.ir.types import LvType, Terminal
+
+    terminals = [
+        Terminal(name="X In", direction=TerminalDirection.INPUT, lv_type=LvType()),
+        Terminal(name="X Out", direction=TerminalDirection.OUTPUT, lv_type=LvType()),
+    ]
+    body = [
+        TypedIrNode(
+            IrNodeKind.RAW,
+            source_line="ctl_X_In.t.connectTo(ctl_X_Out.t)",
+            attrs={"text": "ctl_X_In.t.connectTo(ctl_X_Out.t)"},
+        )
+    ]
+    control_map = {
+        "ctl_X_In": "x_in",
+        "ctl_X_In.t": "x_in",
+        "ctl_X_Out": "x_out",
+        "ctl_X_Out.t": "x_out",
+    }
+    assert return_value_from_body(body, control_map, terminals) == "x_in"
 
 
 def test_add_control_string_classname_is_str():

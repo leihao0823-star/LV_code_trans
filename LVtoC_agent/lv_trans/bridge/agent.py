@@ -7,9 +7,18 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from .client import ViAdvisorClient, ViAdvisorError
+from .client import (
+    BlockingDialogError,
+    OperationCanceledError,
+    ViAdvisorClient,
+    ViAdvisorError,
+)
 from .extract_guard import check_after_extract, check_before_extract
-from ..common.exceptions import ComTimeoutError, ExtractErrorCode
+from ..common.exceptions import (
+    ComDisconnectedError,
+    ComTimeoutError,
+    ExtractErrorCode,
+)
 
 
 class TargetLanguage(str, Enum):
@@ -69,12 +78,25 @@ class LvTransAgent:
 
         try:
             self.client.connect()
+        except OperationCanceledError:
+            result.errors.append("用户已停止 VI 解析")
+            return result
+        except ComDisconnectedError as exc:
+            result.errors.append(f"LabVIEW connection failed: {exc}")
+            result.error_codes.append(exc.code.value)
+            return result
         except Exception as exc:
             result.errors.append(f"LabVIEW connection failed: {exc}")
             return result
 
         try:
             result.subvi_info = self.client.get_subvi_info(vi_path, task.need_pic)
+        except OperationCanceledError:
+            result.errors.append("用户已停止 VI 解析")
+            return result
+        except BlockingDialogError as exc:
+            result.errors.append(str(exc))
+            return result
         except ComTimeoutError as exc:
             # Still try get_vi_content — connector pane may hang while diagram extracts.
             result.errors.append(str(exc))
@@ -82,8 +104,17 @@ class LvTransAgent:
         except Exception as exc:
             result.errors.append(f"get_subvi_info failed: {exc}")
 
+        if self.client.cancel_requested:
+            result.errors.append("用户已停止 VI 解析")
+            return result
         try:
             result.pseudo_code = self.client.get_vi_content(vi_path, task.need_pic)
+        except OperationCanceledError:
+            result.errors.append("用户已停止 VI 解析")
+            return result
+        except BlockingDialogError as exc:
+            result.errors.append(str(exc))
+            return result
         except ComTimeoutError as exc:
             result.errors.append(str(exc))
             if ExtractErrorCode.COM_TIMEOUT.value not in result.error_codes:

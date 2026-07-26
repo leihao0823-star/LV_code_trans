@@ -353,6 +353,21 @@ Python 读 error_out → ExtractError(LV_1099)
 }
 ```
 
+当前桥接层已落地的环境变量：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---:|---|
+| `LV_TRANS_AUTO_RESTART` | `1` | COM 超时/断连后自动重启 LabVIEW |
+| `LV_TRANS_COM_RESTARTS` | `1` | 每次工具调用的进程重启次数，上限 3 |
+| `LV_TRANS_RESTART_TIMEOUT` | `60` | 新进程 COM 就绪等待时间 |
+| `LV_TRANS_RESTART_GUARD_DELAY` | `8` | 启动阶段暂停 DialogGuard 的时间 |
+| `LV_TRANS_LABVIEW_EXE` | 自动发现 | 指定 LabVIEW.exe 完整路径 |
+| `LV_TRANS_LABVIEW_IMAGE` | `LabVIEW.exe` | 允许自动终止的进程名 |
+| `LV_TRANS_ISOLATED_COM` | `0` | LabVIEW 2020 默认 Main STA；设为 1 才启用临时项目 |
+
+自动重启会强制终止当前 `LabVIEW.exe`，因此只应在允许无人值守恢复、且没有未保存交互式
+编辑内容的环境中启用；需要保护人工会话时设置 `LV_TRANS_AUTO_RESTART=0`。
+
 ---
 
 ## 12. 实施路线图（修订）

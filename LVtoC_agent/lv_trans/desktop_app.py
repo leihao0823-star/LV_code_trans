@@ -15,10 +15,18 @@ from tkinter.scrolledtext import ScrolledText
 
 from .desktop_client import (
     CompatibleChatClient,
+    MODEL_PROVIDER_PRESETS,
     ModelSettings,
     load_conversations,
+    model_provider_preset,
+    normalize_model_provider,
+    persisted_tool_memory,
     save_conversations,
+    upsert_persisted_tool_memory,
 )
+from .desktop_drop import TkFileDrop, discover_vi_files, merge_attachments
+from .desktop_runtime import desktop_runtime_problem
+from .desktop_tools import DesktopToolRegistry
 
 
 INK = "#13202b"
@@ -43,19 +51,29 @@ class SettingsDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("模型设置")
         self.configure(bg=WHITE)
-        self.geometry("620x700")
-        self.minsize(560, 620)
+        self.geometry("680x850")
+        self.minsize(620, 760)
         self.transient(parent)
         self.grab_set()
         self.on_save = on_save
 
-        self.provider = tk.StringVar(value=settings.provider)
-        self.base_url = tk.StringVar(value=settings.base_url)
+        self.provider = tk.StringVar(
+            value=normalize_model_provider(
+                settings.provider,
+                settings.base_url,
+            )
+        )
         self.model = tk.StringVar(value=settings.model)
-        self.api_key = tk.StringVar(value=settings.api_key)
+        # Never bind the decrypted runtime value to a Tk variable/widget.
+        self.api_key = tk.StringVar(value="")
         self.timeout = tk.StringVar(value=str(settings.timeout_seconds))
         self.temperature = tk.StringVar(value=str(settings.temperature))
-        self.show_key = tk.BooleanVar(value=False)
+        self.max_output_tokens = tk.StringVar(value=str(settings.max_output_tokens))
+        self.max_output_chars = tk.StringVar(value=str(settings.max_output_chars))
+        self.max_input_chars = tk.StringVar(value=str(settings.max_input_chars))
+        self.thinking_enabled = tk.BooleanVar(value=settings.thinking_enabled)
+        self.show_thinking = tk.BooleanVar(value=settings.show_thinking)
+        self._existing_api_key = settings.api_key
 
         head = tk.Frame(self, bg=WHITE)
         head.pack(fill="x", padx=32, pady=(28, 18))
@@ -75,7 +93,7 @@ class SettingsDialog(tk.Toplevel):
         ).pack(anchor="w", pady=(5, 0))
         tk.Label(
             head,
-            text="默认适配 GLM，也可连接任何兼容 Chat Completions 协议的模型。",
+            text="选择模型提供商，LV Agent 会自动使用对应的官方服务地址。",
             bg=WHITE,
             fg=MUTED,
             font=("Microsoft YaHei UI", 10),
@@ -85,20 +103,26 @@ class SettingsDialog(tk.Toplevel):
         body.pack(fill="both", expand=True, padx=32)
 
         self._label(body, "模型提供方")
-        provider = ttk.Combobox(
+        self.provider_select = ttk.Combobox(
             body,
             textvariable=self.provider,
-            values=("GLM", "通用兼容"),
+            values=tuple(MODEL_PROVIDER_PRESETS),
             state="readonly",
             font=("Microsoft YaHei UI", 10),
         )
-        provider.pack(fill="x", ipady=5, pady=(0, 14))
-        provider.bind("<<ComboboxSelected>>", self._provider_changed)
-
-        self._entry(body, "服务地址", self.base_url)
+        self.provider_select.pack(fill="x", ipady=5, pady=(0, 6))
+        self.provider_select.bind("<<ComboboxSelected>>", self._provider_changed)
+        self.endpoint_note = tk.Label(
+            body,
+            text="服务地址由 LV Agent 内置管理，无需填写。",
+            bg=WHITE,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 8),
+        )
+        self.endpoint_note.pack(anchor="w", pady=(0, 14))
         self._entry(body, "模型名称", self.model)
 
-        self._label(body, "API Key（仅当前进程，不写入本地文件）")
+        self._label(body, "API Key（由 Windows 加密保存在本机，输入新值可替换）")
         key_row = tk.Frame(body, bg=WHITE)
         key_row.pack(fill="x", pady=(0, 14))
         self.key_entry = tk.Entry(
@@ -110,15 +134,22 @@ class SettingsDialog(tk.Toplevel):
             font=("Consolas", 10),
         )
         self.key_entry.pack(side="left", fill="x", expand=True, ipady=8)
-        tk.Checkbutton(
+        self.key_status = tk.Label(
             key_row,
-            text="显示",
-            variable=self.show_key,
-            command=self._toggle_key,
+            text="已安全保存" if self._existing_api_key else "尚未配置",
             bg=WHITE,
-            activebackground=WHITE,
-            fg=INK,
-        ).pack(side="left", padx=(10, 0))
+            fg=CYAN_DARK if self._existing_api_key else MUTED,
+            font=("Microsoft YaHei UI", 8),
+        )
+        self.key_status.pack(side="left", padx=(10, 0))
+        tk.Button(
+            key_row,
+            text="清除",
+            command=self._clear_key,
+            bg=WHITE,
+            fg=MUTED,
+            relief="flat",
+        ).pack(side="left", padx=(6, 0))
 
         numbers = tk.Frame(body, bg=WHITE)
         numbers.pack(fill="x", pady=(0, 14))
@@ -129,10 +160,39 @@ class SettingsDialog(tk.Toplevel):
         self._entry(left, "超时（秒）", self.timeout, bottom=0)
         self._entry(right, "Temperature", self.temperature, bottom=0)
 
+        limits = tk.Frame(body, bg=WHITE)
+        limits.pack(fill="x", pady=(0, 14))
+        limit_left = tk.Frame(limits, bg=WHITE)
+        limit_right = tk.Frame(limits, bg=WHITE)
+        limit_left.pack(side="left", fill="x", expand=True, padx=(0, 7))
+        limit_right.pack(side="left", fill="x", expand=True, padx=(7, 0))
+        self._entry(limit_left, "最大输出 Tokens", self.max_output_tokens, bottom=8)
+        self._entry(limit_right, "输入字符预算", self.max_input_chars, bottom=8)
+        self._entry(limit_left, "单次回答保存字符上限", self.max_output_chars, bottom=0)
+
+        thinking_row = tk.Frame(body, bg=WHITE)
+        thinking_row.pack(fill="x", pady=(0, 14))
+        tk.Checkbutton(
+            thinking_row,
+            text="启用模型思考模式",
+            variable=self.thinking_enabled,
+            bg=WHITE,
+            activebackground=WHITE,
+            fg=INK,
+        ).pack(side="left")
+        tk.Checkbutton(
+            thinking_row,
+            text="在对话中显示 Think（默认隐藏）",
+            variable=self.show_thinking,
+            bg=WHITE,
+            activebackground=WHITE,
+            fg=INK,
+        ).pack(side="left", padx=(18, 0))
+
         self._label(body, "Agent 系统提示词")
         self.prompt = ScrolledText(
             body,
-            height=8,
+            height=5,
             wrap="word",
             relief="solid",
             bd=1,
@@ -198,34 +258,56 @@ class SettingsDialog(tk.Toplevel):
         return entry
 
     def _provider_changed(self, _event: object = None) -> None:
-        if self.provider.get() == "GLM":
-            self.base_url.set("https://open.bigmodel.cn/api/paas/v4")
-            if not self.model.get().strip():
-                self.model.set("glm-5.2")
+        preset = model_provider_preset(self.provider.get())
+        self.provider.set(preset.name)
+        self.model.set(preset.default_model)
 
-    def _toggle_key(self) -> None:
-        self.key_entry.configure(show="" if self.show_key.get() else "●")
+    def _clear_key(self) -> None:
+        self._existing_api_key = ""
+        self.api_key.set("")
+        self.key_status.configure(text="保存后清除", fg=CORAL)
 
     def _save(self) -> None:
         try:
             timeout = max(1, int(self.timeout.get()))
             temperature = float(self.temperature.get())
+            max_output_tokens = max(256, int(self.max_output_tokens.get()))
+            max_output_chars = max(1000, int(self.max_output_chars.get()))
+            max_input_chars = max(4000, int(self.max_input_chars.get()))
         except ValueError:
-            messagebox.showerror("配置错误", "超时必须为整数，Temperature 必须为数字。", parent=self)
+            messagebox.showerror(
+                "配置错误",
+                "超时和预算必须为整数，Temperature 必须为数字。",
+                parent=self,
+            )
             return
-        if not self.base_url.get().strip() or not self.model.get().strip():
-            messagebox.showerror("配置错误", "请填写服务地址和模型名称。", parent=self)
+        if not self.model.get().strip():
+            messagebox.showerror("配置错误", "请填写模型名称。", parent=self)
             return
+        preset = model_provider_preset(self.provider.get())
         settings = ModelSettings(
-            provider=self.provider.get().strip() or "通用兼容",
-            base_url=self.base_url.get().strip(),
+            provider=preset.name,
+            base_url=preset.base_url,
             model=self.model.get().strip(),
-            api_key=self.api_key.get().strip(),
+            api_key=self.api_key.get().strip() or self._existing_api_key,
             timeout_seconds=timeout,
             temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            max_output_chars=max_output_chars,
+            max_input_chars=max_input_chars,
+            thinking_enabled=bool(self.thinking_enabled.get()),
+            show_thinking=bool(self.show_thinking.get()),
             system_prompt=self.prompt.get("1.0", "end-1c").strip(),
         )
-        settings.save_non_secret()
+        try:
+            settings.save_local()
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror(
+                "保存失败",
+                "API Key 无法使用 Windows 用户级加密写入本地配置：{}".format(exc),
+                parent=self,
+            )
+            return
         self.on_save(settings)
         self.destroy()
 
@@ -239,16 +321,30 @@ class LVAgentDesktop:
         self.root.minsize(940, 640)
 
         self.settings = ModelSettings.load()
+        self.tool_registry = DesktopToolRegistry()
         self.conversations: List[Dict[str, object]] = load_conversations()
         self.active_id: Optional[str] = None
         self.attachments: List[Path] = []
+        self.vi_folders: List[Dict[str, object]] = []
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self.stop_event = threading.Event()
         self.busy = False
         self.stream_buffer = ""
+        self.reasoning_buffer = ""
+        self.thinking_activity_notified = False
         self.sending_conversation_id: Optional[str] = None
+        self.file_drop: Optional[TkFileDrop] = None
+        self.request_client: Optional[CompatibleChatClient] = None
 
         self._build_ui()
+        self.file_drop = TkFileDrop(self.root, self._handle_dropped_files)
+        self.drop_hint.configure(
+            text=(
+                "可将 VI/文本文件直接拖入窗口"
+                if self.file_drop.enabled
+                else "点击左侧按钮选择 VI/文本文件"
+            )
+        )
         if not self.conversations:
             self._new_conversation()
         else:
@@ -309,6 +405,12 @@ class LVAgentDesktop:
         )
         self.conversation_list.pack(fill="both", expand=True, padx=12)
         self.conversation_list.bind("<<ListboxSelect>>", self._select_conversation)
+        self.conversation_list.bind("<Button-3>", self._open_conversation_menu)
+        self.conversation_menu = tk.Menu(self.root, tearoff=False)
+        self.conversation_menu.add_command(
+            label="删除对话",
+            command=self._delete_conversation,
+        )
 
         delete_button = tk.Button(
             self.sidebar,
@@ -369,13 +471,52 @@ class LVAgentDesktop:
         self.chat.tag_configure("body", foreground=INK, font=("Microsoft YaHei UI", 10), lmargin1=4, lmargin2=4, spacing3=10)
         self.chat.tag_configure("code", foreground="#dce9eb", background="#102531", font=("Consolas", 9), lmargin1=12, lmargin2=12, rmargin=12, spacing1=5, spacing3=8)
         self.chat.tag_configure("error", foreground="#9b3522", font=("Microsoft YaHei UI", 10), spacing3=10)
+        self.chat.tag_configure("tool", foreground=CYAN_DARK, font=("Microsoft YaHei UI", 9), lmargin1=4, lmargin2=4, spacing3=5)
+        self.chat.tag_configure("thinking_head", foreground="#7c62a3", font=("Microsoft YaHei UI", 8, "bold"), spacing1=6)
+        self.chat.tag_configure("thinking", foreground="#756b82", font=("Microsoft YaHei UI", 9), lmargin1=12, lmargin2=12, spacing3=7)
         self.chat.tag_configure("empty_title", foreground=INK, font=("Microsoft YaHei UI", 25, "bold"), justify="center", spacing1=80, spacing3=12)
         self.chat.tag_configure("empty_body", foreground=MUTED, font=("Microsoft YaHei UI", 10), justify="center", spacing3=20)
 
         composer_wrap = tk.Frame(self.main, bg=PAPER)
         composer_wrap.pack(fill="x", padx=34, pady=(7, 18))
-        self.attachment_label = tk.Label(composer_wrap, text="", bg=PAPER, fg=CYAN_DARK, font=("Microsoft YaHei UI", 8), anchor="w")
-        self.attachment_label.pack(fill="x")
+        # A fixed-height horizontal strip prevents many attachment chips from
+        # growing vertically and pushing the composer actions off-screen.
+        self.attachment_host = tk.Frame(
+            composer_wrap,
+            bg=PAPER,
+            height=48,
+        )
+        self.attachment_host.pack(fill="x")
+        self.attachment_host.pack_propagate(False)
+        self.attachment_canvas = tk.Canvas(
+            self.attachment_host,
+            bg=PAPER,
+            height=34,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.attachment_scroll = ttk.Scrollbar(
+            self.attachment_host,
+            orient="horizontal",
+            command=self.attachment_canvas.xview,
+        )
+        self.attachment_canvas.configure(
+            xscrollcommand=self.attachment_scroll.set,
+        )
+        self.attachment_canvas.pack(fill="both", expand=True)
+        self.attachment_scroll.pack(fill="x")
+        self.attachment_bar = tk.Frame(self.attachment_canvas, bg=PAPER)
+        self._attachment_window = self.attachment_canvas.create_window(
+            (0, 0),
+            window=self.attachment_bar,
+            anchor="nw",
+        )
+        self.attachment_bar.bind(
+            "<Configure>",
+            lambda _event: self.attachment_canvas.configure(
+                scrollregion=self.attachment_canvas.bbox("all")
+            ),
+        )
         composer = tk.Frame(composer_wrap, bg=WHITE, highlightbackground="#9aa1a1", highlightthickness=1)
         composer.pack(fill="x", pady=(4, 0))
         self.input = tk.Text(
@@ -393,11 +534,16 @@ class LVAgentDesktop:
         )
         self.input.pack(fill="x")
         self.input.bind("<Return>", self._on_enter)
-        actions = tk.Frame(composer, bg=WHITE)
-        actions.pack(fill="x", padx=10, pady=(0, 9))
-        self.attach_button = tk.Button(actions, text="＋ 添加上下文", command=self._attach_files, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
+        self.actions = tk.Frame(composer, bg=WHITE)
+        self.actions.pack(fill="x", padx=10, pady=(0, 9))
+        actions = self.actions
+        self.attach_button = tk.Button(actions, text="＋ 添加文件", command=self._attach_files, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
         self.attach_button.pack(side="left")
-        tk.Label(actions, text="Enter 发送 · Shift + Enter 换行", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8)).pack(side="left", padx=12)
+        self.folder_button = tk.Button(actions, text="▣ 选择文件夹", command=self._select_vi_folder, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
+        self.folder_button.pack(side="left", padx=(4, 0))
+        self.drop_hint = tk.Label(actions, text="", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8))
+        self.drop_hint.pack(side="left", padx=12)
+        tk.Label(actions, text="Enter 发送 · Shift + Enter 换行", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8)).pack(side="left")
         self.send_button = tk.Button(actions, text="发送 ↑", command=self._send, bg=CYAN, fg=NAVY, activebackground="#3ac8d7", relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
         self.send_button.pack(side="right")
         self.stop_button = tk.Button(actions, text="停止 ■", command=self._stop, bg=CORAL, fg=NAVY, relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
@@ -452,6 +598,21 @@ class LVAgentDesktop:
             self.active_id = str(self.conversations[selection[0]]["id"])
             self._render_active()
 
+    def _open_conversation_menu(self, event: tk.Event) -> str:
+        if self.busy or self.conversation_list.size() == 0:
+            return "break"
+        index = self.conversation_list.nearest(event.y)
+        self.conversation_list.selection_clear(0, "end")
+        self.conversation_list.selection_set(index)
+        self.conversation_list.activate(index)
+        self.active_id = str(self.conversations[index]["id"])
+        self._render_active()
+        try:
+            self.conversation_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.conversation_menu.grab_release()
+        return "break"
+
     def _insert_content(self, content: str, error: bool = False) -> None:
         if error:
             self.chat.insert("end", content + "\n", "error")
@@ -477,13 +638,19 @@ class LVAgentDesktop:
         messages = conversation.get("messages", [])
         if not isinstance(messages, list) or not messages:
             self.chat.insert("end", "把复杂的 VI，变成清晰的代码\n", "empty_title")
-            self.chat.insert("end", "默认连接 GLM，也可切换到其他兼容模型。\n描述目标、粘贴伪代码，或添加文本文件开始对话。", "empty_body")
+            self.chat.insert("end", "默认连接 GLM，也可切换到其他兼容模型。\n输入或添加本地 VI，Agent 会调用真实提取与转换工具。", "empty_body")
         else:
             for message in messages:
                 if not isinstance(message, dict):
                     continue
+                if message.get("hidden") or message.get("kind") == "tool_memory":
+                    continue
                 role = message.get("role")
                 self.chat.insert("end", "你\n" if role == "user" else "LV Agent\n", "user_head" if role == "user" else "assistant_head")
+                reasoning = str(message.get("reasoning", ""))
+                if role == "assistant" and self.settings.show_thinking and reasoning:
+                    self.chat.insert("end", "Think\n", "thinking_head")
+                    self.chat.insert("end", reasoning + "\n", "thinking")
                 self._insert_content(str(message.get("content", "")), bool(message.get("error")))
         self.chat.configure(state="disabled")
         self.chat.see("end")
@@ -491,23 +658,148 @@ class LVAgentDesktop:
     def _attach_files(self) -> None:
         paths = filedialog.askopenfilenames(
             parent=self.root,
-            title="选择文本或代码文件",
+            title="选择 LabVIEW VI、文本或代码文件",
             filetypes=[
+                ("LabVIEW VI", "*.vi"),
                 ("文本与代码", "*.txt *.md *.json *.py *.c *.h *.hpp *.xml"),
                 ("所有文件", "*.*"),
             ],
         )
-        accepted: List[Path] = []
-        for raw in paths[:4]:
-            path = Path(raw)
-            try:
-                if path.stat().st_size <= 256 * 1024:
-                    accepted.append(path)
-            except OSError:
-                continue
-        self.attachments = accepted
-        self.attachment_label.configure(
-            text="已添加：" + "、".join(path.name for path in accepted) if accepted else ""
+        self._add_attachments([Path(raw) for raw in paths])
+
+    def _handle_dropped_files(self, paths: List[Path]) -> None:
+        if self.busy:
+            return
+        folders = [path for path in paths if path.is_dir()]
+        files = [path for path in paths if not path.is_dir()]
+        self._add_attachments(files)
+        for folder in folders:
+            self._add_vi_folder(folder)
+        self.input.focus_set()
+
+    def _select_vi_folder(self) -> None:
+        raw = filedialog.askdirectory(
+            parent=self.root,
+            title="选择包含 LabVIEW VI 的文件夹",
+            mustexist=True,
+        )
+        if raw:
+            self._add_vi_folder(Path(raw))
+
+    def _add_vi_folder(self, folder: Path) -> None:
+        resolved = folder.resolve()
+        vi_files = discover_vi_files(resolved, recursive=True)
+        if not vi_files:
+            messagebox.showinfo(
+                "未发现 VI",
+                "所选文件夹及其子文件夹中没有 .vi 文件。",
+                parent=self.root,
+            )
+            return
+        if len(vi_files) > 50 and not messagebox.askyesno(
+            "确认批量解析",
+            "递归发现 {} 个 VI。真实解析可能耗时较长，是否仍添加整个文件夹？".format(
+                len(vi_files)
+            ),
+            parent=self.root,
+        ):
+            return
+        key = str(resolved).lower()
+        if any(str(item.get("path", "")).lower() == key for item in self.vi_folders):
+            return
+        self.vi_folders.append(
+            {
+                "path": resolved,
+                "count": len(vi_files),
+            }
+        )
+        self._render_attachments()
+
+    def _add_attachments(self, paths: List[Path]) -> None:
+        self.attachments = merge_attachments(self.attachments, paths)
+        self._render_attachments()
+
+    def _remove_attachment(self, path: Path) -> None:
+        self.attachments = [item for item in self.attachments if item != path]
+        self._render_attachments()
+
+    def _remove_vi_folder(self, folder: Path) -> None:
+        self.vi_folders = [
+            item for item in self.vi_folders if Path(str(item.get("path"))) != folder
+        ]
+        self._render_attachments()
+
+    def _render_attachments(self) -> None:
+        for child in self.attachment_bar.winfo_children():
+            child.destroy()
+        for path in self.attachments:
+            chip = tk.Frame(
+                self.attachment_bar,
+                bg="#dcecef",
+                highlightbackground="#9fc9cf",
+                highlightthickness=1,
+            )
+            chip.pack(side="left", padx=(0, 7), pady=(0, 4))
+            tk.Label(
+                chip,
+                text=path.name,
+                bg="#dcecef",
+                fg=INK,
+                font=("Microsoft YaHei UI", 8),
+                padx=7,
+                pady=4,
+            ).pack(side="left")
+            tk.Button(
+                chip,
+                text="×",
+                command=lambda selected=path: self._remove_attachment(selected),
+                bg="#dcecef",
+                fg="#6f797f",
+                activebackground="#f3c9c0",
+                activeforeground="#8f2f1f",
+                relief="flat",
+                bd=0,
+                padx=5,
+                pady=2,
+            ).pack(side="left")
+        for item in self.vi_folders:
+            folder = Path(str(item.get("path")))
+            count = int(item.get("count", 0))
+            chip = tk.Frame(
+                self.attachment_bar,
+                bg="#e7e1f3",
+                highlightbackground="#b9a9d3",
+                highlightthickness=1,
+            )
+            chip.pack(side="left", padx=(0, 7), pady=(0, 4))
+            tk.Label(
+                chip,
+                text="📁 {}（{} 个 VI）".format(folder.name, count),
+                bg="#e7e1f3",
+                fg=INK,
+                font=("Microsoft YaHei UI", 8),
+                padx=7,
+                pady=4,
+            ).pack(side="left")
+            tk.Button(
+                chip,
+                text="×",
+                command=lambda selected=folder: self._remove_vi_folder(selected),
+                bg="#e7e1f3",
+                fg="#6f797f",
+                activebackground="#f3c9c0",
+                activeforeground="#8f2f1f",
+                relief="flat",
+                bd=0,
+                padx=5,
+                pady=2,
+            ).pack(side="left")
+        self.attachment_canvas.update_idletasks()
+        self.attachment_canvas.configure(
+            scrollregion=self.attachment_canvas.bbox("all"),
+        )
+        self.attachment_canvas.xview_moveto(
+            1.0 if (self.attachments or self.vi_folders) else 0.0
         )
 
     def _on_enter(self, event: tk.Event) -> Optional[str]:
@@ -524,12 +816,48 @@ class LVAgentDesktop:
             return
         text = self.input.get("1.0", "end-1c").strip()
         file_blocks = []
+        text_file_count = sum(
+            1 for path in self.attachments if path.suffix.lower() != ".vi"
+        )
+        file_char_limit = max(
+            2000,
+            min(
+                12000,
+                int(self.settings.max_input_chars) // max(2, text_file_count + 1),
+            ),
+        )
         for path in self.attachments:
+            if path.suffix.lower() == ".vi":
+                file_blocks.append(
+                    "\n\n本地 VI 路径：`{}`\n请使用本地工具读取该 VI。".format(path.resolve())
+                )
+                continue
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            if len(content) > file_char_limit:
+                marker = (
+                    "\n...[附件中间内容已压缩；原文件仍保留在本地路径]...\n"
+                )
+                remaining = max(200, file_char_limit - len(marker))
+                head = remaining // 2
+                content = (
+                    content[:head]
+                    + marker
+                    + content[-(remaining - head):]
+                )
             file_blocks.append("\n\n文件：{}\n```\n{}\n```".format(path.name, content))
+        for item in self.vi_folders:
+            folder = Path(str(item.get("path"))).resolve()
+            count = int(item.get("count", 0))
+            file_blocks.append(
+                "\n\n本地 VI 文件夹：`{}`\n"
+                "递归发现 {} 个 VI。请使用本地批量工具解析该文件夹中的全部 VI。".format(
+                    folder,
+                    count,
+                )
+            )
         text += "".join(file_blocks)
         if not text:
             return
@@ -545,13 +873,16 @@ class LVAgentDesktop:
         conversation["updated_at"] = time.time()
         self.input.delete("1.0", "end")
         self.attachments = []
-        self.attachment_label.configure(text="")
+        self.vi_folders = []
+        self._render_attachments()
         self._persist()
         self._refresh_conversation_list()
         self._render_active()
 
         self.busy = True
         self.stream_buffer = ""
+        self.reasoning_buffer = ""
+        self.thinking_activity_notified = False
         self.sending_conversation_id = self.active_id
         self.stop_event = threading.Event()
         self._set_busy_ui(True)
@@ -559,27 +890,133 @@ class LVAgentDesktop:
         self.chat.insert("end", "LV Agent · {}\n".format(self.settings.model), "assistant_head")
         self.chat.configure(state="disabled")
         self.chat.see("end")
-        history = [
-            {"role": str(item.get("role")), "content": str(item.get("content", ""))}
-            for item in messages[-40:]
-            if isinstance(item, dict)
-        ]
+        history = []
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            record = {
+                "role": str(item.get("role")),
+                "content": str(item.get("content", "")),
+            }
+            if item.get("kind") == "tool_memory":
+                for key in (
+                    "kind",
+                    "memory_key",
+                    "tool_name",
+                    "local_path",
+                    "target",
+                    "ok",
+                    "degraded",
+                ):
+                    record[key] = item.get(key)
+            history.append(record)
         threading.Thread(target=self._request_worker, args=(history,), daemon=True).start()
 
-    def _request_worker(self, history: List[Dict[str, str]]) -> None:
+    def _request_worker(self, history: List[Dict[str, object]]) -> None:
+        client: Optional[CompatibleChatClient] = None
         try:
             client = CompatibleChatClient(self.settings)
-            for chunk in client.stream(history, self.stop_event):
+            self.request_client = client
+            for chunk in client.agent_stream(
+                history,
+                self.stop_event,
+                self.tool_registry,
+                on_tool=self._queue_tool_event,
+                on_reasoning=self._queue_reasoning_event,
+            ):
                 self.events.put(("chunk", chunk))
             self.events.put(("done", None))
         except Exception as exc:  # UI boundary: show a concise provider error.
-            self.events.put(("error", str(exc)))
+            self.events.put(
+                ("done", None)
+                if self.stop_event.is_set()
+                else ("error", str(exc))
+            )
+        finally:
+            if self.request_client is client:
+                self.request_client = None
+
+    def _queue_tool_event(
+        self,
+        phase: str,
+        name: str,
+        value: Dict[str, object],
+    ) -> None:
+        local_path = str(value.get("vi_path") or value.get("folder_path") or "")
+        display_name = Path(local_path).name if local_path else ""
+        labels = {
+            "inspect_vi": "读取 VI",
+            "convert_vi": "转换 VI",
+            "inspect_vi_folder": "批量读取文件夹",
+            "convert_vi_folder": "批量转换文件夹",
+        }
+        label = labels.get(name, "执行本地工具")
+        if phase == "start":
+            text = "🔧 正在{}{}…\n".format(label, "：" + display_name if display_name else "")
+        elif phase == "progress":
+            text = "  ↳ {}/{}：{}\n".format(
+                value.get("current", "?"),
+                value.get("total", "?"),
+                display_name or "VI",
+            )
+        elif value.get("canceled"):
+            text = "■ 已停止{}{}\n".format(
+                label,
+                "：" + display_name if display_name else "",
+            )
+        elif value.get("ok"):
+            state = "已完成（有降级项）" if value.get("degraded") else "已完成"
+            text = "✓ {}{}{}\n".format(state, label, "：" + display_name if display_name else "")
+        else:
+            text = "⚠ {}未成功：{}\n".format(label, value.get("error", "请查看最终说明"))
+        self.events.put(("tool", text))
+        if phase == "done":
+            self.events.put(
+                ("tool_memory", persisted_tool_memory(name, value))
+            )
+
+    def _queue_reasoning_event(self, text: str) -> None:
+        if not text:
+            return
+        if self.settings.show_thinking:
+            self.events.put(("thinking", text))
+        elif not self.thinking_activity_notified:
+            self.thinking_activity_notified = True
+            self.events.put(("tool", "🧠 模型正在思考（Think 已隐藏）…\n"))
 
     def _poll_events(self) -> None:
         try:
             while True:
                 kind, value = self.events.get_nowait()
-                if kind == "chunk":
+                if kind == "tool":
+                    self.chat.configure(state="normal")
+                    self.chat.insert("end", str(value), "tool")
+                    self.chat.configure(state="disabled")
+                    self.chat.see("end")
+                elif kind == "tool_memory" and isinstance(value, dict):
+                    conversation = next(
+                        (
+                            item
+                            for item in self.conversations
+                            if str(item.get("id")) == self.sending_conversation_id
+                        ),
+                        None,
+                    )
+                    if conversation:
+                        messages = conversation.setdefault("messages", [])
+                        if isinstance(messages, list):
+                            upsert_persisted_tool_memory(messages, value)
+                            conversation["updated_at"] = time.time()
+                            self._persist()
+                elif kind == "thinking":
+                    self.chat.configure(state="normal")
+                    if not self.reasoning_buffer:
+                        self.chat.insert("end", "Think\n", "thinking_head")
+                    self.reasoning_buffer += str(value)
+                    self.chat.insert("end", str(value), "thinking")
+                    self.chat.configure(state="disabled")
+                    self.chat.see("end")
+                elif kind == "chunk":
                     self.stream_buffer += str(value)
                     self.chat.configure(state="normal")
                     self.chat.insert("end", str(value), "body")
@@ -588,7 +1025,13 @@ class LVAgentDesktop:
                 elif kind == "done":
                     self._finish_stream(self.stream_buffer or ("已停止生成。" if self.stop_event.is_set() else "模型没有返回内容。"), False)
                 elif kind == "error":
-                    self._finish_stream(str(value), True)
+                    partial = self.stream_buffer
+                    content = (
+                        partial + "\n\n[后续处理失败：{}]".format(value)
+                        if partial
+                        else str(value)
+                    )
+                    self._finish_stream(content, True)
         except queue.Empty:
             pass
         self.root.after(80, self._poll_events)
@@ -601,7 +1044,14 @@ class LVAgentDesktop:
         if conversation:
             messages = conversation.setdefault("messages", [])
             if isinstance(messages, list):
-                messages.append({"role": "assistant", "content": content, "error": error})
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": content,
+                        "reasoning": self.reasoning_buffer,
+                        "error": error,
+                    }
+                )
             conversation["updated_at"] = time.time()
         self.busy = False
         self._set_busy_ui(False)
@@ -613,6 +1063,7 @@ class LVAgentDesktop:
         self.new_button.configure(state=state)
         self.conversation_list.configure(state=state)
         self.attach_button.configure(state=state)
+        self.folder_button.configure(state=state)
         self.send_button.configure(state=state)
         if busy:
             self.send_button.pack_forget()
@@ -623,8 +1074,36 @@ class LVAgentDesktop:
             self.send_button.pack(side="right")
 
     def _stop(self) -> None:
+        if not self.busy:
+            return
         self.stop_event.set()
+        self.tool_registry.cancel_current()
+        client = self.request_client
+        if client is not None:
+            client.cancel()
         self.stop_button.configure(text="正在停止…", state="disabled")
+        self.root.after(2500, self._force_stop_if_needed)
+
+    def _force_stop_if_needed(self) -> None:
+        if not self.busy or not self.stop_event.is_set():
+            return
+        self.stop_button.configure(text="正在强制中止 LabVIEW…", state="disabled")
+        threading.Thread(target=self._force_stop_worker, daemon=True).start()
+
+    def _force_stop_worker(self) -> None:
+        try:
+            forced = self.tool_registry.cancel_current(force=True)
+            if forced:
+                self.events.put(
+                    (
+                        "tool",
+                        "■ 当前 LabVIEW COM 调用未及时退出，已强制关闭 LabVIEW。\n",
+                    )
+                )
+        except Exception as exc:
+            self.events.put(
+                ("tool", "⚠ 强制停止 LabVIEW 时出现问题：{}\n".format(exc))
+            )
 
     def _open_settings(self) -> None:
         if self.busy:
@@ -634,6 +1113,7 @@ class LVAgentDesktop:
     def _apply_settings(self, settings: ModelSettings) -> None:
         self.settings = settings
         self._update_model_status()
+        self._render_active()
 
     def _update_model_status(self) -> None:
         ready = bool(self.settings.api_key and self.settings.base_url and self.settings.model)
@@ -647,12 +1127,27 @@ class LVAgentDesktop:
     def _close(self) -> None:
         if self.busy:
             self.stop_event.set()
+            self.tool_registry.cancel_current()
+            client = self.request_client
+            if client is not None:
+                client.cancel()
+        if self.file_drop is not None:
+            self.file_drop.close()
         self._persist()
         self.root.destroy()
 
 
 def main() -> None:
-    root = tk.Tk()
+    runtime_problem = desktop_runtime_problem()
+    if runtime_problem:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("LV Agent 本地工具不可用", runtime_problem, parent=root)
+        root.destroy()
+        return
+    from tkinterdnd2 import TkinterDnD
+
+    root = TkinterDnD.Tk()
     LVAgentDesktop(root)
     root.mainloop()
 

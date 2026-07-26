@@ -10,7 +10,7 @@ from ...sdk.library import ParamSignature
 from ...types.type_system import sanitize_py_identifier
 
 _SUBVI_CALL_RE = re.compile(
-    r"^([\w,\s]+)\s*=\s*vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
+    r"^([\w,\s]+)\s*=\s*vibridge\.subvi\(\s*(?:BASE_PATH\s*\+\s*)?r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
     re.I | re.DOTALL,
 )
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")

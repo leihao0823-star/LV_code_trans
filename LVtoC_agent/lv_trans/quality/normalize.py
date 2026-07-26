@@ -36,5 +36,6 @@ def _normalize_stmt(stmt: Stmt) -> Stmt:
     # Prefer stdlib math over vimath.* once lowering has finished.
     expr = re.sub(r"\bvimath\.(sqrt|sin|cos|tan|log|exp|pow)\b", r"math.\1", expr)
     return Stmt(
-        stmt.indent, stmt.targets, expr, stmt.is_return, stmt.is_viarray, stmt.is_comment, stmt.is_raise,
+        stmt.indent, stmt.targets, expr, stmt.is_return, stmt.is_viarray,
+        stmt.is_comment, stmt.is_raise, stmt.is_code,
     )

@@ -13,7 +13,7 @@ from pathlib import Path
 from ..ast.models import OpKind, OpNode
 from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import parse_interface
-from ..graph.terminal_merge import merge_terminals
+from ..graph.terminal_merge import find_control_id_collisions, merge_terminals
 from ..lowering.rules.subvi import align_call_args_to_signature
 from ..sdk.library import SDKLibrary
 from ..semantic.enrich import EnrichedVI_AST
@@ -26,7 +26,7 @@ from .bundle_parse import fold_diagram_constants, parse_bundle_fields
 
 
 _SUBVI_CALL_RE = re.compile(
-    r"vibridge\.subvi\(\s*r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
+    r"vibridge\.subvi\(\s*(?:BASE_PATH\s*\+\s*)?r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
     re.I | re.DOTALL,
 )
 # Optional trailing [0] / [i] — common when unbundling a single field.
@@ -72,6 +72,21 @@ def build_ir_from_enriched(
             if "indent" in op.attrs:
                 node.attrs.setdefault("indent", op.attrs["indent"])
             body.append(node)
+
+    control_collisions = find_control_id_collisions(pseudo)
+    if control_collisions:
+        body.append(
+            TypedIrNode(
+                kind=IrNodeKind.UNSUPPORTED_INTRINSIC,
+                attrs={
+                    "kind": "AdvisorControlIdCollision",
+                    "control_ids": sorted(control_collisions),
+                    "definitions": control_collisions,
+                    "detail": "distinct front-panel controls share one advisor ctl_* identifier",
+                },
+                source_line=", ".join(sorted(control_collisions)),
+            )
+        )
 
     return IrModule(
         vi_path=str(vi_path),
@@ -196,11 +211,42 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
     if op.op_kind in (OpKind.SCAFFOLD,):
         return None
 
+    if op.op_kind == OpKind.ADVISOR_GRAPH_CYCLE:
+        return TypedIrNode(
+            kind=IrNodeKind.UNSUPPORTED_INTRINSIC,
+            attrs={
+                "kind": "AdvisorGraphCycle",
+                "nodes": list(op.attrs.get("nodes") or []),
+                "detail": str(op.attrs.get("detail") or ""),
+            },
+            source_line=line,
+        )
+
     if op.op_kind == OpKind.SUBVI_CALL:
         callee_path = op.attrs.get("callee_path", "")
         fn, resolved = resolve_subvi_fn(callee_path, sdk)
         targets = op.result_vars
         args, index_suffix = _parse_subvi_args(line)
+        if _is_dynamic_data_to_1d_dbl_array(
+            callee_path,
+            targets,
+            args,
+            index_suffix,
+        ):
+            return TypedIrNode(
+                kind=IrNodeKind.INTRINSIC,
+                attrs={
+                    "op": "dynamic_data_to_1d_dbl_array",
+                    "input": args.strip(),
+                    "target": targets[0],
+                    "evidence": "synthetic_subvi_numeric_suffix+Dynamic_Data_Type->Array[0]",
+                },
+                source_line=line,
+                result_type=LvType(
+                    kind=LvTypeKind.ARRAY,
+                    element_type=LvType(kind=LvTypeKind.DBL),
+                ),
+            )
         # vibridge wire order ≠ Python def order — align when signature known.
         sig = sdk.get_subvi_signature(callee_path)
         if sig and sig.params:
@@ -321,6 +367,26 @@ def _parse_subvi_args(line: str) -> tuple[str, str]:
     args = (m.group(2) or "").strip().rstrip(",")
     index_suffix = (m.group(3) or "").strip()
     return args, index_suffix
+
+
+def _is_dynamic_data_to_1d_dbl_array(
+    callee_path: str,
+    targets: list[str],
+    args: str,
+    index_suffix: str,
+) -> bool:
+    """Recognize Advisor's synthetic Convert-from-Dynamic-Data node.
+
+    Numeric ``caller.vi\\N`` paths alone are not enough: require the exact
+    advisor wire names and one indexed Array output observed in both the NI
+    Write Binary File and Express VI Collector examples.
+    """
+    return (
+        bool(re.search(r"\.vi[\\/]\d+$", callee_path or "", re.I))
+        and targets == ["Array"]
+        and args.strip() == "Dynamic_Data_Type"
+        and index_suffix.strip() == "0"
+    )
 
 
 def _parse_named_unbundle(line: str) -> tuple[list[str], str, list[str]]:

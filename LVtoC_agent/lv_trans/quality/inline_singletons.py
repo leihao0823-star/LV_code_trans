@@ -13,6 +13,7 @@ _SIMPLE_RHS_RE = re.compile(
 )
 # Multi-use fold is safe only for immutable literals (Cap tree_edge=None ×3).
 _STABLE_LITERAL_RE = re.compile(r"^(None|True|False|-?\d+(?:\.\d+)?)$")
+_SLICE_EXPR_RE = re.compile(r"\[[^\[\]]*:[^\[\]]*\]")
 
 
 def inline_singletons(stmts: list[Stmt], *, max_passes: int = 32) -> list[Stmt]:
@@ -133,6 +134,7 @@ def _inline_pass(stmts: list[Stmt]) -> tuple[list[Stmt], bool]:
                 stmt.is_viarray,
                 stmt.is_comment,
                 stmt.is_raise,
+                stmt.is_code,
             )
         )
 
@@ -149,7 +151,7 @@ def _inline_pass(stmts: list[Stmt]) -> tuple[list[Stmt], bool]:
 
 def _should_not_inline_expr(expr: str) -> bool:
     """Skip array/matrix temporaries — inlining creates unreadable nested brackets."""
-    if expr.startswith("[") or "matrix_in" in expr:
+    if expr.startswith("[") or _SLICE_EXPR_RE.search(expr) or "matrix_in" in expr:
         return True
     if expr.startswith("{") or "inverse_matrix" in expr:
         return True
