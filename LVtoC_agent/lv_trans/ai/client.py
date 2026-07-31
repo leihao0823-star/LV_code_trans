@@ -1,4 +1,4 @@
-"""Lightweight OpenAI-compatible AI client (ChatGPT / Claude / DeepSeek / GLM)."""
+"""Lightweight OpenAI- and Anthropic-compatible AI client."""
 
 from __future__ import annotations
 
@@ -21,11 +21,13 @@ class AiConfig:
     model: str = "gpt-4o-mini"
     timeout_seconds: int = 60
     max_retries: int = 2           # reserved for callers; client itself is single-shot
-    provider_hint: str = "openai"  # documentation only — not sent on the wire
+    provider_hint: str = "openai"  # model vendor; not sent on the wire
+    api_protocol: str = "openai"  # openai chat-completions or anthropic messages
 
     @classmethod
     def load(cls, path: Path | None = None) -> "AiConfig":
-        """Resolve ai_config.json from cwd/pkg; fill secrets from env."""
+        """Resolve flat LV Agent or nested Claude-Code-style environment settings."""
+
         pkg_root = Path(__file__).resolve().parents[2]
         candidates = [
             path,
@@ -34,20 +36,75 @@ class AiConfig:
             pkg_root / "config" / "ai_config.json",
             pkg_root / "ai_config.json",
         ]
-        for p in candidates:
-            if p and p.exists():
-                data = json.loads(p.read_text(encoding="utf-8"))
-                cfg = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
-                if not cfg.api_key:
-                    cfg.api_key = os.environ.get("LV_TRANS_AI_API_KEY", "")
-                if os.environ.get("LV_TRANS_AI_BASE_URL"):
-                    cfg.base_url = os.environ["LV_TRANS_AI_BASE_URL"]
-                if os.environ.get("LV_TRANS_AI_MODEL"):
-                    cfg.model = os.environ["LV_TRANS_AI_MODEL"]
-                return cfg
+        for candidate in candidates:
+            if not candidate or not candidate.exists():
+                continue
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("ai_config.json 顶层必须是 JSON 对象")
+            flat = {
+                key: value
+                for key, value in data.items()
+                if key in cls.__dataclass_fields__
+            }
+            cfg = cls(**flat)
+            nested = data.get("env")
+            nested_env = nested if isinstance(nested, dict) else {}
+            nested_token = str(nested_env.get("ANTHROPIC_AUTH_TOKEN") or "")
+            nested_base = str(nested_env.get("ANTHROPIC_BASE_URL") or "")
+            nested_model = str(
+                nested_env.get("ANTHROPIC_MODEL")
+                or nested_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL")
+                or ""
+            )
+            if nested_token or nested_base or nested_model:
+                cfg.api_protocol = "anthropic"
+                cfg.api_key = nested_token or cfg.api_key
+                cfg.base_url = nested_base or cfg.base_url
+                cfg.model = nested_model or cfg.model
+                cfg.provider_hint = (
+                    "glm" if cfg.model.strip().lower().startswith("glm") else "anthropic"
+                )
+                if "enabled" not in data:
+                    cfg.enabled = bool(cfg.api_key)
+
+            anthropic_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
+            anthropic_base = os.environ.get("ANTHROPIC_BASE_URL", "")
+            anthropic_model = os.environ.get("ANTHROPIC_MODEL", "")
+            if anthropic_token or anthropic_base or anthropic_model:
+                cfg.api_protocol = "anthropic"
+                cfg.api_key = anthropic_token or cfg.api_key
+                cfg.base_url = anthropic_base or cfg.base_url
+                cfg.model = anthropic_model or cfg.model
+                cfg.provider_hint = (
+                    "glm" if cfg.model.strip().lower().startswith("glm") else "anthropic"
+                )
+                cfg.enabled = bool(cfg.api_key)
+
+            if os.environ.get("LV_TRANS_AI_API_KEY"):
+                cfg.api_key = os.environ["LV_TRANS_AI_API_KEY"]
+                cfg.enabled = True
+            if os.environ.get("LV_TRANS_AI_BASE_URL"):
+                cfg.base_url = os.environ["LV_TRANS_AI_BASE_URL"]
+            if os.environ.get("LV_TRANS_AI_MODEL"):
+                cfg.model = os.environ["LV_TRANS_AI_MODEL"]
+            if os.environ.get("LV_TRANS_AI_PROTOCOL"):
+                cfg.api_protocol = os.environ["LV_TRANS_AI_PROTOCOL"].strip().lower()
+            return cfg
+
+        anthropic_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
+        if anthropic_token or os.environ.get("ANTHROPIC_BASE_URL"):
+            model = os.environ.get("ANTHROPIC_MODEL", "glm-5.2")
+            return cls(
+                enabled=bool(anthropic_token),
+                api_key=anthropic_token,
+                base_url=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+                model=model,
+                provider_hint="glm" if model.lower().startswith("glm") else "anthropic",
+                api_protocol="anthropic",
+            )
         api_key = os.environ.get("LV_TRANS_AI_API_KEY", "")
         return cls(enabled=bool(api_key), api_key=api_key)
-
 
 class AiClient:
     """
@@ -68,33 +125,61 @@ class AiClient:
         return self.config.enabled and bool(self.config.api_key)
 
     def chat(self, system: str, user: str) -> str:
-        """POST /chat/completions; temperature fixed low for deterministic patches."""
-        if not self.enabled:
-            raise RuntimeError("AI client not enabled — set ai_config.json or LV_TRANS_AI_API_KEY")
+        """Send one request using the configured OpenAI or Anthropic wire protocol."""
 
-        url = self.config.base_url.rstrip("/") + "/chat/completions"
-        payload = {
-            "model": self.config.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": 0.1,
-        }
+        if not self.enabled:
+            raise RuntimeError("AI client not enabled — configure a model service token")
+        anthropic = self.config.api_protocol.strip().lower() == "anthropic"
+        if anthropic:
+            root = self.config.base_url.strip().rstrip("/")
+            url = root if root.endswith("/v1/messages") else (
+                root + "/messages" if root.endswith("/v1") else root + "/v1/messages"
+            )
+            payload = {
+                "model": self.config.model,
+                "system": system,
+                "messages": [{"role": "user", "content": user}],
+                "max_tokens": 4096,
+                "temperature": 0.1,
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + self.config.api_key,
+                "anthropic-version": "2023-06-01",
+            }
+        else:
+            url = self.config.base_url.rstrip("/") + "/chat/completions"
+            payload = {
+                "model": self.config.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "temperature": 0.1,
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + self.config.api_key,
+            }
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.config.api_key}",
-            },
+            headers=headers,
             method="POST",
         )
         self.call_count += 1
         try:
             with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            content = body["choices"][0]["message"]["content"]
+            if anthropic:
+                blocks = body.get("content", []) if isinstance(body, dict) else []
+                content = "".join(
+                    str(block.get("text", ""))
+                    for block in blocks
+                    if isinstance(block, dict) and block.get("type") == "text"
+                )
+            else:
+                content = body["choices"][0]["message"]["content"]
             self.success_count += 1
             return content
         except (urllib.error.URLError, KeyError, json.JSONDecodeError, TimeoutError) as exc:

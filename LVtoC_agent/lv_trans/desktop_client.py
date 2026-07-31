@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,6 +21,7 @@ from .desktop_tools import (
     requested_conversion_target,
     tool_result_text,
 )
+from .common.logger import log_event
 from .desktop_secrets import protect_secret, unprotect_secret
 
 
@@ -26,7 +29,7 @@ DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 V
 你帮助用户理解 VI 数据流；仅在用户明确要求时，才把 VI 迁移为 Python 或 C。
 回答时优先保持 LabVIEW 的类型、执行顺序、循环、移位寄存器、状态机和错误线语义。
 桌面宿主提供 inspect_vi、convert_vi、inspect_vi_folder 和 convert_vi_folder 本地工具。用户给出本地 .vi 路径后，
-回答 VI 内部逻辑前必须先调用 inspect_vi。
+桌面端会先请求本地文件访问审批；只有用户批准后才能调用工具。回答 VI 内部逻辑前必须先调用 inspect_vi。
 若上下文中已有“LV Agent 本地工具记忆”，它是桌面宿主保存的真实工具结果；除非用户明确要求重新解析
 或说明文件已修改，否则必须复用该记忆，不得为同一 VI 重复调用 inspect_vi。
 “解析、读取、检查、解释、说明 VI”只表示读取和分析，严禁据此生成 Python 或 C 代码。
@@ -35,26 +38,293 @@ DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 V
 文件名、路径中的 Convert/Python/C 以及历史消息中的转换要求，都不构成当前一轮的转换授权。
 用户通过桌面端选择多个 VI 或 VI 文件夹时，本地工具逐个处理，模型一次只分析一个 VI。
 工具结果是本地事实，应明确区分成功、降级和错误状态。不要声称无法访问已经由工具授权的路径，
-也不要假装读取或运行用户没有明确提供的 VI。生成源码已写入本地产物时，引用文件路径并总结，
+也不要假装读取或运行用户没有明确提供或未批准访问的 VI。工具记忆中的 subvi_paths 是主 VI
+解析得到的直接依赖关系；读取子 VI 时必须逐字使用其中的真实绝对路径，禁止把文件名拼到主 VI
+目录或搜索结果目录。不要把名称相近的 VI 当作同一个文件，也不要把直接依赖误称为完整递归依赖。
+读取子 VI 内部内容是否需要用户批准，以本轮访问策略为准。生成源码已写入本地产物时，引用文件路径并总结，
 不要在对话中重复输出整份源码或整段伪代码。
 使用清晰、紧凑的中文；代码放在带语言标记的 Markdown 代码块中。"""
 
 TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 宿主会自动读取用户明确给出的本地 VI，并可能提供“本地工具结果”。
+文本中识别到的路径只有通过桌面审批后才可读取；审批被拒绝时不得调用工具或声称已读取。
 这些结果来自实际 LabVIEW 提取/转换框架，不是用户的描述；请直接据此回答。
 上下文中的“LV Agent 本地工具记忆”同样来自真实工具且已持久化；文件未修改时直接复用，
 不要再次调用 inspect_vi。用户明确要求转换时，宿主可以直接执行 convert_vi，无需先重复读取。
 需要进一步执行时使用对应的单 VI 或文件夹批量工具，禁止编造工具结果或要求用户手工描述已成功读取的 VI。
+读取子 VI 时只能原样使用 inspect_vi/subvi_paths 返回的绝对路径，严禁根据文件名和主 VI 目录
+自行拼接路径；如果没有真实绝对路径，应使用已知结果作答或明确标注未读取。
 严格按用户当前一轮的意图行动：“解析、读取、检查、解释、说明”只能检查 VI，不能转换。
 仅当当前一轮明确要求转换并明确指定 Python 或 C 时才允许使用转换工具；未指定目标语言时先询问，不能自行选择。
 不得把文件名、路径文本或历史轮次中的转换要求当作当前转换授权。
-多 VI 结果必须逐个简洁说明；引用本地产物路径，不复述完整源码或伪代码。"""
+多 VI 结果必须逐个简洁说明；引用本地产物路径，不复述完整源码或伪代码。
+inspect_vi 返回的 pseudo_code 只是开头预览，字段 chars 是全文长度；pseudo_outline 是全文的
+索引，每项 o=字符偏移、k=类型(control/indicator/field/subvi/poly_subvi/case/forloop/whileloop)、
+n=名字。普通定点问题应按 pseudo_outline 定位后读取一小段；用户明确要求“完整解析/完整代码
+逻辑”时，必须根据 coverage.missing_ranges 读取所有缺口，coverage_complete=true 前禁止声称
+完整。每读一段，都要在下一次工具调用的 assistant content 中追加简短的“[覆盖笔记]”，只记录
+该段直接证明的分支条件、循环、数组/簇操作和子 VI 调用，让原文因上下文预算移除后仍有事实摘要。
+禁止基于变量名、结构线索或未读区间推测代码；覆盖不足时只能报告已确认事实和缺失区间。
+说明将要读取某个 VI 时，必须在同一轮直接发起工具调用，不要只描述计划然后停下等用户催促。
+read_vi_section 是内部读取步骤；不要在给用户的内容中展示工具名、offset、长度或读取计划，完成后直接给出解析结论。"""
+
+# The host enforces access; this only tells the model how far it may reach, so
+# it does not refuse work the current policy already allows.
+VI_ACCESS_INSTRUCTIONS = {
+    "ask": (
+        "本轮访问策略为“请求批准”：只能读取宿主已授权的 VI。"
+        "需要读取其他 VI 时，向用户说明原因并请他提供路径或批准，不得自行调用工具。"
+    ),
+    "auto": (
+        "本轮访问策略为“替我审批”：你对本地 VI 的读取申请由宿主自动同意，无需再向用户请求批准。"
+        "为回答问题所需，可直接对相关 VI（含子 VI、多态实例）调用 inspect_vi。"
+        "每次自动放行都会记录并展示给用户，因此只读取确有必要的 VI，不要漫无目的地遍历。"
+    ),
+    "full": (
+        "本轮访问策略为“完全访问权限”：你可自行读取本地 VI，无需申请或等待批准。"
+        "每次访问都会记录并展示给用户；仍应只读取与当前问题相关的 VI。"
+    ),
+}
+
+
+# Forward-looking phrasing near the end of a reply: the model described the read
+# it was about to perform instead of performing it.
+_COMPLETE_VI_ANALYSIS_RE = re.compile(
+    r"(?:完整|全面|全量|逐行|无遗漏).{0,16}(?:解析|分析|读取|梳理|代码逻辑)"
+    r"|(?:解析|分析|读取|梳理).{0,16}(?:完整|全面|全量|逐行|无遗漏)"
+    r"|\b(?:complete|full|exhaustive)\b.{0,24}\b(?:analysis|logic|read)\b",
+    re.IGNORECASE,
+)
+
+_PENDING_WORK_RE = re.compile(
+    r"(?:让我|我来|我将|我会|接下来|下面|首先|现在|稍后|随后|继续)"
+    r"[^。；\n]{0,40}?"
+    r"(?:读取|解析|检查|获取|查看|展开|分析)"
+    r"|正在(?:读取|解析|检查|获取)"
+    r"|(?:逐个|依次|同时)[^。；\n]{0,20}?(?:读取|解析)",
+)
+
+
+def requests_complete_vi_analysis(text: str) -> bool:
+    """Whether the user requires exhaustive pseudo-code coverage."""
+
+    return bool(_COMPLETE_VI_ANALYSIS_RE.search(text or ""))
+
+
+def pending_pseudocode_coverage(tool_registry: Any) -> List[Dict[str, Any]]:
+    """Current-conversation VIs whose pseudo-code still has unseen ranges."""
+
+    reader = getattr(tool_registry, "pseudocode_coverage", None)
+    if not callable(reader):
+        return []
+    try:
+        reports = reader()
+    except Exception:
+        return []
+    return [
+        dict(report)
+        for report in reports
+        if isinstance(report, dict)
+        and not bool(report.get("coverage_complete"))
+        and bool(report.get("missing_ranges"))
+    ]
+
+
+def _coverage_read_prompt(reports: List[Dict[str, Any]]) -> str:
+    requests: List[Dict[str, Any]] = []
+    for report in reports:
+        for raw in report.get("missing_ranges") or []:
+            if not isinstance(raw, dict):
+                continue
+            requests.append(
+                {
+                    "vi_path": str(report.get("vi_path", "")),
+                    "offset": int(raw.get("offset", 0)),
+                    "max_chars": int(raw.get("max_chars", 9000)),
+                }
+            )
+    visible = requests[:8]
+    return (
+        "完整解析覆盖校验未通过。立即用 read_vi_section 并行读取以下未覆盖区间：{}。"
+        "不要输出最终答案；读完后在下一次工具调用的 assistant content 中追加[覆盖笔记]，"
+        "只写该段直接证明的分支、循环、数组/簇操作和调用，不得推断未读内容。"
+    ).format(json.dumps(visible, ensure_ascii=False))
+
+
+def _coverage_final_prompt(
+    tool_registry: Any,
+    complete_analysis: bool,
+    coverage_notes_pending: bool = False,
+) -> str:
+    pending = pending_pseudocode_coverage(tool_registry) if complete_analysis else []
+    if not pending and not coverage_notes_pending:
+        return _FINAL_SYNTHESIS_PROMPT
+    missing = [
+        {
+            "vi_path": report.get("vi_path", ""),
+            "coverage_percent": report.get("coverage_percent", 0),
+            "missing_ranges": report.get("missing_ranges", []),
+        }
+        for report in pending
+    ]
+    note_status = (
+        "；另有已读分段尚未形成可保留的[覆盖笔记]"
+        if coverage_notes_pending
+        else ""
+    )
+    return (
+        "伪代码覆盖校验仍未通过，缺失信息如下：{}{}。现在只能给出部分解析：逐项区分"
+        "“已由读取内容确认”和“未覆盖”；不得使用“完整解析/完整逻辑”等措辞，不得根据"
+        "变量名、结构线索或相邻代码推断任何未读分支、循环或数组变换。"
+    ).format(json.dumps(missing, ensure_ascii=False), note_status)
+
+
+def agent_may_self_read(tool_registry: Any) -> bool:
+    """Whether this conversation's policy lets the agent start reads itself."""
+
+    return str(getattr(tool_registry, "permission_mode", "ask")) in {"auto", "full"}
+
+
+def pending_subvi_reads(
+    tool_registry: Any,
+    messages: Iterable[Dict[str, object]] = (),
+) -> List[str]:
+    """Discovered-but-unparsed subVIs.
+
+    Tool memory is the durable half: when the host reuses a remembered result
+    instead of re-parsing, the registry's in-process record is empty even though
+    the conversation plainly knows about unread children.  Reading only the
+    registry made this return [] on exactly the turns that needed the nudge.
+    """
+
+    discovered: List[str] = []
+    inspected: List[str] = []
+    for message in messages:
+        if message.get("kind") != "tool_memory":
+            continue
+        local_path = str(message.get("local_path") or "").strip()
+        if local_path:
+            inspected.append(local_path)
+        values = message.get("subvi_paths", [])
+        if isinstance(values, list):
+            discovered.extend(str(value) for value in values if str(value).strip())
+
+    reader = getattr(tool_registry, "pending_subvi_paths", None)
+    if callable(reader):
+        try:
+            discovered.extend(str(value) for value in reader())
+        except Exception:
+            pass
+    reader = getattr(tool_registry, "inspected_vi_paths", None)
+    if callable(reader):
+        try:
+            inspected.extend(str(value) for value in reader())
+        except Exception:
+            pass
+
+    done = {os.path.normcase(os.path.normpath(value)) for value in inspected}
+    pending: List[str] = []
+    seen = set()
+    for value in discovered:
+        key = os.path.normcase(os.path.normpath(value))
+        if key in done or key in seen:
+            continue
+        seen.add(key)
+        pending.append(value)
+    return pending
+
+
+def _pending_read_prompt(pending: List[str]) -> str:
+    names = ", ".join(Path(value).name for value in pending[:6])
+    if len(pending) > 6:
+        names += " 等 {} 个".format(len(pending))
+    return (
+        "还有未解析的子 VI：{}。若回答需要它们的内部逻辑，现在直接调用 inspect_vi 读取"
+        "（本轮策略已允许，无需再申请）；确实不需要就直接给出结论，不要停下来等我催。"
+    ).format(names)
+
+
+def announces_pending_tool_work(text: str) -> bool:
+    """Whether a reply promises a read it never issued a tool call for.
+
+    Only the tail is examined: a recap of work already done often opens with the
+    same verbs, and matching that would nudge after the answer was complete.
+    """
+
+    tail = (text or "").strip()[-220:]
+    return bool(_PENDING_WORK_RE.search(tail))
+
+
+def vi_access_instruction(mode: object) -> str:
+    """System-prompt clause describing this conversation's access policy."""
+
+    key = str(mode or "").strip().lower()
+    return VI_ACCESS_INSTRUCTIONS.get(key, VI_ACCESS_INSTRUCTIONS["ask"])
 
 _OUTPUT_TRUNCATED = "\n\n[输出已达到桌面端长度上限，剩余内容已停止生成。]"
 _CONTEXT_TRUNCATED = "\n...[中间内容已按上下文预算省略]...\n"
 _MEMORY_HEADER = "对话记忆摘要（桌面端自动压缩，原始长文本和代码未重复发送）："
 _TOOL_MEMORY_HEADER = "LV Agent 本地工具记忆（桌面端自动保存，请勿重复执行同一读取）："
+_SECTION_STUB_HEADER = "[伪代码分段已从上下文移除以节省预算]"
+# One nudge per turn was not enough: the model resumed, read one section, then
+# stopped again. Bounded well under the 6-round ceiling so a model that has
+# genuinely decided it needs nothing more is not badgered every round.
+_MAX_PENDING_NUDGES = 3
+_MAX_COMPLETE_COVERAGE_NUDGES = 12
 _MAX_TOOL_ARGUMENT_CHARS = 100000
+_MAX_AGENT_ROUNDS = 8
+_MAX_COMPLETE_AGENT_ROUNDS = 16
+_MAX_TOOL_ROUNDS = 6
+_MAX_COMPLETE_TOOL_ROUNDS = 14
+_MAX_TOOL_CALLS = 32
+_MAX_COMPLETE_TOOL_CALLS = 64
+_FINAL_SYNTHESIS_PROMPT = (
+    "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI 和子 VI "
+    "结果，直接给出结构化的代码逻辑总结。只有覆盖校验完成的 VI 才能称为完整；若仍有"
+    "未读取部分，必须明确标注且只报告已确认事实，严禁按变量名或结构线索推断。"
+)
+
+
+def labview_instability_reason(result: Dict[str, Any]) -> str:
+    """Return the condition that makes more LabVIEW COM calls unsafe."""
+
+    values: List[str] = []
+    for key in ("error", "note"):
+        value = result.get(key)
+        if value:
+            values.append(str(value))
+    for key in ("errors", "error_codes", "labview_dialog_notices"):
+        value = result.get(key)
+        if isinstance(value, list):
+            values.extend(str(item) for item in value)
+    joined = "\n".join(values).casefold()
+    if "authentication" in joined or "enter password" in joined:
+        return "检测到 LabVIEW Authentication/Password 模态窗口"
+    if "com_timeout" in joined:
+        return "检测到 LabVIEW COM_TIMEOUT，当前 COM 会话可能已失效"
+    if "blockingdialogerror" in joined:
+        return "检测到 LabVIEW 阻塞对话框，当前 COM 会话可能已失效"
+    return ""
+
+
+def _labview_circuit_result(
+    name: str,
+    arguments: Dict[str, Any],
+    reason: str,
+) -> Dict[str, Any]:
+    return {
+        "tool": name,
+        "ok": False,
+        "vi_path": str(arguments.get("vi_path", "")),
+        "folder_path": str(arguments.get("folder_path", "")),
+        "skipped_due_to_labview_instability": True,
+        "labview_circuit_open": True,
+        "error": reason,
+        "note": (
+            "为避免连续 COM 调用使 LabVIEW 崩溃，本轮已停止新的本地读取；"
+            "请根据此前成功取得的结果完成总结，并明确标注未读取部分"
+        ),
+    }
 
 
 class _RequestCanceled(RuntimeError):
@@ -70,10 +340,13 @@ class ModelProviderPreset:
     default_model: str
 
 
+GLM_PAAS_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+GLM_CODING_BASE_URL = "https://open.bigmodel.cn/api/coding/paas/v4"
+
 MODEL_PROVIDER_PRESETS: Dict[str, ModelProviderPreset] = {
     "GLM": ModelProviderPreset(
         name="GLM",
-        base_url="https://open.bigmodel.cn/api/paas/v4",
+        base_url=GLM_PAAS_BASE_URL,
         default_model="glm-5.2",
     ),
     "GPT": ModelProviderPreset(
@@ -109,6 +382,50 @@ def model_provider_preset(value: str, base_url: str = "") -> ModelProviderPreset
     return MODEL_PROVIDER_PRESETS[normalize_model_provider(value, base_url)]
 
 
+def _strip_chat_completions_suffix(base_url: str) -> str:
+    value = (base_url or "").strip().rstrip("/")
+    if value.endswith("/chat/completions"):
+        return value[: -len("/chat/completions")].rstrip("/")
+    return value
+
+
+def _is_internal_forwarding_base_url(base_url: str) -> bool:
+    """Return whether an explicit HTTP(S) endpoint targets this PC or a private IP."""
+
+    endpoint = _strip_chat_completions_suffix(base_url)
+    try:
+        parsed = urllib.parse.urlparse(endpoint)
+        hostname = parsed.hostname or ""
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback or address.is_link_local
+
+def canonical_provider_base_url(provider: str, base_url: str = "") -> str:
+    """
+    Map settings to an official provider root or an explicit internal forwarder.
+
+    GLM Coding Plan keys must keep ``/api/coding/paas/v4``; rewriting them to
+    the general ``/api/paas/v4`` causes HTTP 429 / code 1113 (wrong resource pack).
+    Private-IP and localhost endpoints are preserved for trusted internal forwarding;
+    arbitrary external custom hosts are still replaced by the built-in preset.
+    """
+    preset = model_provider_preset(provider, base_url)
+    endpoint = _strip_chat_completions_suffix(base_url)
+    if _is_internal_forwarding_base_url(endpoint):
+        return endpoint
+    endpoint = endpoint.lower()
+    if preset.name == "GLM" and "coding/paas" in endpoint:
+        return GLM_CODING_BASE_URL
+    return preset.base_url
+
 def app_data_dir() -> Path:
     """Return a per-user writable directory without touching the repository."""
     root = os.environ.get("APPDATA")
@@ -124,6 +441,7 @@ class ModelSettings:
     base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     model: str = "glm-5.2"
     api_key: str = ""
+    api_protocol: str = "openai"
     timeout_seconds: int = 300
     temperature: float = 0.2
     max_output_tokens: int = 4096
@@ -140,9 +458,10 @@ class ModelSettings:
         preset = model_provider_preset(config.provider_hint, config.base_url)
         settings = cls(
             provider=preset.name,
-            base_url=preset.base_url,
+            base_url=canonical_provider_base_url(preset.name, config.base_url),
             model=config.model or preset.default_model,
             api_key=config.api_key,
+            api_protocol=config.api_protocol,
             timeout_seconds=config.timeout_seconds,
         )
         path = app_data_dir() / "settings.json"
@@ -156,9 +475,13 @@ class ModelSettings:
                     stored_base_url,
                 )
                 settings.provider = stored_preset.name
-                settings.base_url = stored_preset.base_url
+                settings.base_url = canonical_provider_base_url(
+                    stored_preset.name,
+                    stored_base_url,
+                )
                 for key in (
                     "model",
+                    "api_protocol",
                     "timeout_seconds",
                     "temperature",
                     "max_output_tokens",
@@ -185,7 +508,7 @@ class ModelSettings:
         data = asdict(self)
         preset = model_provider_preset(self.provider, self.base_url)
         data["provider"] = preset.name
-        data["base_url"] = preset.base_url
+        data["base_url"] = canonical_provider_base_url(preset.name, self.base_url)
         data.pop("api_key", None)
         if self.api_key:
             data["api_key_encrypted"] = protect_secret(self.api_key)
@@ -210,6 +533,26 @@ def normalize_chat_endpoint(base_url: str) -> str:
         return value
     return value + "/chat/completions"
 
+
+def normalize_anthropic_endpoint(base_url: str) -> str:
+    """Accept an Anthropic gateway root, ``/v1`` root, or complete Messages URL."""
+
+    value = base_url.strip().rstrip("/")
+    if not value:
+        raise ValueError("服务地址不能为空")
+    if value.endswith("/v1/messages"):
+        return value
+    if value.endswith("/v1"):
+        return value + "/messages"
+    return value + "/v1/messages"
+
+
+def _map_anthropic_stop_reason(value: object) -> str:
+    reason = str(value or "")
+    return {
+        "max_tokens": "length",
+        "tool_use": "tool_calls",
+    }.get(reason, reason)
 
 def _text_content(value: object) -> str:
     if isinstance(value, str):
@@ -243,7 +586,7 @@ def content_from_payload(payload: Dict[str, object]) -> str:
 
 
 def assistant_message_from_payload(payload: Dict[str, object]) -> Dict[str, object]:
-    """Extract a complete assistant message, including native tool calls."""
+    """Extract a complete OpenAI or Anthropic assistant message."""
 
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
@@ -261,8 +604,43 @@ def assistant_message_from_payload(payload: Dict[str, object]) -> Dict[str, obje
                 if reasoning:
                     result["reasoning_content"] = reasoning
                 return result
-    return {"role": "assistant", "content": content_from_payload(payload)}
 
+    blocks = payload.get("content")
+    if isinstance(blocks, list):
+        text_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls: List[Dict[str, object]] = []
+        for index, block in enumerate(blocks):
+            if not isinstance(block, dict):
+                continue
+            block_type = str(block.get("type") or "")
+            if block_type == "text":
+                text_parts.append(str(block.get("text") or ""))
+            elif block_type == "thinking":
+                reasoning_parts.append(str(block.get("thinking") or ""))
+            elif block_type == "tool_use":
+                raw_input = block.get("input")
+                arguments = raw_input if isinstance(raw_input, dict) else {}
+                tool_calls.append(
+                    {
+                        "id": str(block.get("id") or "anthropic_tool_{}".format(index)),
+                        "type": "function",
+                        "function": {
+                            "name": str(block.get("name") or ""),
+                            "arguments": json.dumps(arguments, ensure_ascii=False),
+                        },
+                    }
+                )
+        result = {"role": "assistant", "content": "".join(text_parts)}
+        if reasoning_parts:
+            result["reasoning_content"] = "".join(reasoning_parts)
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+        finish_reason = _map_anthropic_stop_reason(payload.get("stop_reason"))
+        if finish_reason:
+            result["finish_reason"] = finish_reason
+        return result
+    return {"role": "assistant", "content": content_from_payload(payload)}
 
 @dataclass(frozen=True)
 class ToolCall:
@@ -302,8 +680,233 @@ def tool_calls_from_message(message: Dict[str, object]) -> List[ToolCall]:
             )
         )
     return calls
+def _anthropic_tool_schemas(
+    tools: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, object]]:
+    converted: List[Dict[str, object]] = []
+    for schema in tools or []:
+        function = schema.get("function") if isinstance(schema, dict) else None
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        input_schema = function.get("parameters")
+        if not isinstance(input_schema, dict):
+            input_schema = {"type": "object", "properties": {}}
+        converted.append(
+            {
+                "name": name,
+                "description": str(function.get("description") or ""),
+                "input_schema": input_schema,
+            }
+        )
+    return converted
 
 
+def _anthropic_messages(
+    messages: Iterable[Dict[str, object]],
+) -> tuple[str, List[Dict[str, object]]]:
+    """Convert internal OpenAI-shaped history to Anthropic content blocks."""
+
+    system_parts: List[str] = []
+    converted: List[Dict[str, object]] = []
+    for message in messages:
+        role = str(message.get("role") or "user")
+        content = str(message.get("content") or "")
+        if role == "system":
+            if content:
+                system_parts.append(content)
+            continue
+        if role == "tool":
+            block: Dict[str, object] = {
+                "type": "tool_result",
+                "tool_use_id": str(message.get("tool_call_id") or ""),
+                "content": content,
+            }
+            if converted and bool(converted[-1].get("_tool_results_only")):
+                blocks = converted[-1].get("content")
+                if isinstance(blocks, list):
+                    blocks.append(block)
+            else:
+                converted.append(
+                    {
+                        "role": "user",
+                        "content": [block],
+                        "_tool_results_only": True,
+                    }
+                )
+            continue
+        if role == "assistant":
+            blocks: List[Dict[str, object]] = []
+            if content:
+                blocks.append({"type": "text", "text": content})
+            for call in tool_calls_from_message(message):
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.arguments,
+                    }
+                )
+            if blocks:
+                converted.append({"role": "assistant", "content": blocks})
+            continue
+
+        text_block = {"type": "text", "text": content}
+        if converted and bool(converted[-1].get("_tool_results_only")):
+            blocks = converted[-1].get("content")
+            if isinstance(blocks, list) and content:
+                blocks.append(text_block)
+            converted[-1].pop("_tool_results_only", None)
+        else:
+            converted.append({"role": "user", "content": [text_block]})
+
+    for message in converted:
+        message.pop("_tool_results_only", None)
+    return "\n\n".join(system_parts), converted
+
+
+def _anthropic_stream_values(
+    chunk: Dict[str, object],
+    tool_parts: Dict[int, Dict[str, Any]],
+) -> tuple[str, str, str]:
+    """Consume one Anthropic SSE object into the client's internal message shape."""
+
+    text = ""
+    reasoning = ""
+    finish_reason = ""
+    event_type = str(chunk.get("type") or "")
+    if event_type == "error":
+        error = chunk.get("error")
+        detail = error.get("message") if isinstance(error, dict) else error
+        raise RuntimeError("模型服务返回错误：{}".format(detail or "unknown error"))
+    if event_type == "content_block_start":
+        try:
+            index = int(chunk.get("index", 0))
+        except (TypeError, ValueError):
+            index = 0
+        block = chunk.get("content_block")
+        if isinstance(block, dict):
+            block_type = str(block.get("type") or "")
+            if block_type == "text":
+                text = str(block.get("text") or "")
+            elif block_type == "thinking":
+                reasoning = str(block.get("thinking") or "")
+            elif block_type == "tool_use":
+                raw_input = block.get("input")
+                arguments = (
+                    json.dumps(raw_input, ensure_ascii=False)
+                    if isinstance(raw_input, dict) and raw_input
+                    else ""
+                )
+                tool_parts[index] = {
+                    "id": str(block.get("id") or ""),
+                    "type": "function",
+                    "function": {
+                        "name": str(block.get("name") or ""),
+                        "arguments": arguments,
+                    },
+                }
+    elif event_type == "content_block_delta":
+        try:
+            index = int(chunk.get("index", 0))
+        except (TypeError, ValueError):
+            index = 0
+        delta = chunk.get("delta")
+        if isinstance(delta, dict):
+            delta_type = str(delta.get("type") or "")
+            if delta_type == "text_delta":
+                text = str(delta.get("text") or "")
+            elif delta_type == "thinking_delta":
+                reasoning = str(delta.get("thinking") or "")
+            elif delta_type == "input_json_delta":
+                partial = str(delta.get("partial_json") or "")
+                entry = tool_parts.setdefault(
+                    index,
+                    {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    },
+                )
+                current = str(entry["function"].get("arguments") or "")
+                if len(current) + len(partial) > _MAX_TOOL_ARGUMENT_CHARS:
+                    raise RuntimeError("模型返回的工具参数过长，已安全停止")
+                entry["function"]["arguments"] = current + partial
+    elif event_type == "message_delta":
+        delta = chunk.get("delta")
+        if isinstance(delta, dict):
+            finish_reason = _map_anthropic_stop_reason(delta.get("stop_reason"))
+    return text, reasoning, finish_reason
+
+_PLAINTEXT_SECTION_CALL_RE = re.compile(
+    r"(?ims)^[ \t]*(?:[-*]\s*)?read_vi_section[ \t]*\r?\n"
+    r"(?P<body>.*?)"
+    r"(?=^[ \t]*(?:[-*]\s*)?read_vi_section[ \t]*$|\Z)"
+)
+_PLAINTEXT_SECTION_ARGUMENT_RE = re.compile(
+    r"(?im)^[ \t]*(vi_path|offset|max_chars|length)[ \t]*:[ \t]*(.+?)[ \t]*$"
+)
+
+
+def plaintext_section_tool_calls(text: str) -> List[ToolCall]:
+    """Parse GLM's occasional plain-text rendering of read-only page calls."""
+
+    calls: List[ToolCall] = []
+    for index, match in enumerate(_PLAINTEXT_SECTION_CALL_RE.finditer(text or "")):
+        values = {
+            key.lower(): value.strip().strip("`\"'")
+            for key, value in _PLAINTEXT_SECTION_ARGUMENT_RE.findall(
+                match.group("body")
+            )
+        }
+        vi_path = values.get("vi_path", "")
+        if not vi_path:
+            continue
+        arguments: Dict[str, Any] = {"vi_path": vi_path}
+        try:
+            arguments["offset"] = int(values.get("offset", "0"))
+        except ValueError:
+            arguments["offset"] = 0
+        size = values.get("max_chars", values.get("length", ""))
+        if size:
+            try:
+                arguments["max_chars"] = int(size)
+            except ValueError:
+                pass
+        calls.append(
+            ToolCall(
+                id="desktop_plain_section_call_{}".format(index),
+                name="read_vi_section",
+                arguments=arguments,
+            )
+        )
+    return calls
+
+
+def _assistant_with_tool_calls(
+    assistant: Dict[str, object],
+    calls: List[ToolCall],
+) -> Dict[str, object]:
+    """Replace a visible pseudo-call with a native assistant tool-call message."""
+
+    normalized = dict(assistant)
+    normalized["content"] = ""
+    normalized["finish_reason"] = "tool_calls"
+    normalized["tool_calls"] = [
+        {
+            "id": call.id,
+            "type": "function",
+            "function": {
+                "name": call.name,
+                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+            },
+        }
+        for call in calls
+    ]
+    return normalized
 def fallback_conversion_target(text: str) -> Optional[str]:
     """Return only a conversion target explicitly authorized in this turn."""
 
@@ -335,13 +938,31 @@ def persisted_tool_memory(
         else "失败"
     )
     memory_key = "|".join((name, normalized_path, target))
-    compact_limit = max(1200, int(max_chars) - 320)
+    raw_subvis = result.get("subvi_paths", [])
+    subvi_paths: List[str] = []
+    seen_subvis = set()
+    if isinstance(raw_subvis, list):
+        for raw in raw_subvis:
+            value = str(raw).strip()
+            if not value:
+                continue
+            key = os.path.normcase(os.path.normpath(value))
+            if key in seen_subvis:
+                continue
+            seen_subvis.add(key)
+            subvi_paths.append(value)
+    relation_text = "（未识别到磁盘上的子 VI）"
+    if subvi_paths:
+        relation_text = "\n".join("- {}".format(path) for path in subvi_paths)
+        relation_text = _trim_middle(relation_text, min(2000, max(500, max_chars // 3)))
+    compact_limit = max(1200, int(max_chars) - len(relation_text) - 420)
     content = (
         "{}\n"
         "工具：{}\n"
         "路径：{}\n"
         "目标：{}\n"
         "状态：{}\n"
+        "直接子 VI（读取其内容仍需用户审批）：{}\n"
         "压缩结果：{}"
     ).format(
         _TOOL_MEMORY_HEADER,
@@ -349,6 +970,7 @@ def persisted_tool_memory(
         local_path or "（无路径）",
         target or "读取/分析",
         state,
+        relation_text,
         tool_result_text(dict(result), max_chars=compact_limit),
     )
     return {
@@ -362,6 +984,7 @@ def persisted_tool_memory(
         "target": target,
         "ok": bool(result.get("ok")),
         "degraded": bool(result.get("degraded")),
+        "subvi_paths": subvi_paths,
     }
 
 
@@ -384,6 +1007,117 @@ def upsert_persisted_tool_memory(
     messages.append(dict(memory))
 
 
+def remembered_subvi_paths(
+    messages: Iterable[Dict[str, object]],
+) -> List[str]:
+    """Return deduplicated subVI relations from persisted tool memory."""
+
+    found: List[str] = []
+    seen = set()
+    for message in messages:
+        if message.get("kind") != "tool_memory":
+            continue
+        candidates: List[str] = []
+        values = message.get("subvi_paths", [])
+        if isinstance(values, list):
+            candidates.extend(str(value) for value in values)
+        if not candidates:
+            local_path = str(message.get("local_path") or "")
+            local_key = os.path.normcase(os.path.normpath(local_path))
+            candidates.extend(extract_vi_paths(str(message.get("content") or "")))
+            candidates = [
+                path
+                for path in candidates
+                if os.path.normcase(os.path.normpath(path)) != local_key
+            ]
+        for path in candidates:
+            value = str(path).strip()
+            key = os.path.normcase(os.path.normpath(value))
+            if value and key not in seen:
+                seen.add(key)
+                found.append(value)
+    return found
+
+
+def requests_remembered_subvi_collection(text: str) -> bool:
+    """Return whether the user refers to the previously listed subVI set."""
+
+    value = text or ""
+    mentions_subvi = bool(re.search(r"(?:子\s*VI|sub\s*VI)", value, re.IGNORECASE))
+    continues_or_authorizes = bool(
+        re.search(
+            r"继续|逐个|批量|全部|所有|这些|上述|前述|前面|刚才|"
+            r"授权|权限|批准|审批|允许|同意|放行",
+            value,
+            re.IGNORECASE,
+        )
+    )
+    read_intent = bool(
+        re.search(
+            r"解析|读取|检查|分析|解释|查看|获取|调用",
+            value,
+            re.IGNORECASE,
+        )
+    )
+    return mentions_subvi and continues_or_authorizes and read_intent
+
+
+def _latest_proposed_subvi_paths(
+    messages: List[Dict[str, object]],
+    remembered: List[str],
+) -> List[str]:
+    """Return the most recently proposed paths, limited to known subVIs."""
+
+    remembered_by_key = {
+        os.path.normcase(os.path.normpath(path)): path
+        for path in remembered
+    }
+    for message in reversed(messages):
+        if str(message.get("role", "")) != "assistant":
+            continue
+        proposed = []
+        for path in extract_vi_paths(str(message.get("content") or "")):
+            key = os.path.normcase(os.path.normpath(path))
+            if key in remembered_by_key:
+                proposed.append(remembered_by_key[key])
+        if proposed:
+            return list(dict.fromkeys(proposed))
+
+    for message in reversed(messages):
+        if message.get("kind") != "tool_memory":
+            continue
+        values = message.get("subvi_paths", [])
+        if isinstance(values, list) and values:
+            found = []
+            for raw in values:
+                key = os.path.normcase(os.path.normpath(str(raw)))
+                if key in remembered_by_key:
+                    found.append(remembered_by_key[key])
+            return list(dict.fromkeys(found))
+    return []
+
+
+def approval_candidate_vi_paths(
+    latest_content: str,
+    messages: Iterable[Dict[str, object]],
+) -> List[str]:
+    """Resolve paths that require a desktop approval before this send."""
+
+    history = [dict(message) for message in messages]
+    explicit = extract_vi_paths(latest_content)
+    remembered = remembered_subvi_paths(history)
+    folded = (latest_content or "").casefold()
+    referenced = [
+        path
+        for path in remembered
+        if Path(path).name.casefold() in folded
+    ]
+    if requests_remembered_subvi_collection(latest_content):
+        referenced.extend(_latest_proposed_subvi_paths(history, remembered))
+    values = explicit + referenced
+    return list(dict.fromkeys(values))
+
+
 def _resolved_followup_vi_paths(
     latest_content: str,
     conversation_paths: List[str],
@@ -392,7 +1126,15 @@ def _resolved_followup_vi_paths(
 
     explicit = extract_vi_paths(latest_content)
     if explicit:
-        return explicit
+        allowed = {
+            os.path.normcase(os.path.normpath(path))
+            for path in conversation_paths
+        }
+        return [
+            path
+            for path in explicit
+            if os.path.normcase(os.path.normpath(path)) in allowed
+        ]
     folded = latest_content.casefold()
     matches = [
         path
@@ -573,27 +1315,68 @@ def _fit_messages_to_budget(
             priority = (
                 0
                 if is_memory
-                else 1
-                if role == "tool"
-                else 2
-                if role == "assistant"
-                else 3
-                if role == "user" and index != last_index
-                else 4
-                if role == "system"
+                # A newly read complete-analysis page must remain verbatim until
+                # the model writes its durable [覆盖笔记] in the next response.
                 else 5
+                if bool(message.get("coverage_note_pending"))
+                # Paged sections evict first and whole: they are the bulkiest
+                # thing here and the only thing the model can fetch back exactly,
+                # from cache, for free.  Middle-trimming one would leave a
+                # mangled fragment that is worse than a re-fetchable stub.
+                else 1
+                if _is_refetchable_section(message)
+                else 2
+                if role == "tool"
+                else 3
+                if role == "assistant"
+                else 4
+                if role == "user" and index != last_index
+                else 5
+                if role == "system"
+                else 6
             )
             candidates.append((priority, -len(content), index))
         if not candidates:
             break
         _, _, index = min(candidates)
         current = str(messages[index]["content"])
+        if _is_refetchable_section(messages[index]):
+            messages[index]["content"] = _section_stub(current)
+            continue
         reduction = total - budget + 120
         new_limit = max(220, len(current) - reduction)
         if new_limit >= len(current):
             break
         messages[index]["content"] = _trim_middle(current, new_limit)
     return messages
+
+
+def _is_refetchable_section(message: Dict[str, object]) -> bool:
+    """A read_vi_section result still carrying its payload."""
+
+    if str(message.get("name", "")) != "read_vi_section":
+        return False
+    content = message.get("content")
+    return isinstance(content, str) and not content.startswith(_SECTION_STUB_HEADER)
+
+
+def _section_stub(content: str) -> str:
+    """Replace a paged section with instructions to fetch it again."""
+
+    detail = ""
+    try:
+        payload = json.loads(content)
+        detail = " vi_path={} offset={} next_offset={}".format(
+            payload.get("vi_path", ""),
+            payload.get("offset", 0),
+            payload.get("next_offset", 0),
+        )
+    except (TypeError, ValueError):
+        pass
+    return "{}{}（如仍需要，用 read_vi_section 以相同 offset 重新读取）".format(
+        _SECTION_STUB_HEADER,
+        detail,
+    )
 
 
 def compact_messages(
@@ -768,6 +1551,8 @@ class CompatibleChatClient:
             raise box["error"]
         return box["response"]
 
+    def _uses_anthropic(self) -> bool:
+        return self.settings.api_protocol.strip().lower() == "anthropic"
     def _is_glm(self) -> bool:
         return (
             self.settings.provider.strip().upper() == "GLM"
@@ -789,6 +1574,24 @@ class CompatibleChatClient:
             ],
             self.settings.max_input_chars,
         )
+        token_limit = max(256, int(max_tokens or self.settings.max_output_tokens))
+        if self._uses_anthropic():
+            system, provider_messages = _anthropic_messages(prepared)
+            payload: Dict[str, object] = {
+                "model": self.settings.model,
+                "messages": provider_messages,
+                "temperature": self.settings.temperature,
+                "stream": stream,
+                "max_tokens": token_limit,
+            }
+            if system:
+                payload["system"] = system
+            converted_tools = _anthropic_tool_schemas(tools)
+            if converted_tools:
+                payload["tools"] = converted_tools
+                payload["tool_choice"] = {"type": "auto"}
+            return payload
+
         provider_messages: List[Dict[str, object]] = []
         for message in prepared:
             provider_message: Dict[str, object] = {
@@ -799,15 +1602,12 @@ class CompatibleChatClient:
                 if key in message:
                     provider_message[key] = message[key]
             provider_messages.append(provider_message)
-        payload: Dict[str, object] = {
+        payload = {
             "model": self.settings.model,
             "messages": provider_messages,
             "temperature": self.settings.temperature,
             "stream": stream,
-            "max_tokens": max(
-                256,
-                int(max_tokens or self.settings.max_output_tokens),
-            ),
+            "max_tokens": token_limit,
         }
         if self._is_glm():
             payload["thinking"] = {
@@ -823,14 +1623,19 @@ class CompatibleChatClient:
     def _request(self, payload: Dict[str, object], accept: str) -> urllib.request.Request:
         if not self.settings.api_key:
             raise RuntimeError("请先在模型设置中填写 API Key")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": accept,
+            "Authorization": "Bearer " + self.settings.api_key,
+        }
+        endpoint = normalize_chat_endpoint(self.settings.base_url)
+        if self._uses_anthropic():
+            endpoint = normalize_anthropic_endpoint(self.settings.base_url)
+            headers["anthropic-version"] = "2023-06-01"
         return urllib.request.Request(
-            normalize_chat_endpoint(self.settings.base_url),
+            endpoint,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": accept,
-                "Authorization": "Bearer " + self.settings.api_key,
-            },
+            headers=headers,
             method="POST",
         )
 
@@ -918,6 +1723,7 @@ class CompatibleChatClient:
         output_char_limit: Optional[int] = None,
         max_tokens: Optional[int] = None,
         mark_length: bool = True,
+        emit_content: bool = True,
     ) -> Iterator[str]:
         """Stream one assistant turn and return its assembled message."""
 
@@ -958,7 +1764,8 @@ class CompatibleChatClient:
                             visible += _OUTPUT_TRUNCATED
                             assistant["content"] = visible
                             assistant["truncated"] = True
-                        yield visible
+                        if emit_content:
+                            yield visible
                     return assistant
 
                 for raw_line in response:
@@ -974,19 +1781,63 @@ class CompatibleChatClient:
                         chunk = json.loads(data)
                     except (ValueError, TypeError):
                         continue
-                    choices = chunk.get("choices") if isinstance(chunk, dict) else None
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    choice = choices[0]
-                    if not isinstance(choice, dict):
-                        continue
-                    if choice.get("finish_reason"):
-                        finish_reason = str(choice["finish_reason"])
-                    delta = choice.get("delta")
-                    if not isinstance(delta, dict):
-                        continue
+                    text = ""
+                    reasoning = ""
+                    if self._uses_anthropic():
+                        text, reasoning, anthropic_finish = _anthropic_stream_values(
+                            chunk,
+                            tool_parts,
+                        )
+                        if anthropic_finish:
+                            finish_reason = anthropic_finish
+                    else:
+                        choices = chunk.get("choices") if isinstance(chunk, dict) else None
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        choice = choices[0]
+                        if not isinstance(choice, dict):
+                            continue
+                        if choice.get("finish_reason"):
+                            finish_reason = str(choice["finish_reason"])
+                        delta = choice.get("delta")
+                        if not isinstance(delta, dict):
+                            continue
+                        reasoning = _text_content(delta.get("reasoning_content"))
+                        text = _text_content(delta.get("content"))
+                        raw_calls = delta.get("tool_calls")
+                        if isinstance(raw_calls, list):
+                            for position, raw_call in enumerate(raw_calls):
+                                if not isinstance(raw_call, dict):
+                                    continue
+                                index = int(raw_call.get("index", position))
+                                entry = tool_parts.setdefault(
+                                    index,
+                                    {
+                                        "id": "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": ""},
+                                    },
+                                )
+                                if raw_call.get("id"):
+                                    entry["id"] = str(raw_call["id"])
+                                if raw_call.get("type"):
+                                    entry["type"] = str(raw_call["type"])
+                                function = raw_call.get("function")
+                                if isinstance(function, dict):
+                                    name = str(function.get("name") or "")
+                                    if name:
+                                        current_name = str(entry["function"]["name"])
+                                        if not current_name:
+                                            entry["function"]["name"] = name
+                                        elif name != current_name and not current_name.endswith(name):
+                                            entry["function"]["name"] = current_name + name
+                                    arguments = str(function.get("arguments") or "")
+                                    if arguments:
+                                        current = str(entry["function"]["arguments"])
+                                        if len(current) + len(arguments) > _MAX_TOOL_ARGUMENT_CHARS:
+                                            raise RuntimeError("模型返回的工具参数过长，已安全停止")
+                                        entry["function"]["arguments"] = current + arguments
 
-                    reasoning = _text_content(delta.get("reasoning_content"))
                     if reasoning and reasoning_chars < char_limit:
                         remaining_reasoning = char_limit - reasoning_chars
                         reasoning_piece = reasoning[:remaining_reasoning]
@@ -995,7 +1846,6 @@ class CompatibleChatClient:
                         if on_reasoning is not None and reasoning_piece:
                             on_reasoning(reasoning_piece)
 
-                    text = _text_content(delta.get("content"))
                     if text and content_chars >= char_limit:
                         truncated = True
                     if text and content_chars < char_limit:
@@ -1004,48 +1854,19 @@ class CompatibleChatClient:
                         if visible:
                             content_parts.append(visible)
                             content_chars += len(visible)
-                            yield visible
+                            if emit_content:
+                                yield visible
                         if len(text) > remaining:
                             truncated = True
-
-                    raw_calls = delta.get("tool_calls")
-                    if isinstance(raw_calls, list):
-                        for position, raw_call in enumerate(raw_calls):
-                            if not isinstance(raw_call, dict):
-                                continue
-                            index = int(raw_call.get("index", position))
-                            entry = tool_parts.setdefault(
-                                index,
-                                {
-                                    "id": "",
-                                    "type": "function",
-                                    "function": {"name": "", "arguments": ""},
-                                },
-                            )
-                            if raw_call.get("id"):
-                                entry["id"] = str(raw_call["id"])
-                            if raw_call.get("type"):
-                                entry["type"] = str(raw_call["type"])
-                            function = raw_call.get("function")
-                            if isinstance(function, dict):
-                                name = str(function.get("name") or "")
-                                if name:
-                                    current_name = str(entry["function"]["name"])
-                                    if not current_name:
-                                        entry["function"]["name"] = name
-                                    elif name != current_name and not current_name.endswith(name):
-                                        entry["function"]["name"] = current_name + name
-                                arguments = str(function.get("arguments") or "")
-                                if arguments:
-                                    current = str(entry["function"]["arguments"])
-                                    if len(current) + len(arguments) > _MAX_TOOL_ARGUMENT_CHARS:
-                                        raise RuntimeError("模型返回的工具参数过长，已安全停止")
-                                    entry["function"]["arguments"] = current + arguments
 
                     if truncated:
                         break
         except urllib.error.HTTPError as exc:
             raise self._provider_error(exc) from exc
+        except ConnectionResetError as exc:
+            raise RuntimeError(
+                "内部模型转发服务重置了连接（WinError 10054）"
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError("无法连接模型服务：{}".format(exc.reason)) from exc
         except TimeoutError as exc:
@@ -1056,7 +1877,8 @@ class CompatibleChatClient:
 
         if truncated:
             content_parts.append(_OUTPUT_TRUNCATED)
-            yield _OUTPUT_TRUNCATED
+            if emit_content:
+                yield _OUTPUT_TRUNCATED
         elif mark_length and finish_reason in {"length", "model_context_window_exceeded"}:
             marker = (
                 "\n\n[模型因达到输出长度限制而停止。]"
@@ -1064,7 +1886,8 @@ class CompatibleChatClient:
                 else "\n\n[模型报告上下文窗口已超限；桌面端已停止本轮。]"
             )
             content_parts.append(marker)
-            yield marker
+            if emit_content:
+                yield marker
         assistant: Dict[str, object] = {
             "role": "assistant",
             "content": "".join(content_parts),
@@ -1139,6 +1962,85 @@ class CompatibleChatClient:
         """Run local tools and stream model output, including streamed tool calls."""
 
         work = [dict(message) for message in messages]
+        latest_request_text = next(
+            (
+                str(message.get("content", ""))
+                for message in reversed(work)
+                if message.get("role") == "user"
+            ),
+            "",
+        )
+        complete_analysis_requested = requests_complete_vi_analysis(
+            latest_request_text
+        )
+        complete_coverage_enforced = (
+            complete_analysis_requested
+            and callable(getattr(tool_registry, "pseudocode_coverage", None))
+        )
+        turn_dialog_checkpoint = 0
+        checkpoint_reader = getattr(tool_registry, "dialog_checkpoint", None)
+        if callable(checkpoint_reader):
+            try:
+                turn_dialog_checkpoint = int(checkpoint_reader())
+            except Exception:
+                turn_dialog_checkpoint = 0
+        labview_circuit_reason_value = ""
+
+        def coverage_notes_pending() -> bool:
+            return any(
+                bool(message.get("coverage_note_pending"))
+                for message in work
+            )
+
+        def execute_turn_tool(
+            name: str,
+            arguments: Dict[str, Any],
+        ) -> Dict[str, Any]:
+            """Stop this turn before another COM call after instability."""
+
+            nonlocal labview_circuit_reason_value
+            if not labview_circuit_reason_value:
+                notice_reader = getattr(tool_registry, "dialog_notices_since", None)
+                if callable(notice_reader):
+                    try:
+                        notices = list(notice_reader(turn_dialog_checkpoint))
+                    except Exception:
+                        notices = []
+                    labview_circuit_reason_value = labview_instability_reason(
+                        {"labview_dialog_notices": notices}
+                    )
+                    if labview_circuit_reason_value:
+                        log_event(
+                            "LabVIEW tool circuit opened: {}".format(
+                                labview_circuit_reason_value
+                            ),
+                            level="WARNING",
+                        )
+            if labview_circuit_reason_value:
+                log_event(
+                    "tool skip {} {} -> {}".format(
+                        name,
+                        arguments.get("vi_path") or arguments.get("folder_path") or "",
+                        labview_circuit_reason_value,
+                    ),
+                    level="WARNING",
+                )
+                return _labview_circuit_result(
+                    name,
+                    arguments,
+                    labview_circuit_reason_value,
+                )
+
+            result = self._execute_tool(tool_registry, name, arguments)
+            detected = labview_instability_reason(result)
+            if detected:
+                labview_circuit_reason_value = detected
+                log_event(
+                    "LabVIEW tool circuit opened after {}: {}".format(name, detected),
+                    level="WARNING",
+                )
+            return result
+
         tool_registry.authorize_from_messages(work)
         schema_reader = getattr(tool_registry, "available_schemas", None)
         available_tools = (
@@ -1150,23 +2052,49 @@ class CompatibleChatClient:
             tool_registry.set_stop_event(stop_event)
         if hasattr(tool_registry, "set_progress_callback"):
             tool_registry.set_progress_callback(on_tool)
-        work.insert(0, {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION})
+        work.insert(
+            0,
+            {
+                "role": "system",
+                "content": "{}\n{}\n{}".format(
+                    TOOL_SYSTEM_INSTRUCTION,
+                    vi_access_instruction(
+                        getattr(tool_registry, "permission_mode", "ask")
+                    ),
+                    (
+                        "本轮是完整解析：coverage_complete=true 前不得输出完整逻辑；"
+                        "必须读取全部 missing_ranges，并为每段保留[覆盖笔记]。"
+                        if complete_coverage_enforced
+                        else "本轮不是强制全量覆盖，可按问题定点读取。"
+                    ),
+                ),
+            },
+        )
 
         user_messages = [message for message in work if message.get("role") == "user"]
         latest_user = next(
             (message for message in reversed(work) if message.get("role") == "user"),
             None,
         )
-        conversation_paths: List[str] = []
-        conversation_folders: List[str] = []
-        for message in reversed(user_messages):
-            content = str(message.get("content", ""))
-            for path in extract_vi_paths(content):
-                if path not in conversation_paths:
-                    conversation_paths.append(path)
-            for folder in extract_vi_folder_paths(content):
-                if folder not in conversation_folders:
-                    conversation_folders.append(folder)
+        path_reader = getattr(tool_registry, "authorized_vi_paths", None)
+        folder_reader = getattr(tool_registry, "authorized_vi_folders", None)
+        conversation_paths: List[str] = (
+            list(path_reader()) if callable(path_reader) else []
+        )
+        conversation_folders: List[str] = (
+            list(folder_reader()) if callable(folder_reader) else []
+        )
+        if not callable(path_reader) or not callable(folder_reader):
+            for message in reversed(user_messages):
+                content = str(message.get("content", ""))
+                if not callable(path_reader):
+                    for path in extract_vi_paths(content):
+                        if path not in conversation_paths:
+                            conversation_paths.append(path)
+                if not callable(folder_reader):
+                    for folder in extract_vi_folder_paths(content):
+                        if folder not in conversation_folders:
+                            conversation_folders.append(folder)
 
         batch_reports: List[Dict[str, Any]] = []
         local_action_completed = False
@@ -1176,7 +2104,14 @@ class CompatibleChatClient:
                 latest_content,
                 conversation_paths,
             )
-            folders = extract_vi_folder_paths(latest_content)
+            allowed_folder_keys = {
+                os.path.normcase(os.path.normpath(folder))
+                for folder in conversation_folders
+            }
+            folders = [
+                folder for folder in extract_vi_folder_paths(latest_content)
+                if os.path.normcase(os.path.normpath(folder)) in allowed_folder_keys
+            ]
             target = fallback_conversion_target(latest_content)
             local_results: List[str] = []
             local_result_label = "本地 VI 检查"
@@ -1191,11 +2126,7 @@ class CompatibleChatClient:
                     if target:
                         arguments = {"vi_path": path, "target": target}
                     self._notify_tool(on_tool, "start", local_tool, arguments)
-                    result = self._execute_tool(
-                        tool_registry,
-                        local_tool,
-                        arguments,
-                    )
+                    result = execute_turn_tool(local_tool, arguments)
                     self._notify_tool(on_tool, "done", local_tool, result)
                     path_results.append(result)
                 batch_reports.append(
@@ -1222,20 +2153,23 @@ class CompatibleChatClient:
                         + "\n\n[桌面宿主已复用本对话中保存的该 VI 真实解析结果，"
                         "无需再次调用 inspect_vi。]"
                     )
-                    available_tools = []
+                    available_tools = [
+                        schema
+                        for schema in available_tools
+                        if str(
+                            schema.get("function", {}).get("name", "")
+                        ) == "read_vi_section"
+                    ]
                 else:
                     local_tool = "inspect_vi"
                     arguments = {"vi_path": vi_path}
                 if local_tool:
                     self._notify_tool(on_tool, "start", local_tool, arguments)
-                    result = self._execute_tool(
-                        tool_registry,
-                        local_tool,
-                        arguments,
-                    )
+                    result = execute_turn_tool(local_tool, arguments)
                     self._notify_tool(on_tool, "done", local_tool, result)
                     local_results.append(tool_result_text(result))
-                    available_tools = []
+                    if local_tool != "inspect_vi":
+                        available_tools = []
                     local_action_completed = True
 
             for folder in folders:
@@ -1253,11 +2187,7 @@ class CompatibleChatClient:
                         "convert_vi_folder",
                         arguments,
                     )
-                    report = self._execute_tool(
-                        tool_registry,
-                        "convert_vi_folder",
-                        arguments,
-                    )
+                    report = execute_turn_tool("convert_vi_folder", arguments)
                     self._notify_tool(
                         on_tool,
                         "done",
@@ -1275,11 +2205,7 @@ class CompatibleChatClient:
                         "inspect_vi_folder",
                         arguments,
                     )
-                    report = self._execute_tool(
-                        tool_registry,
-                        "inspect_vi_folder",
-                        arguments,
-                    )
+                    report = execute_turn_tool("inspect_vi_folder", arguments)
                     self._notify_tool(
                         on_tool,
                         "done",
@@ -1305,18 +2231,80 @@ class CompatibleChatClient:
                     )
                     + "\n".join(local_results)
                 )
+            if labview_circuit_reason_value:
+                available_tools = []
+                latest_user["content"] = (
+                    str(latest_user.get("content", ""))
+                    + "\n\n[桌面宿主检测到 LabVIEW 会话不稳定，已停止本轮后续 COM 调用。"
+                    "请基于已成功取得的内容作答，并明确标注未读取部分。]"
+                )
 
-        for _round in range(6):
+        nudges_used = 0
+        executed_any_tool = False
+        tool_rounds = 0
+        tool_calls_executed = 0
+        agent_round_limit = (
+            _MAX_COMPLETE_AGENT_ROUNDS
+            if complete_analysis_requested
+            else _MAX_AGENT_ROUNDS
+        )
+        tool_round_limit = (
+            _MAX_COMPLETE_TOOL_ROUNDS
+            if complete_analysis_requested
+            else _MAX_TOOL_ROUNDS
+        )
+        tool_call_limit = (
+            _MAX_COMPLETE_TOOL_CALLS
+            if complete_analysis_requested
+            else _MAX_TOOL_CALLS
+        )
+        nudge_limit = (
+            _MAX_COMPLETE_COVERAGE_NUDGES
+            if complete_analysis_requested
+            else _MAX_PENDING_NUDGES
+        )
+        tool_request_results: Dict[tuple[str, str], Dict[str, Any]] = {}
+        for _round in range(agent_round_limit):
             if stop_event.is_set():
                 return
             try:
-                assistant = yield from self._stream_turn(
-                    work,
-                    stop_event,
-                    tools=available_tools,
-                    on_reasoning=on_reasoning,
-                    mark_length=False,
+                defer_content = bool(
+                    local_action_completed
+                    or executed_any_tool
+                    or (
+                        available_tools
+                        and (
+                            pending_subvi_reads(tool_registry, work)
+                            or (
+                                complete_analysis_requested
+                                and pending_pseudocode_coverage(tool_registry)
+                            )
+                        )
+                    )
                 )
+                if defer_content:
+                    turn = self._stream_turn(
+                        work,
+                        stop_event,
+                        tools=available_tools,
+                        on_reasoning=on_reasoning,
+                        mark_length=False,
+                        emit_content=False,
+                    )
+                    while True:
+                        try:
+                            next(turn)
+                        except StopIteration as completed:
+                            assistant = completed.value
+                            break
+                else:
+                    assistant = yield from self._stream_turn(
+                        work,
+                        stop_event,
+                        tools=available_tools,
+                        on_reasoning=on_reasoning,
+                        mark_length=False,
+                    )
                 if stop_event.is_set():
                     return
             except RuntimeError as exc:
@@ -1345,11 +2333,7 @@ class CompatibleChatClient:
                             "target": target,
                         }
                         self._notify_tool(on_tool, "start", "convert_vi", arguments)
-                        result = self._execute_tool(
-                            tool_registry,
-                            "convert_vi",
-                            arguments,
-                        )
+                        result = execute_turn_tool("convert_vi", arguments)
                         self._notify_tool(on_tool, "done", "convert_vi", result)
                         conversion_results.append(tool_result_text(result))
                     latest_user["content"] = (
@@ -1373,11 +2357,7 @@ class CompatibleChatClient:
                             "convert_vi_folder",
                             arguments,
                         )
-                        result = self._execute_tool(
-                            tool_registry,
-                            "convert_vi_folder",
-                            arguments,
-                        )
+                        result = execute_turn_tool("convert_vi_folder", arguments)
                         self._notify_tool(
                             on_tool,
                             "done",
@@ -1401,20 +2381,155 @@ class CompatibleChatClient:
                 calls = tool_calls_from_message(assistant)
             except (TypeError, ValueError) as exc:
                 raise RuntimeError("模型返回了无效的工具参数：{}".format(exc)) from exc
+            section_tool_available = any(
+                str(schema.get("function", {}).get("name", ""))
+                == "read_vi_section"
+                for schema in available_tools
+            )
+            if not calls and section_tool_available:
+                calls = plaintext_section_tool_calls(
+                    str(assistant.get("content", ""))
+                )
+                if calls:
+                    assistant = _assistant_with_tool_calls(assistant, calls)
+            if calls and not available_tools:
+                work.append(
+                    {
+                        "role": "user",
+                        "content": _coverage_final_prompt(
+                            tool_registry,
+                            complete_analysis_requested,
+                            coverage_notes_pending(),
+                        ),
+                    }
+                )
+                yield from self.stream(
+                    work,
+                    stop_event,
+                    on_reasoning=on_reasoning,
+                )
+                return
+            pending_note_messages = [
+                message
+                for message in work
+                if bool(message.get("coverage_note_pending"))
+            ]
+            assistant_has_coverage_note = (
+                "[覆盖笔记]" in str(assistant.get("content", ""))
+            )
+            coverage_note_accepted = bool(
+                complete_coverage_enforced
+                and pending_note_messages
+                and assistant_has_coverage_note
+            )
+            if coverage_note_accepted:
+                for message in pending_note_messages:
+                    message["coverage_note_pending"] = False
+            elif (
+                complete_coverage_enforced
+                and pending_note_messages
+                and nudges_used < nudge_limit
+                and available_tools
+            ):
+                nudges_used += 1
+                work.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "刚读取的原文分段尚无覆盖笔记。先在 assistant content 中以"
+                            "[覆盖笔记]开头，逐段记录原文直接证明的分支条件、循环、数组/簇"
+                            "操作和调用；禁止推断。若仍需读取，可在同一响应中重新发起工具调用。"
+                        ),
+                    }
+                )
+                continue
+
             if not calls:
+                # Internal read plans are never shown. Nudge the model in the
+                # same turn; only a completed answer is released to the UI.
+                pending = pending_subvi_reads(tool_registry, work)
+                coverage_pending = (
+                    pending_pseudocode_coverage(tool_registry)
+                    if complete_analysis_requested
+                    else []
+                )
+                coverage_required = bool(coverage_pending) or coverage_notes_pending()
+                structural = bool(pending) and agent_may_self_read(tool_registry)
+                announced = announces_pending_tool_work(
+                    str(assistant.get("content", ""))
+                )
+                if (
+                    nudges_used < nudge_limit
+                    and available_tools
+                    and (coverage_required or structural or announced)
+                ):
+                    nudges_used += 1
+                    work.append(assistant)
+                    work.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                (
+                                    "已读分段缺少[覆盖笔记]。先基于当前仍保留的原文补写笔记，"
+                                    "禁止推断；完成后再继续读取或总结。"
+                                )
+                                if coverage_notes_pending()
+                                else _coverage_read_prompt(coverage_pending)
+                                if coverage_required
+                                else _pending_read_prompt(pending)
+                                if structural
+                                else (
+                                    "继续：立即通过原生 tool_calls 完成内部读取；"
+                                    "不要在 content 中输出工具名、参数、offset 或读取计划。"
+                                )
+                            ),
+                        }
+                    )
+                    continue
+                if coverage_note_accepted and not coverage_pending:
+                    work.append(assistant)
+                    work.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "覆盖笔记已保存。现在不要复述内部标签；仅依据全部覆盖笔记和"
+                                "仍在上下文中的原文，给出最终事实解析。"
+                            ),
+                        }
+                    )
+                    yield from self.stream(
+                        work,
+                        stop_event,
+                        on_reasoning=on_reasoning,
+                    )
+                    return
+                if coverage_required:
+                    work.append(assistant)
+                    work.append(
+                        {
+                            "role": "user",
+                            "content": _coverage_final_prompt(
+                                tool_registry,
+                                complete_analysis_requested,
+                                coverage_notes_pending(),
+                            ),
+                        }
+                    )
+                    yield from self.stream(
+                        work,
+                        stop_event,
+                        on_reasoning=on_reasoning,
+                    )
+                    return
+                content = str(assistant.get("content", ""))
+                if content and defer_content:
+                    yield content
                 assistant = yield from self._continue_after_length(
                     work,
                     assistant,
                     stop_event,
                     on_reasoning,
                 )
-                try:
-                    calls = tool_calls_from_message(assistant)
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeError(
-                        "模型续写返回了无效的工具参数：{}".format(exc)
-                    ) from exc
-            if not calls:
                 if assistant.get("finish_reason") == "length":
                     yield (
                         "\n\n[回答已自动续写一次；剩余超长细节不再展开。"
@@ -1423,21 +2538,89 @@ class CompatibleChatClient:
                 return
 
             work.append(assistant)
+            tool_rounds += 1
+            budget_reached = False
             for call in calls:
                 if stop_event.is_set():
                     return
-                self._notify_tool(on_tool, "start", call.name, call.arguments)
-                result = self._execute_tool(tool_registry, call.name, call.arguments)
-                self._notify_tool(on_tool, "done", call.name, result)
+                request_key = (
+                    call.name,
+                    json.dumps(
+                        call.arguments,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ),
+                )
+                cached_result = tool_request_results.get(request_key)
+                if cached_result is not None:
+                    result = dict(cached_result)
+                    result["reused_in_current_turn"] = True
+                elif tool_calls_executed >= tool_call_limit:
+                    budget_reached = True
+                    result = {
+                        "tool": call.name,
+                        "ok": True,
+                        "skipped_due_to_budget": True,
+                        "vi_path": str(call.arguments.get("vi_path", "")),
+                        "note": "内部读取预算已达到上限，请基于已有结果完成总结",
+                    }
+                else:
+                    self._notify_tool(on_tool, "start", call.name, call.arguments)
+                    result = execute_turn_tool(call.name, call.arguments)
+                    tool_calls_executed += 1
+                    tool_request_results[request_key] = dict(result)
+                    self._notify_tool(on_tool, "done", call.name, result)
+                if labview_circuit_reason_value:
+                    budget_reached = True
+                executed_any_tool = True
+                tool_message: Dict[str, object] = {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "content": tool_result_text(result),
+                }
+                if (
+                    complete_coverage_enforced
+                    and call.name == "read_vi_section"
+                    and bool(result.get("ok", True))
+                    and bool(result.get("section_text"))
+                ):
+                    tool_message["coverage_note_pending"] = True
+                work.append(tool_message)
+            if (
+                tool_rounds >= tool_round_limit
+                or tool_calls_executed >= tool_call_limit
+                or budget_reached
+                or bool(labview_circuit_reason_value)
+            ):
+                available_tools = []
                 work.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "name": call.name,
-                        "content": tool_result_text(result),
+                        "role": "user",
+                        "content": _coverage_final_prompt(
+                            tool_registry,
+                            complete_analysis_requested,
+                            coverage_notes_pending(),
+                        ),
                     }
                 )
-        raise RuntimeError("模型连续调用工具次数过多，已安全停止")
+
+        work.append(
+            {
+                "role": "user",
+                "content": _coverage_final_prompt(
+                    tool_registry,
+                    complete_analysis_requested,
+                    coverage_notes_pending(),
+                ),
+            }
+        )
+        yield from self.stream(
+            work,
+            stop_event,
+            on_reasoning=on_reasoning,
+        )
+        return
 
     @staticmethod
     def _make_direct_batch_report(

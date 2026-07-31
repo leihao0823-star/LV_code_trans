@@ -29,6 +29,12 @@ _SUBVI_CALL_RE = re.compile(
     r"vibridge\.subvi\(\s*(?:BASE_PATH\s*\+\s*)?r?[\"']([^\"']+)[\"']\s*,?(.*)\)\s*(?:\[(.+)\])?\s*$",
     re.I | re.DOTALL,
 )
+# polymorphicSubVI wraps its wires in inputs=[...] instead of passing them
+# positionally; unwrap so both call forms feed the same signature alignment.
+_POLY_SUBVI_CALL_RE = re.compile(
+    r"vibridge\.polymorphicSubVI\(.*?inputs\s*=\s*\[(.*)\]\s*\)\s*(?:\[(.+)\])?\s*$",
+    re.I | re.DOTALL,
+)
 # Optional trailing [0] / [i] — common when unbundling a single field.
 _NAMED_UNBUNDLE_RE = re.compile(
     r"^([\w,\s]+)=\s*vicluster\.NamedUnbundle\(([^,]+),\[(.*)\]\)(?:\[[^\]]*\])?\s*$",
@@ -265,6 +271,32 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
             source_line=line,
         )
 
+    if op.op_kind == OpKind.POLYMORPHIC_SUBVI_CALL:
+        # selection= is fixed at extraction time, so the dispatch is static:
+        # emit a direct call on the selected instance, not a runtime dispatcher.
+        wrapper = str(op.attrs.get("callee_path", ""))
+        instance = str(op.attrs.get("instance_path", "")) or wrapper
+        fn, resolved = resolve_subvi_fn(instance, sdk)
+        args, index_suffix = _parse_poly_subvi_args(line)
+        sig = sdk.get_subvi_signature(instance)
+        if sig and sig.params:
+            args = align_call_args_to_signature(args, sig.params)
+        return TypedIrNode(
+            kind=IrNodeKind.CALL,
+            attrs={
+                "call_kind": "subvi",
+                "subvi_path": instance,
+                "polymorphic_wrapper": wrapper,
+                "polymorphic_selection": op.attrs.get("selection"),
+                "callee_fn": fn,
+                "resolved": resolved,
+                "args": args,
+                "index_suffix": index_suffix,
+                "targets": op.result_vars,
+            },
+            source_line=line,
+        )
+
     if op.op_kind in (OpKind.ARITHMETIC, OpKind.COMPARISON, OpKind.ASSIGN):
         expr = op.attrs.get("expr", "")
         target = ", ".join(op.result_vars) if op.result_vars else ""
@@ -358,6 +390,15 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
     if line:
         return TypedIrNode(IrNodeKind.RAW, attrs={"text": line}, source_line=line)
     return None
+
+
+def _parse_poly_subvi_args(line: str) -> tuple[str, str]:
+    """Args of a polymorphicSubVI call — ``inputs=[...]`` minus path/selection."""
+
+    m = _POLY_SUBVI_CALL_RE.search(line or "")
+    if not m:
+        return "", ""
+    return (m.group(1) or "").strip().rstrip(","), (m.group(2) or "").strip()
 
 
 def _parse_subvi_args(line: str) -> tuple[str, str]:

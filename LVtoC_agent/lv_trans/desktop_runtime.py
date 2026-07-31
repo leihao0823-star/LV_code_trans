@@ -6,6 +6,9 @@ import importlib
 import sys
 from typing import List
 
+from .bridge import labview_bitness
+
+
 
 def missing_desktop_modules() -> List[str]:
     missing: List[str] = []
@@ -20,6 +23,9 @@ def missing_desktop_modules() -> List[str]:
 def desktop_runtime_problem() -> str:
     """Return a user-facing startup error, or an empty string when ready."""
 
+    bitness_problem = labview_bitness.labview_com_bitness_problem()
+    if bitness_problem:
+        return bitness_problem
     missing = missing_desktop_modules()
     if not missing:
         return ""

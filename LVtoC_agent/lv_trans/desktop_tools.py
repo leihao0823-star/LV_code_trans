@@ -6,11 +6,15 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
+from .common.logger import log_event
+from .common.polymorphic import instance_paths
+from .parser.pseudocode_parser import PseudocodeParser
 from .pipeline.single_vi import SingleVIPipeline
 from .sdk import SDKLibrary
 
@@ -20,16 +24,38 @@ _QUOTED_VI_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_VI_PATH_RE = re.compile(
-    r"""(?<![\w])([A-Za-z]:[\\/][^\r\n<>|"?*`]*?\.vi)\b""",
+    r"""(?<![\w])([A-Za-z]:[\\/][^\r\n<>|"?*`]*?\.vi)(?=$|[^A-Za-z0-9_.\\/])""",
     re.IGNORECASE,
 )
 _QUOTED_VI_FOLDER_RE = re.compile(
     r"""本地\s*VI\s*文件夹\s*[：:]\s*[`"']([A-Za-z]:[\\/][^`"'\r\n]+)[`"']""",
     re.IGNORECASE,
 )
+# Mirrors desktop_app's VI_PERMISSION_* values; duplicated rather than imported
+# because desktop_app imports this module.
+VI_PERMISSION_ASK = "ask"
+VI_PERMISSION_AUTO = "auto"
+VI_PERMISSION_FULL = "full"
+VI_PERMISSION_LABELS = {
+    VI_PERMISSION_ASK: "请求批准",
+    VI_PERMISSION_AUTO: "替我审批",
+    VI_PERMISSION_FULL: "完全访问权限",
+}
+# Modes where the agent may reach a VI the user never named.
+_AGENT_INITIATED_MODES = frozenset({VI_PERMISSION_AUTO, VI_PERMISSION_FULL})
+
+_POLY_WRAPPER_RE = re.compile(
+    r"""vibridge\.polymorphicSubVI\(\s*r?["']([^"']+\.vi)["']""",
+    re.IGNORECASE,
+)
 _MAX_TOOL_TEXT = 60000
 _MAX_BATCH_SUMMARIES = 100
 _MAX_MODEL_TOOL_TEXT = 12000
+_MAX_SECTION_CHARS = 9000
+_DEFAULT_SECTION_CHARS = 6000
+_MODEL_PSEUDO_PREVIEW_CHARS = 2400
+# Fields that must survive _compact_model_value untouched.
+_VERBATIM_MODEL_KEYS = frozenset({"section_text"})
 
 
 def extract_vi_paths(text: str) -> List[str]:
@@ -128,6 +154,62 @@ def _trim_text(value: str, limit: int = _MAX_TOOL_TEXT) -> str:
     return value[:limit] + "\n... [desktop tool output truncated]"
 
 
+def _polymorphic_wrappers(pseudo_code: str) -> List[str]:
+    """Polymorphic VI paths named by ``polymorphicSubVI`` calls in pseudo-code."""
+
+    found: List[str] = []
+    seen = set()
+    for match in _POLY_WRAPPER_RE.finditer(pseudo_code or ""):
+        raw = match.group(1).strip()
+        key = os.path.normcase(os.path.normpath(raw))
+        if key not in seen:
+            seen.add(key)
+            found.append(raw)
+    return found
+
+
+def discover_existing_subvi_paths(vi_path: Path, pseudo_code: str) -> List[str]:
+    """Return real subVI files referenced by extracted pseudo-code."""
+
+    raw_paths: List[str] = []
+    try:
+        raw_paths.extend(
+            PseudocodeParser().parse(vi_path, pseudo_code).subvi_dependencies
+        )
+    except Exception:
+        pass
+    raw_paths.extend(extract_vi_paths(pseudo_code))
+    # A polymorphic wrapper is the only path the pseudo-code can name — its
+    # instances appear in no diagram anywhere.  Register every instance, not
+    # just the selected one: the user typically wants to inspect them by name,
+    # and a path absent here can never become an approval candidate later.
+    for wrapper in _polymorphic_wrappers(pseudo_code):
+        raw_paths.extend(instance_paths(wrapper))
+
+    found: List[str] = []
+    seen = set()
+    for raw in raw_paths:
+        candidate = Path(str(raw).strip().strip("'\""))
+        candidates = [candidate]
+        if not candidate.is_absolute():
+            candidates = [
+                vi_path.parent / candidate,
+                vi_path.parent / candidate.name,
+            ]
+        resolved = next(
+            (item.resolve() for item in candidates if item.is_file()),
+            None,
+        )
+        if resolved is None or resolved.suffix.lower() != ".vi":
+            continue
+        key = _path_key(resolved)
+        if key == _path_key(vi_path) or key in seen:
+            continue
+        seen.add(key)
+        found.append(str(resolved))
+    return found
+
+
 class DesktopToolRegistry:
     """Tool registry with user-path authorization and deterministic execution."""
 
@@ -136,8 +218,21 @@ class DesktopToolRegistry:
         self.output_root = (output_root or project_root / "output" / "desktop_agent").resolve()
         self._allowed_vi_paths = set()
         self._allowed_vi_folders = set()
+        self._approved_vi_paths = set()
+        self._approved_vi_folders = set()
+        self._authorized_vi_path_values: List[str] = []
+        self._authorized_vi_folder_values: List[str] = []
         self._allowed_conversion_target: str | None = None
+        self._permission_mode = VI_PERMISSION_ASK
+        self._auto_granted_log: List[str] = []
+        self._path_resolution_log: List[str] = []
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
+        self._pseudo_source_cache: Dict[tuple, str] = {}
+        self._pseudo_total_chars: Dict[tuple, int] = {}
+        self._pseudo_coverage: Dict[tuple, List[tuple[int, int]]] = {}
+        self._inspected_paths: List[str] = []
+        self._conversation_inspected_paths: List[str] = []
+        self._discovered_subvi_paths: List[str] = []
         self._stop_event = None
         self._progress_callback = None
         self._active_client = None
@@ -152,7 +247,8 @@ class DesktopToolRegistry:
                     "name": "inspect_vi",
                     "description": (
                         "读取用户明确提供的本地 LabVIEW VI，返回连线板信息和程序框图伪代码。"
-                        "回答 VI 内部逻辑前必须先调用。"
+                        "回答 VI 内部逻辑前必须先调用。读取子 VI 时必须原样使用此前"
+                        " subvi_paths 返回的绝对路径，禁止按主 VI 目录自行拼接文件名。"
                     ),
                     "parameters": {
                         "type": "object",
@@ -221,6 +317,41 @@ class DesktopToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "read_vi_section",
+                    "description": (
+                        "按字符区间续读 inspect_vi 已解析出的伪代码全文。"
+                        "inspect_vi 只返回开头预览，伪代码较长时用本工具翻页。"
+                        "完整解析必须按 coverage.missing_ranges 读到 coverage_complete=true；"
+                        "普通定点问题只需读取相关范围。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "vi_path": {
+                                "type": "string",
+                                "description": "已经 inspect_vi 过的 VI 绝对路径",
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "description": "起始字符位置；从上一次返回的 next_offset 继续",
+                                "default": 0,
+                            },
+                            "max_chars": {
+                                "type": "integer",
+                                "description": "本次最多读取的字符数，上限 {}".format(
+                                    _MAX_SECTION_CHARS
+                                ),
+                                "default": _DEFAULT_SECTION_CHARS,
+                            },
+                        },
+                        "required": ["vi_path"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "convert_vi_folder",
                     "description": (
                         "批量转换用户明确选择的文件夹中的全部 VI，逐个生成 Python，"
@@ -275,26 +406,89 @@ class DesktopToolRegistry:
             target["default"] = self._allowed_conversion_target
         return values
 
+    def set_user_approved_paths(
+        self,
+        vi_paths: Iterable[str],
+        vi_folders: Iterable[str] = (),
+    ) -> None:
+        """Set the current conversation's explicit local-access approvals."""
+
+        self._approved_vi_paths = {
+            _path_key(Path(raw))
+            for raw in vi_paths
+            if str(raw).strip()
+        }
+        self._approved_vi_folders = {
+            _path_key(Path(raw))
+            for raw in vi_folders
+            if str(raw).strip()
+        }
+
     def authorize_from_messages(self, messages: Iterable[Dict[str, object]]) -> None:
-        """Allow only VI paths explicitly present in user messages."""
+        """Allow only paths both present in context and explicitly approved."""
 
         allowed = set()
         allowed_folders = set()
+        allowed_values: List[str] = []
+        allowed_folder_values: List[str] = []
+        remembered_subvis: List[str] = []
+        remembered_inspected: List[str] = []
         latest_user_content = ""
         for message in messages:
-            if str(message.get("role", "")) != "user":
-                continue
             content = str(message.get("content", ""))
-            latest_user_content = content
-            for raw in extract_vi_paths(content):
-                allowed.add(_path_key(Path(raw)))
-            for raw in extract_vi_folder_paths(content):
-                allowed_folders.add(_path_key(Path(raw)))
+            role = str(message.get("role", ""))
+            candidate_paths: List[str] = []
+            candidate_folders: List[str] = []
+            if role == "user":
+                latest_user_content = content
+                candidate_paths.extend(extract_vi_paths(content))
+                candidate_folders.extend(extract_vi_folder_paths(content))
+            if message.get("kind") == "tool_memory":
+                local_path = str(message.get("local_path") or "").strip()
+                if local_path:
+                    remembered_inspected.append(str(Path(local_path).resolve()))
+                raw_subvis = message.get("subvi_paths", [])
+                if isinstance(raw_subvis, list):
+                    values = [str(raw) for raw in raw_subvis]
+                    candidate_paths.extend(values)
+                    remembered_subvis.extend(values)
+            for raw in candidate_paths:
+                key = _path_key(Path(raw))
+                if key in self._approved_vi_paths and key not in allowed:
+                    allowed.add(key)
+                    allowed_values.append(str(Path(raw).resolve()))
+            for raw in candidate_folders:
+                key = _path_key(Path(raw))
+                if key in self._approved_vi_folders and key not in allowed_folders:
+                    allowed_folders.add(key)
+                    allowed_folder_values.append(str(Path(raw).resolve()))
         self._allowed_vi_paths = allowed
         self._allowed_vi_folders = allowed_folders
+        self._authorized_vi_path_values = allowed_values
+        self._authorized_vi_folder_values = allowed_folder_values
+        self._conversation_inspected_paths = list(dict.fromkeys(remembered_inspected))
+        # Persisted tool memory is the durable form of the discovery index.
+        # Rebuild it for this conversation so names learned in another task
+        # cannot influence alias repair here. Existence and permission are
+        # still enforced later by _validated_vi_path.
+        self._discovered_subvi_paths = []
+        for raw in remembered_subvis:
+            text = str(Path(raw).resolve())
+            if text not in self._discovered_subvi_paths:
+                self._discovered_subvi_paths.append(text)
         self._allowed_conversion_target = requested_conversion_target(
             latest_user_content
         )
+
+    def authorized_vi_paths(self) -> List[str]:
+        """Return context paths that passed explicit approval."""
+
+        return list(self._authorized_vi_path_values)
+
+    def authorized_vi_folders(self) -> List[str]:
+        """Return context folders that passed explicit approval."""
+
+        return list(self._authorized_vi_folder_values)
 
     def set_stop_event(self, stop_event: object) -> None:
         self._stop_event = stop_event
@@ -358,14 +552,52 @@ class DesktopToolRegistry:
             pass
 
     def execute(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        target_desc = str(
+            arguments.get("vi_path") or arguments.get("folder_path") or ""
+        )
+        # Paired begin/end lines: a hang leaves a begin with no end, naming the
+        # exact tool and path that stalled.
+        log_event("tool begin {} {}".format(name, target_desc))
+        started = time.monotonic()
+        try:
+            result = self._execute_inner(name, arguments)
+        except BaseException as exc:
+            log_event(
+                "tool fail  {} {} after {:.1f}s -> {}: {}".format(
+                    name, target_desc, time.monotonic() - started,
+                    type(exc).__name__, exc,
+                ),
+                level="ERROR",
+            )
+            raise
+        log_event(
+            "tool end   {} {} in {:.1f}s".format(
+                name, target_desc, time.monotonic() - started
+            )
+        )
+        return result
+
+    def _execute_inner(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         dialog_cursor = self._dialog_checkpoint()
+        grant_cursor = self.auto_grant_checkpoint()
+        resolution_cursor = self.path_resolution_checkpoint()
         if name not in {
             "inspect_vi",
+            "read_vi_section",
             "convert_vi",
             "inspect_vi_folder",
             "convert_vi_folder",
         }:
             raise ValueError("未知桌面工具：{}".format(name))
+        if name == "read_vi_section":
+            result = self._read_vi_section(
+                self._validated_vi_path(arguments.get("vi_path")),
+                arguments.get("offset"),
+                arguments.get("max_chars"),
+            )
+            result = self._attach_dialog_summary(result, dialog_cursor)
+            result = self._attach_auto_grant_summary(result, grant_cursor)
+            return self._attach_path_resolution_summary(result, resolution_cursor)
         if name in {"convert_vi", "convert_vi_folder"}:
             if self._allowed_conversion_target is None:
                 raise PermissionError(
@@ -401,7 +633,9 @@ class DesktopToolRegistry:
                     vi_path,
                     requested_target,
                 )
-        return self._attach_dialog_summary(result, dialog_cursor)
+        result = self._attach_dialog_summary(result, dialog_cursor)
+        result = self._attach_auto_grant_summary(result, grant_cursor)
+        return self._attach_path_resolution_summary(result, resolution_cursor)
 
     @staticmethod
     def _dialog_guard() -> object:
@@ -432,6 +666,37 @@ class DesktopToolRegistry:
             values = getattr(guard, "handled_log", [])
             return list(values[checkpoint:]) if isinstance(values, list) else []
 
+    def _attach_auto_grant_summary(
+        self,
+        result: Dict[str, Any],
+        checkpoint: int,
+    ) -> Dict[str, Any]:
+        """Surface agent-initiated reads — elevated modes are silent otherwise."""
+
+        grants = self.auto_grants_since(checkpoint)
+        if not grants:
+            return result
+        result["vi_paths_auto_granted"] = len(grants)
+        result["vi_access_notices"] = [
+            "已按当前权限策略自动放行 VI 读取：{}".format(grant) for grant in grants
+        ]
+        return result
+
+    def _attach_path_resolution_summary(
+        self,
+        result: Dict[str, Any],
+        checkpoint: int,
+    ) -> Dict[str, Any]:
+        resolutions = self.path_resolutions_since(checkpoint)
+        if not resolutions:
+            return result
+        result["vi_paths_resolved_from_subvi_memory"] = len(resolutions)
+        result["vi_path_resolution_notices"] = [
+            "已纠正模型提供的错误 VI 路径：{}".format(value)
+            for value in resolutions
+        ]
+        return result
+
     @classmethod
     def _attach_dialog_summary(
         cls,
@@ -448,6 +713,102 @@ class DesktopToolRegistry:
         ]
         return result
 
+    def set_permission_mode(self, mode: object) -> None:
+        """Set the conversation's access policy for agent-initiated reads."""
+
+        value = str(mode or "").strip().lower()
+        self._permission_mode = (
+            value if value in _AGENT_INITIATED_MODES or value == VI_PERMISSION_ASK
+            else VI_PERMISSION_ASK
+        )
+
+    @property
+    def permission_mode(self) -> str:
+        return self._permission_mode
+
+    def auto_grant_checkpoint(self) -> int:
+        return len(self._auto_granted_log)
+
+    def auto_grants_since(self, checkpoint: int) -> List[str]:
+        """Reads this agent took on its own, for end-of-turn reporting."""
+
+        return list(self._auto_granted_log[max(0, int(checkpoint)):])
+
+    def path_resolution_checkpoint(self) -> int:
+        return len(self._path_resolution_log)
+
+    def path_resolutions_since(self, checkpoint: int) -> List[str]:
+        """Incorrect aliases recovered from the exact discovered subVI paths."""
+
+        return list(self._path_resolution_log[max(0, int(checkpoint)):])
+
+    def _grant_agent_initiated(self, path: Path) -> bool:
+        """Approve a path the agent asked for itself, under an elevated mode.
+
+        替我审批 means the request is auto-granted rather than absent, and 完全
+        访问权限 skips the request entirely; both are silent to the user, so both
+        must leave a record.  请求批准 grants nothing here.
+        """
+
+        if self._permission_mode not in _AGENT_INITIATED_MODES:
+            return False
+        key = _path_key(path)
+        self._allowed_vi_paths.add(key)
+        self._approved_vi_paths.add(key)
+        value = str(path)
+        if value not in self._authorized_vi_path_values:
+            self._authorized_vi_path_values.append(value)
+        entry = "{}（{}，代理自行发起）".format(
+            value,
+            VI_PERMISSION_LABELS.get(self._permission_mode, self._permission_mode),
+        )
+        self._auto_granted_log.append(entry)
+        log_event("DesktopTools auto-granted VI read: {}".format(entry))
+        return True
+
+    def _resolve_discovered_vi_alias(self, requested: Path) -> Path | None:
+        """Recover a fabricated path only when its VI basename is unique.
+
+        Models occasionally retain the dependency name but join it to the main
+        VI's directory. The host already knows the real absolute paths returned
+        by LabVIEW, so a unique basename is deterministic. Multiple real files
+        with the same name remain an error rather than an unsafe guess.
+        """
+
+        matches: List[Path] = []
+        seen = set()
+        requested_name = requested.name.casefold()
+        known_values = [
+            *self._discovered_subvi_paths,
+            *self._authorized_vi_path_values,
+        ]
+        for raw in known_values:
+            candidate = Path(raw).resolve()
+            if candidate.name.casefold() != requested_name or not candidate.is_file():
+                continue
+            key = _path_key(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            matches.append(candidate)
+        if not matches:
+            return None
+        if len(matches) > 1:
+            raise FileNotFoundError(
+                "VI 路径不存在，且已发现多个同名子 VI，禁止自动猜测：{}；候选：{}".format(
+                    requested,
+                    "；".join(str(path) for path in matches),
+                )
+            )
+        resolved = matches[0]
+        entry = "{} -> {}（按已发现 subvi_paths 唯一匹配）".format(
+            requested,
+            resolved,
+        )
+        self._path_resolution_log.append(entry)
+        log_event("DesktopTools resolved subVI alias: {}".format(entry))
+        return resolved
+
     def _validated_vi_path(self, raw: object) -> Path:
         value = str(raw or "").strip()
         if not value:
@@ -455,10 +816,18 @@ class DesktopToolRegistry:
         path = Path(value).resolve()
         if path.suffix.lower() != ".vi":
             raise ValueError("桌面工具只接受 .vi 文件")
-        if _path_key(path) not in self._allowed_vi_paths:
-            raise PermissionError("模型只能访问用户消息中明确提供的 VI 路径")
         if not path.is_file():
-            raise FileNotFoundError("VI 文件不存在：{}".format(path))
+            recovered = self._resolve_discovered_vi_alias(path)
+            if recovered is None:
+                # Check existence before granting: never record a read that cannot
+                # happen, and never let a typo widen the approved set.
+                raise FileNotFoundError("VI 文件不存在：{}".format(path))
+            path = recovered
+        if _path_key(path) not in self._allowed_vi_paths:
+            if not self._grant_agent_initiated(path):
+                raise PermissionError(
+                    "VI 路径未获用户审批，或未出现在当前对话及 subVI 记忆中"
+                )
         return path
 
     def _validated_vi_folder(self, raw: object) -> Path:
@@ -467,7 +836,9 @@ class DesktopToolRegistry:
             raise ValueError("folder_path 不能为空")
         path = Path(value).resolve()
         if _path_key(path) not in self._allowed_vi_folders:
-            raise PermissionError("模型只能访问用户通过文件夹选择器明确提供的文件夹")
+            raise PermissionError(
+                "VI 文件夹未获用户审批，或未通过文件夹选择器提供"
+            )
         if not path.is_dir():
             raise FileNotFoundError("VI 文件夹不存在：{}".format(path))
         return path
@@ -489,10 +860,189 @@ class DesktopToolRegistry:
             and getattr(self._stop_event, "is_set", lambda: False)()
         )
 
+    def inspected_vi_paths(self) -> List[str]:
+        """VIs already parsed in this session (inspect cache is the record)."""
+
+        return list(self._inspected_paths)
+
+    @staticmethod
+    def _inspection_cache_key(vi_path: Path) -> tuple:
+        return (
+            _path_key(vi_path),
+            vi_path.stat().st_mtime_ns,
+            vi_path.stat().st_size,
+        )
+
+    def _record_pseudocode_coverage(
+        self,
+        vi_path: Path,
+        total: int,
+        start: int,
+        end: int,
+    ) -> None:
+        revision = self._inspection_cache_key(vi_path)
+        total = max(0, int(total))
+        start = max(0, min(total, int(start)))
+        end = max(start, min(total, int(end)))
+        self._pseudo_total_chars[revision] = total
+        intervals = list(self._pseudo_coverage.get(revision, []))
+        if end > start:
+            intervals.append((start, end))
+        merged: List[tuple[int, int]] = []
+        for left, right in sorted(intervals):
+            if not merged or left > merged[-1][1]:
+                merged.append((left, right))
+            else:
+                previous_left, previous_right = merged[-1]
+                merged[-1] = (previous_left, max(previous_right, right))
+        self._pseudo_coverage[revision] = merged
+        value = str(vi_path)
+        if value not in self._conversation_inspected_paths:
+            self._conversation_inspected_paths.append(value)
+
+    def _pseudocode_coverage_report(self, vi_path: Path) -> Dict[str, Any] | None:
+        revision = self._inspection_cache_key(vi_path)
+        if revision not in self._pseudo_total_chars:
+            return None
+        total = self._pseudo_total_chars[revision]
+        intervals = self._pseudo_coverage.get(revision, [])
+        covered = sum(right - left for left, right in intervals)
+        missing: List[Dict[str, int]] = []
+        cursor = 0
+        for left, right in intervals:
+            if cursor < left:
+                for offset in range(cursor, left, _MAX_SECTION_CHARS):
+                    missing.append(
+                        {
+                            "offset": offset,
+                            "max_chars": min(_MAX_SECTION_CHARS, left - offset),
+                        }
+                    )
+            cursor = max(cursor, right)
+        if cursor < total:
+            for offset in range(cursor, total, _MAX_SECTION_CHARS):
+                missing.append(
+                    {
+                        "offset": offset,
+                        "max_chars": min(_MAX_SECTION_CHARS, total - offset),
+                    }
+                )
+        return {
+            "vi_path": str(vi_path),
+            "total_chars": total,
+            "covered_chars": covered,
+            "coverage_percent": round(100.0 * covered / total, 1) if total else 100.0,
+            "coverage_complete": not missing,
+            "missing_ranges": missing,
+        }
+
+    def pseudocode_coverage(self) -> List[Dict[str, Any]]:
+        """Coverage ledger for VIs involved in the current conversation."""
+
+        reports: List[Dict[str, Any]] = []
+        for raw in self._conversation_inspected_paths:
+            path = Path(raw)
+            if not path.is_file():
+                continue
+            report = self._pseudocode_coverage_report(path)
+            if report is not None:
+                reports.append(report)
+        return reports
+
+    def pending_subvi_paths(self) -> List[str]:
+        """Discovered subVIs that have not been parsed yet.
+
+        A structural signal for "there is still reading to do" — unlike guessing
+        from the wording of a reply, this cannot drift with model phrasing.
+        """
+
+        done = {_path_key(Path(value)) for value in self._inspected_paths}
+        return [
+            value
+            for value in self._discovered_subvi_paths
+            if _path_key(Path(value)) not in done
+        ]
+
+    def _read_vi_section(
+        self,
+        vi_path: Path,
+        offset: object,
+        max_chars: object,
+    ) -> Dict[str, Any]:
+        """Return a bounded slice of a VI's pseudo-code, for paging past the preview."""
+
+        def _as_int(value: object, default: int) -> int:
+            try:
+                return int(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return default
+
+        start = max(0, _as_int(offset, 0))
+        window = _as_int(max_chars, _DEFAULT_SECTION_CHARS)
+        window = max(500, min(_MAX_SECTION_CHARS, window))
+
+        payload = self._inspect_vi(vi_path)
+        revision = self._inspection_cache_key(vi_path)
+        pseudo = self._pseudo_source_cache.get(
+            revision,
+            str(payload.get("pseudo_code") or ""),
+        )
+        total = len(pseudo)
+        self._record_pseudocode_coverage(vi_path, total, 0, 0)
+        if start >= total:
+            return {
+                "tool": "read_vi_section",
+                "vi_path": str(vi_path),
+                "total_chars": total,
+                "offset": start,
+                "section_text": "",
+                "next_offset": total,
+                "eof": True,
+                "note": "offset 已越过伪代码末尾",
+            }
+        chunk = pseudo[start:start + window]
+        next_offset = start + len(chunk)
+        self._record_pseudocode_coverage(vi_path, total, start, next_offset)
+        coverage = self._pseudocode_coverage_report(vi_path) or {}
+        return {
+            "tool": "read_vi_section",
+            "vi_path": str(vi_path),
+            "total_chars": total,
+            "offset": start,
+            "returned_chars": len(chunk),
+            "section_text": chunk,
+            "next_offset": next_offset,
+            "eof": next_offset >= total,
+            "coverage": coverage,
+        }
+
+    def _record_inspection(self, vi_path: Path, payload: Dict[str, Any]) -> None:
+        """Track what has been parsed and what it revealed, for pending_subvi_paths."""
+
+        value = str(vi_path)
+        if value not in self._inspected_paths:
+            self._inspected_paths.append(value)
+        if value not in self._conversation_inspected_paths:
+            self._conversation_inspected_paths.append(value)
+        total = payload.get("pseudo_total_chars")
+        if total is None:
+            total = len(str(payload.get("pseudo_code") or ""))
+        self._record_pseudocode_coverage(
+            vi_path,
+            int(total),
+            0,
+            min(int(total), _MODEL_PSEUDO_PREVIEW_CHARS),
+        )
+        for raw in payload.get("subvi_paths") or []:
+            text = str(raw)
+            if text not in self._discovered_subvi_paths:
+                self._discovered_subvi_paths.append(text)
+
     def _inspect_vi(self, vi_path: Path) -> Dict[str, Any]:
-        cache_key = (_path_key(vi_path), vi_path.stat().st_mtime_ns, vi_path.stat().st_size)
+        cache_key = self._inspection_cache_key(vi_path)
         cached = self._inspect_cache.get(cache_key)
         if cached is not None:
+            self._record_inspection(vi_path, cached)
             return dict(cached)
 
         agent = LvTransAgent()
@@ -514,13 +1064,24 @@ class DesktopToolRegistry:
             "vi_path": str(vi_path),
             "ok": bool(result.pseudo_code),
             "degraded": bool(result.pseudo_code and result.errors),
-            "subvi_info": _trim_text(result.subvi_info),
+            "subvi_paths": discover_existing_subvi_paths(
+                vi_path,
+                result.pseudo_code,
+            ),
+            # Ahead of the previews: tool_result_text truncates from the end, and
+            # a lost preview is re-readable via the outline while a lost outline
+            # leaves the model back to blind paging.
+            "pseudo_outline": build_pseudocode_outline(result.pseudo_code),
+            "pseudo_total_chars": len(result.pseudo_code),
             "pseudo_code": _trim_text(result.pseudo_code),
+            "subvi_info": _trim_text(result.subvi_info),
             "errors": list(result.errors),
             "error_codes": list(result.error_codes),
             "canceled": self._stopped(),
         }
         self._inspect_cache[cache_key] = dict(payload)
+        self._pseudo_source_cache[cache_key] = result.pseudo_code
+        self._record_inspection(vi_path, payload)
         return payload
 
     def _inspect_vi_folder(self, folder: Path, recursive: bool) -> Dict[str, Any]:
@@ -754,17 +1315,113 @@ class DesktopToolRegistry:
         return report
 
 
+_OUTLINE_CONTROL_RE = re.compile(
+    r"^(?P<var>ctl_\w+)\s*=\s*panel\.add(?P<api>\w+)\(.*?"
+    r"is_indicator\s*=\s*(?P<ind>True|False).*?label\s*=\s*\"(?P<label>[^\"]*)\"",
+)
+# ctl_HW_AO_Mapping=ctl_Mapping_Info.panel.addCluster(...): a nested *container*.
+# Seeking here is what answers "what fields does this cluster have", so it ranks
+# with the top-level controls, not with the leaf fields that follow it.
+_OUTLINE_NESTED_RE = re.compile(
+    r"^(?P<var>ctl_\w+)\s*=\s*(?P<parent>ctl_\w+)\.panel\.add(?P<api>\w+)\(.*?"
+    r"label\s*=\s*\"(?P<label>[^\"]*)\"",
+)
+_OUTLINE_FIELD_RE = re.compile(
+    r"^_\s*=\s*(?P<parent>ctl_\w+)\.panel\.add\w+\(.*?label\s*=\s*\"(?P<label>[^\"]*)\"",
+)
+_OUTLINE_SUBVI_RE = re.compile(
+    r"vibridge\.(?P<kind>polymorphicSubVI|subvi)\(\s*(?:BASE_PATH\s*\+\s*)?r?[\"']"
+    r"(?P<path>[^\"']+)[\"']",
+    re.I,
+)
+_OUTLINE_STRUCT_RE = re.compile(r"add(?P<kind>CaseStructure|ForLoop|WhileLoop)\(")
+_MAX_OUTLINE_ENTRIES = 80
+
+
+def build_pseudocode_outline(pseudo_code: str) -> List[Dict[str, Any]]:
+    """Character offsets of the landmarks worth jumping to.
+
+    Paging blindly from 0 wastes rounds and re-reads the same prefix.  With an
+    index the model seeks straight to the cluster or branch it was asked about,
+    which is usually one bounded read instead of a full scan.
+
+    Entries are ``{"o": offset, "k": kind, "n": name}`` — short keys because this
+    ships inside every inspect_vi result.
+    """
+
+    entries: List[Dict[str, Any]] = []
+    offset = 0
+    for line in (pseudo_code or "").splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped:
+            entry = _outline_entry(stripped)
+            if entry is not None:
+                entry["o"] = offset
+                entries.append(entry)
+        offset += len(line)
+
+    if len(entries) <= _MAX_OUTLINE_ENTRIES:
+        return entries
+    # Over budget: leaf fields are the most numerous and the least useful to seek
+    # to, because jumping to their containing cluster lands just above them.
+    # Containers and call sites are kept whole so nothing becomes unreachable.
+    ranked = [item for item in entries if item["k"] != "field"]
+    room = _MAX_OUTLINE_ENTRIES - len(ranked)
+    if room > 0:
+        fields = [item for item in entries if item["k"] == "field"]
+        # Even sampling, so kept fields span the whole file rather than its head.
+        stride = max(1, len(fields) // room)
+        ranked.extend(fields[::stride][:room])
+        ranked.sort(key=lambda item: item["o"])
+    return ranked[:_MAX_OUTLINE_ENTRIES]
+
+
+def _outline_entry(line: str) -> Dict[str, Any] | None:
+    match = _OUTLINE_CONTROL_RE.match(line)
+    if match:
+        return {
+            "k": "indicator" if match.group("ind") == "True" else "control",
+            "n": match.group("label") or match.group("var"),
+        }
+    match = _OUTLINE_NESTED_RE.match(line)
+    if match:
+        return {"k": "cluster", "n": match.group("label") or match.group("var")}
+    match = _OUTLINE_FIELD_RE.match(line)
+    if match:
+        return {"k": "field", "n": match.group("label")}
+    match = _OUTLINE_SUBVI_RE.search(line)
+    if match:
+        return {
+            "k": "poly_subvi" if match.group("kind").lower() != "subvi" else "subvi",
+            "n": Path(match.group("path")).name,
+        }
+    match = _OUTLINE_STRUCT_RE.search(line)
+    if match:
+        return {"k": match.group("kind").lower(), "n": ""}
+    return None
+
+
 def _compact_model_value(value: Any, *, key: str = "", depth: int = 0) -> Any:
     """Remove source-sized fields while preserving model-relevant facts."""
 
     if depth >= 5:
         return "[嵌套内容已压缩]"
     if isinstance(value, str):
+        if key in _VERBATIM_MODEL_KEYS:
+            # read_vi_section's payload is already bounded by its own max_chars;
+            # trimming it again would defeat the point of paging.
+            return value
         if key in {"generated_source", "pseudo_code", "subvi_info"}:
             return {
                 "chars": len(value),
                 "preview": _trim_text(value, 2400),
-                "note": "完整内容保留在本地产物中，回答时请引用路径而非复述全文",
+                "note": (
+                    "这里只是开头预览。需要预览之外的内容（簇字段、分支逻辑等）时，"
+                    "先在 pseudo_outline 里按名字找到目标的 o(字符偏移)，"
+                    "普通问题再用 read_vi_section 以该 offset 定点读取；完整解析则必须按"
+                    "coverage.missing_ranges 消除全部缺口。禁止基于预览猜测未见内容；"
+                    "回答时引用产物路径而非复述全文"
+                ),
             }
         return _trim_text(value, 3000)
     if isinstance(value, dict):

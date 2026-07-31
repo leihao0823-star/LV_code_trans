@@ -7,6 +7,7 @@ import pytest
 
 from lv_trans.desktop_tools import (
     DesktopToolRegistry,
+    discover_existing_subvi_paths,
     extract_vi_folder_paths,
     extract_vi_paths,
     requested_conversion_target,
@@ -24,6 +25,29 @@ def test_extract_vi_paths_handles_quoted_and_bare_windows_paths():
         r"D:\LabVIEW Examples\Waveform Create.vi",
         r"C:\Project\Sub VI\Second.vi",
     ]
+
+
+def test_extract_vi_path_before_chinese_possessive_suffix():
+    text = r"这个vi中的子vi C:\StarSim FPGA\Source\6020Trans\subVIs\ZynqIP_Trans_save_I32_array.vi的功能是什么"
+    expected = [
+        r"C:\StarSim FPGA\Source\6020Trans\subVIs\ZynqIP_Trans_save_I32_array.vi"
+    ]
+    assert extract_vi_paths(text) == expected
+    assert extract_vi_paths(
+        text.replace("的功能是什么", "=真实存在的文件")
+    ) == expected
+
+
+def test_discovers_existing_subvi_paths_from_base_path_pseudo(tmp_path):
+    parent = tmp_path / "Parent.vi"
+    child = tmp_path / "Child.vi"
+    parent.write_bytes(b"")
+    child.write_bytes(b"")
+    pseudo = '#BASE_PATH: {}\nvalue = vibridge.subvi(BASE_PATH + r"\\Child.vi")'.format(
+        tmp_path
+    )
+
+    assert discover_existing_subvi_paths(parent, pseudo) == [str(child.resolve())]
 
 
 def test_extract_vi_folder_paths_only_accepts_desktop_folder_marker():
@@ -63,6 +87,7 @@ def test_registry_exposes_inspect_and_convert_tools():
         "inspect_vi",
         "convert_vi",
         "inspect_vi_folder",
+        "read_vi_section",
         "convert_vi_folder",
     ]
 
@@ -72,6 +97,7 @@ def test_registry_hides_and_rejects_conversion_for_inspection_request():
         vi_path = Path(folder) / "Parameter Convert.vi"
         vi_path.write_bytes(b"")
         registry = DesktopToolRegistry(output_root=Path(folder) / "output")
+        registry.set_user_approved_paths([str(vi_path)])
         registry.authorize_from_messages(
             [
                 {
@@ -87,7 +113,8 @@ def test_registry_hides_and_rejects_conversion_for_inspection_request():
             item["function"]["name"]
             for item in registry.available_schemas()
         ]
-        assert names == ["inspect_vi", "inspect_vi_folder"]
+        # Read-only tools stay; only the conversion pair is withheld.
+        assert names == ["inspect_vi", "inspect_vi_folder", "read_vi_section"]
         with pytest.raises(PermissionError, match="禁止自动转换"):
             registry.execute(
                 "convert_vi",
@@ -100,6 +127,7 @@ def test_registry_limits_conversion_tool_to_explicit_current_target():
         vi_path = Path(folder) / "allowed.vi"
         vi_path.write_bytes(b"")
         registry = DesktopToolRegistry(output_root=Path(folder) / "output")
+        registry.set_user_approved_paths([str(vi_path)])
         registry.authorize_from_messages(
             [
                 {"role": "user", "content": "解析 `{}`".format(vi_path)},
@@ -144,6 +172,13 @@ def test_registry_only_allows_vi_paths_explicitly_supplied_by_user():
         registry.authorize_from_messages(
             [{"role": "user", "content": "读取 `{}`".format(allowed)}]
         )
+        with pytest.raises(PermissionError, match="审批"):
+            registry.execute("inspect_vi", {"vi_path": str(allowed)})
+
+        registry.set_user_approved_paths([str(allowed)])
+        registry.authorize_from_messages(
+            [{"role": "user", "content": "读取 `{}`".format(allowed)}]
+        )
 
         with patch.object(
             registry,
@@ -163,6 +198,7 @@ def test_registry_batch_inspects_every_vi_in_authorized_folder():
         (root / "one.vi").write_bytes(b"")
         (nested / "two.VI").write_bytes(b"")
         registry = DesktopToolRegistry(output_root=root / "output")
+        registry.set_user_approved_paths([], [str(root)])
         registry.authorize_from_messages(
             [{"role": "user", "content": "本地 VI 文件夹：`{}`".format(root)}]
         )

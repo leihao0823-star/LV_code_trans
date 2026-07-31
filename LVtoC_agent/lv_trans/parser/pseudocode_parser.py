@@ -7,9 +7,15 @@ from pathlib import Path
 
 from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
 from ..compat.advisor_cycle import parse_advisor_graph_cycle
+from ..common.polymorphic import resolve_selection
 
 _SUBVI_RE = re.compile(
     r"vibridge\.subvi\(\s*(?P<base>BASE_PATH\s*\+\s*)?r?[\"'](?P<path>[^\"']+)[\"']",
+    re.I,
+)
+_POLY_SUBVI_RE = re.compile(
+    r"vibridge\.polymorphicSubVI\(\s*(?P<base>BASE_PATH\s*\+\s*)?r?[\"'](?P<path>[^\"']+)[\"']"
+    r"(?:[^)]*?selection\s*=\s*(?P<selection>\d+))?",
     re.I,
 )
 _BASE_PATH_RE = re.compile(r"#BASE_PATH:\s*([^\r\n]+)", re.I)
@@ -157,6 +163,35 @@ class PseudocodeParser:
                 attrs={"callee_path": callee_path, "call_expr": rhs.strip()},
             )
 
+        # Must precede _ASSIGN_RE: the line is a plain assignment syntactically,
+        # and "vibridge.polymorphicsubvi" does not contain "vibridge.subvi".
+        if "vibridge.polymorphicsubvi" in line.lower():
+            lhs, _, rhs = line.partition("=")
+            targets = [t.strip() for t in lhs.split(",") if t.strip()] if "=" in line else []
+            m = _POLY_SUBVI_RE.search(line)
+            callee_path = ""
+            selection: int | None = None
+            if m:
+                callee_path = m.group("path")
+                if m.group("base") and base_path:
+                    separator = "\\" if re.match(r"^[A-Za-z]:", base_path) else "/"
+                    callee_path = base_path.rstrip("\\/") + separator + callee_path.lstrip("\\/")
+                raw_selection = m.group("selection")
+                if raw_selection is not None:
+                    selection = int(raw_selection)
+            instance_path = resolve_selection(callee_path, selection) if callee_path else ""
+            return OpNode(
+                op_kind=OpKind.POLYMORPHIC_SUBVI_CALL,
+                source_line=line,
+                result_vars=targets,
+                attrs={
+                    "callee_path": callee_path,
+                    "selection": selection,
+                    "instance_path": instance_path,
+                    "call_expr": rhs.strip(),
+                },
+            )
+
         if "vicluster.NamedUnbundle" in line:
             return OpNode(op_kind=OpKind.NAMED_UNBUNDLE, source_line=line)
         if "vicluster.NamedBundle" in line:
@@ -193,11 +228,19 @@ class PseudocodeParser:
     def _collect_subvi_deps(ast: VI_AST) -> list[str]:
         seen: set[str] = set()
         out: list[str] = []
-        for op in ast.operations:
-            if op.op_kind != OpKind.SUBVI_CALL:
-                continue
-            path = op.attrs.get("callee_path", "")
+
+        def add(path: str) -> None:
             if path and path not in seen:
                 seen.add(path)
                 out.append(path)
+
+        for op in ast.operations:
+            if op.op_kind == OpKind.SUBVI_CALL:
+                add(str(op.attrs.get("callee_path", "")))
+            elif op.op_kind == OpKind.POLYMORPHIC_SUBVI_CALL:
+                # The wrapper has no diagram to translate; the real dependency is
+                # the selected instance.  Keep the wrapper too when unresolved,
+                # so the edge is never silently dropped.
+                instance = str(op.attrs.get("instance_path", ""))
+                add(instance or str(op.attrs.get("callee_path", "")))
         return out

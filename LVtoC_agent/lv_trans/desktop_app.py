@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -17,16 +17,21 @@ from .desktop_client import (
     CompatibleChatClient,
     MODEL_PROVIDER_PRESETS,
     ModelSettings,
+    approval_candidate_vi_paths,
+    canonical_provider_base_url,
     load_conversations,
     model_provider_preset,
     normalize_model_provider,
     persisted_tool_memory,
+    remembered_subvi_paths,
+    requests_remembered_subvi_collection,
     save_conversations,
     upsert_persisted_tool_memory,
 )
+from .common.logger import log_event, set_log_file
 from .desktop_drop import TkFileDrop, discover_vi_files, merge_attachments
 from .desktop_runtime import desktop_runtime_problem
-from .desktop_tools import DesktopToolRegistry
+from .desktop_tools import DesktopToolRegistry, extract_vi_paths
 
 
 INK = "#13202b"
@@ -39,6 +44,222 @@ CYAN_DARK = "#0a8fa2"
 CORAL = "#f06a4f"
 MUTED = "#6f797f"
 LINE = "#d8d4cb"
+
+VI_PERMISSION_ASK = "ask"
+VI_PERMISSION_AUTO = "auto"
+VI_PERMISSION_FULL = "full"
+DEFAULT_VI_PERMISSION_MODE = VI_PERMISSION_ASK
+VI_PERMISSION_OPTIONS = {
+    VI_PERMISSION_ASK: (
+        "请求批准",
+        "每次读取新的本地 VI 前都向你确认",
+        "✋",
+    ),
+    VI_PERMISSION_AUTO: (
+        "替我审批",
+        "Agent 的读取申请自动同意，不弹窗、不需你确认；每次放行都记录并展示",
+        "⌁",
+    ),
+    VI_PERMISSION_FULL: (
+        "完全访问权限",
+        "Agent 自行读取本地 VI，无需申请；每次访问都记录并展示",
+        "⚠",
+    ),
+}
+
+
+def normalize_vi_permission_mode(value: object) -> str:
+    mode = str(value or "").strip().lower()
+    if mode in VI_PERMISSION_OPTIONS:
+        return mode
+    return DEFAULT_VI_PERMISSION_MODE
+
+
+class ViPermissionDialog(tk.Toplevel):
+    """Application-native approval and permission mode dialog."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        current_mode: str,
+        pending_paths: Optional[List[str]] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title("本地访问权限")
+        self.configure(bg=WHITE)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.pending_paths = list(pending_paths or [])
+        self.initial_mode = normalize_vi_permission_mode(current_mode)
+        self.selected_mode = self.initial_mode
+        self.result: Optional[Tuple[bool, str]] = None
+        self.mode_buttons: Dict[str, tk.Button] = {}
+
+        height = 610 if self.pending_paths else 485
+        self.geometry("620x{}".format(height))
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _event: self._cancel())
+        self.bind("<Return>", lambda _event: self._confirm())
+
+        header = tk.Frame(self, bg=WHITE)
+        header.pack(fill="x", padx=34, pady=(28, 12))
+        tk.Label(
+            header,
+            text="LV AGENT ACCESS",
+            bg=WHITE,
+            fg=CORAL,
+            font=("Consolas", 9, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text=(
+                "允许读取这些本地 VI？"
+                if self.pending_paths
+                else "如何批准 LV Agent 操作？"
+            ),
+            bg=WHITE,
+            fg=INK,
+            font=("Microsoft YaHei UI", 20, "bold"),
+        ).pack(anchor="w", pady=(5, 0))
+        tk.Label(
+            header,
+            text=(
+                "选择本次操作的处理方式。权限设置仅保存在当前对话中。"
+                if self.pending_paths
+                else "为当前对话选择本地 VI 的访问策略。"
+            ),
+            bg=WHITE,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 9),
+        ).pack(anchor="w", pady=(7, 0))
+
+        if self.pending_paths:
+            path_panel = tk.Frame(
+                self,
+                bg="#f7f5f0",
+                highlightbackground=LINE,
+                highlightthickness=1,
+            )
+            path_panel.pack(fill="x", padx=34, pady=(0, 15))
+            shown = self.pending_paths[:4]
+            path_text = "\n".join("• {}".format(path) for path in shown)
+            if len(self.pending_paths) > len(shown):
+                path_text += "\n• 另有 {} 个路径".format(
+                    len(self.pending_paths) - len(shown)
+                )
+            tk.Label(
+                path_panel,
+                text=path_text,
+                bg="#f7f5f0",
+                fg=INK,
+                justify="left",
+                anchor="w",
+                wraplength=525,
+                font=("Consolas", 8),
+                padx=14,
+                pady=11,
+            ).pack(fill="x")
+
+        modes = tk.Frame(self, bg=WHITE)
+        modes.pack(fill="x", padx=34)
+        for mode, (_title, _description, _icon) in VI_PERMISSION_OPTIONS.items():
+            button = tk.Button(
+                modes,
+                command=lambda selected=mode: self._select_mode(selected),
+                bg=WHITE,
+                fg=INK,
+                activebackground="#eef7f8",
+                activeforeground=INK,
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=LINE,
+                anchor="w",
+                justify="left",
+                wraplength=500,
+                font=("Microsoft YaHei UI", 10),
+                padx=16,
+                pady=10,
+            )
+            button.pack(fill="x", pady=(0, 8))
+            self.mode_buttons[mode] = button
+        self._render_modes()
+
+        footer = tk.Frame(self, bg=WHITE)
+        footer.pack(side="bottom", fill="x", padx=34, pady=(12, 25))
+        tk.Button(
+            footer,
+            text="暂不允许" if self.pending_paths else "取消",
+            command=self._cancel,
+            bg=WHITE,
+            fg=INK,
+            activebackground="#ece9e2",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=LINE,
+            font=("Microsoft YaHei UI", 9),
+            padx=18,
+            pady=8,
+        ).pack(side="right")
+        tk.Button(
+            footer,
+            text="允许并继续" if self.pending_paths else "保存权限设置",
+            command=self._confirm,
+            bg=CYAN,
+            fg=NAVY,
+            activebackground="#3ac8d7",
+            relief="flat",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=18,
+            pady=9,
+        ).pack(side="right", padx=(0, 9))
+
+        self.grab_set()
+        self.after_idle(self._center_over_parent)
+
+    def _center_over_parent(self) -> None:
+        self.update_idletasks()
+        parent = self.master
+        x = parent.winfo_rootx() + max(
+            0, (parent.winfo_width() - self.winfo_width()) // 2
+        )
+        y = parent.winfo_rooty() + max(
+            0, (parent.winfo_height() - self.winfo_height()) // 2
+        )
+        self.geometry("+{}+{}".format(x, y))
+
+    def _select_mode(self, mode: str) -> None:
+        self.selected_mode = normalize_vi_permission_mode(mode)
+        self._render_modes()
+
+    def _render_modes(self) -> None:
+        for mode, button in self.mode_buttons.items():
+            title, description, icon = VI_PERMISSION_OPTIONS[mode]
+            selected = mode == self.selected_mode
+            recommended = "  ·  推荐" if mode == VI_PERMISSION_AUTO else ""
+            button.configure(
+                text="{}  {}{}\n     {}".format(
+                    "✓" if selected else icon,
+                    title,
+                    recommended,
+                    description,
+                ),
+                bg="#eef7f8" if selected else WHITE,
+                fg=CYAN_DARK if selected else INK,
+                highlightbackground=CYAN if selected else LINE,
+            )
+
+    def _confirm(self) -> None:
+        self.result = (True, self.selected_mode)
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = (False, self.initial_mode)
+        self.destroy()
+
+    def show(self) -> Tuple[bool, str]:
+        self.wait_window()
+        return self.result or (False, self.initial_mode)
 
 
 class SettingsDialog(tk.Toplevel):
@@ -56,6 +277,8 @@ class SettingsDialog(tk.Toplevel):
         self.transient(parent)
         self.grab_set()
         self.on_save = on_save
+        self._base_url = settings.base_url
+        self._api_protocol = settings.api_protocol
 
         self.provider = tk.StringVar(
             value=normalize_model_provider(
@@ -261,6 +484,8 @@ class SettingsDialog(tk.Toplevel):
         preset = model_provider_preset(self.provider.get())
         self.provider.set(preset.name)
         self.model.set(preset.default_model)
+        # Switching away from GLM Coding Plan drops the coding endpoint.
+        self._base_url = canonical_provider_base_url(preset.name, self._base_url)
 
     def _clear_key(self) -> None:
         self._existing_api_key = ""
@@ -284,12 +509,13 @@ class SettingsDialog(tk.Toplevel):
         if not self.model.get().strip():
             messagebox.showerror("配置错误", "请填写模型名称。", parent=self)
             return
-        preset = model_provider_preset(self.provider.get())
+        preset = model_provider_preset(self.provider.get(), self._base_url)
         settings = ModelSettings(
             provider=preset.name,
-            base_url=preset.base_url,
+            base_url=canonical_provider_base_url(preset.name, self._base_url),
             model=self.model.get().strip(),
             api_key=self.api_key.get().strip() or self._existing_api_key,
+            api_protocol=self._api_protocol,
             timeout_seconds=timeout,
             temperature=temperature,
             max_output_tokens=max_output_tokens,
@@ -322,6 +548,14 @@ class LVAgentDesktop:
 
         self.settings = ModelSettings.load()
         self.tool_registry = DesktopToolRegistry()
+        # No console in the packaged app: without a file sink, access grants and
+        # the last event before a hang are both lost.
+        set_log_file(
+            self.tool_registry.output_root
+            / "logs"
+            / "lv_agent_{}.log".format(time.strftime("%Y%m%d"))
+        )
+        log_event("LV Agent 启动，模型={}".format(self.settings.model))
         self.conversations: List[Dict[str, object]] = load_conversations()
         self.active_id: Optional[str] = None
         self.attachments: List[Path] = []
@@ -546,6 +780,22 @@ class LVAgentDesktop:
         tk.Label(actions, text="Enter 发送 · Shift + Enter 换行", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8)).pack(side="left")
         self.send_button = tk.Button(actions, text="发送 ↑", command=self._send, bg=CYAN, fg=NAVY, activebackground="#3ac8d7", relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
         self.send_button.pack(side="right")
+        self.permission_button = tk.Button(
+            actions,
+            text="",
+            command=self._open_vi_permission_settings,
+            bg=WHITE,
+            fg=MUTED,
+            activebackground="#eef7f8",
+            activeforeground=CYAN_DARK,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=LINE,
+            font=("Microsoft YaHei UI", 8),
+            padx=10,
+            pady=6,
+        )
+        self.permission_button.pack(side="right", padx=(0, 8))
         self.stop_button = tk.Button(actions, text="停止 ■", command=self._stop, bg=CORAL, fg=NAVY, relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
 
     def _active(self) -> Optional[Dict[str, object]]:
@@ -559,6 +809,9 @@ class LVAgentDesktop:
             "title": "新对话",
             "updated_at": time.time(),
             "messages": [],
+            "approved_vi_paths": [],
+            "approved_vi_folders": [],
+            "vi_permission_mode": DEFAULT_VI_PERMISSION_MODE,
         }
         self.conversations.insert(0, conversation)
         self.active_id = str(conversation["id"])
@@ -632,9 +885,11 @@ class LVAgentDesktop:
         self.chat.configure(state="normal")
         self.chat.delete("1.0", "end")
         if not conversation:
+            self._update_permission_button()
             self.chat.configure(state="disabled")
             return
         self.title_label.configure(text=str(conversation.get("title", "新对话")))
+        self._update_permission_button()
         messages = conversation.get("messages", [])
         if not isinstance(messages, list) or not messages:
             self.chat.insert("end", "把复杂的 VI，变成清晰的代码\n", "empty_title")
@@ -808,6 +1063,154 @@ class LVAgentDesktop:
         self._send()
         return "break"
 
+    def _prepare_vi_access_approvals(
+        self,
+        conversation: Dict[str, object],
+        text: str,
+        selected_vi_paths: List[Path],
+        selected_vi_folders: List[Path],
+    ) -> List[str]:
+        """Apply the conversation policy to newly referenced VI paths."""
+
+        approved_paths = [
+            str(Path(value).resolve())
+            for value in conversation.get("approved_vi_paths", [])
+            if str(value).strip()
+        ]
+        approved_folders = [
+            str(Path(value).resolve())
+            for value in conversation.get("approved_vi_folders", [])
+            if str(value).strip()
+        ]
+
+        def add_unique(values: List[str], raw_values: List[Path]) -> None:
+            keys = {value.casefold() for value in values}
+            for raw in raw_values:
+                value = str(Path(raw).resolve())
+                key = value.casefold()
+                if key not in keys:
+                    keys.add(key)
+                    values.append(value)
+
+        # Picking or dropping a file/folder is already an explicit user action.
+        add_unique(approved_paths, selected_vi_paths)
+        add_unique(approved_folders, selected_vi_folders)
+
+        messages = conversation.get("messages", [])
+        history = messages if isinstance(messages, list) else []
+        candidates = approval_candidate_vi_paths(text, history)
+        approved_keys = {value.casefold() for value in approved_paths}
+        pending: List[str] = []
+        for raw in candidates:
+            value = str(Path(raw).resolve())
+            if value.casefold() not in approved_keys:
+                pending.append(value)
+
+        mode = normalize_vi_permission_mode(
+            conversation.get("vi_permission_mode")
+        )
+        conversation["vi_permission_mode"] = mode
+        explicit_keys = {
+            str(Path(raw).resolve()).casefold()
+            for raw in extract_vi_paths(text)
+        }
+        if requests_remembered_subvi_collection(text):
+            explicit_keys.update(path.casefold() for path in pending)
+        # "替我审批" is the elevated mode: a subVI found inside a VI the user
+        # already had parsed is covered by that decision and is read-only, so it
+        # no longer prompts.  Narrower than 完全访问权限 by construction — this
+        # admits only user-named paths and discovered dependencies, never a path
+        # of some other provenance.
+        dependency_keys = {
+            str(Path(raw).resolve()).casefold()
+            for raw in remembered_subvi_paths(history)
+        }
+        automatic: List[str] = []
+        approval_required = list(pending)
+        if mode == VI_PERMISSION_FULL:
+            automatic = list(pending)
+            approval_required = []
+        elif mode == VI_PERMISSION_AUTO:
+            auto_keys = explicit_keys | dependency_keys
+            automatic = [
+                path for path in pending if path.casefold() in auto_keys
+            ]
+            approval_required = [
+                path for path in pending if path.casefold() not in auto_keys
+            ]
+        if automatic:
+            add_unique(approved_paths, [Path(path) for path in automatic])
+
+        denied: List[str] = []
+        if approval_required:
+            granted, selected_mode = self._request_vi_access_approval(
+                approval_required,
+                mode,
+            )
+            mode = normalize_vi_permission_mode(selected_mode)
+            conversation["vi_permission_mode"] = mode
+            if granted:
+                add_unique(
+                    approved_paths,
+                    [Path(path) for path in approval_required],
+                )
+            else:
+                denied = approval_required
+        conversation["approved_vi_paths"] = approved_paths
+        conversation["approved_vi_folders"] = approved_folders
+        if getattr(self, "permission_button", None) is not None:
+            self._update_permission_button()
+        return denied
+
+    def _request_vi_access_approval(
+        self,
+        pending_paths: List[str],
+        current_mode: str,
+    ) -> Tuple[bool, str]:
+        dialog = ViPermissionDialog(
+            self.root,
+            current_mode=current_mode,
+            pending_paths=pending_paths,
+        )
+        return dialog.show()
+
+    def _open_vi_permission_settings(self) -> None:
+        if self.busy:
+            return
+        conversation = self._active()
+        if not conversation:
+            return
+        current_mode = normalize_vi_permission_mode(
+            conversation.get("vi_permission_mode")
+        )
+        confirmed, selected_mode = ViPermissionDialog(
+            self.root,
+            current_mode=current_mode,
+        ).show()
+        if not confirmed:
+            return
+        conversation["vi_permission_mode"] = normalize_vi_permission_mode(
+            selected_mode
+        )
+        conversation["updated_at"] = time.time()
+        self._persist()
+        self._update_permission_button()
+
+    def _update_permission_button(self) -> None:
+        button = getattr(self, "permission_button", None)
+        if button is None:
+            return
+        conversation = self._active()
+        mode = normalize_vi_permission_mode(
+            conversation.get("vi_permission_mode") if conversation else None
+        )
+        title, _description, icon = VI_PERMISSION_OPTIONS[mode]
+        button.configure(
+            text="{}  {}  ▾".format(icon, title),
+            fg=CORAL if mode == VI_PERMISSION_FULL else MUTED,
+            state="normal" if conversation and not self.busy else "disabled",
+        )
+
     def _send(self) -> None:
         if self.busy:
             return
@@ -815,6 +1218,18 @@ class LVAgentDesktop:
         if not conversation:
             return
         text = self.input.get("1.0", "end-1c").strip()
+        selected_vi_paths = [
+            path.resolve()
+            for path in self.attachments
+            if path.suffix.lower() == ".vi"
+        ]
+        selected_vi_folders = [
+            Path(str(item.get("path"))).resolve()
+            for item in self.vi_folders
+        ]
+        denied_paths = self._prepare_vi_access_approvals(
+            conversation, text, selected_vi_paths, selected_vi_folders
+        )
         file_blocks = []
         text_file_count = sum(
             1 for path in self.attachments if path.suffix.lower() != ".vi"
@@ -859,6 +1274,11 @@ class LVAgentDesktop:
                 )
             )
         text += "".join(file_blocks)
+        if denied_paths:
+            text += (
+                "\n\n[本地访问审批结果：用户未授权桌面宿主读取以下路径：\n{}\n"
+                "不得调用本地工具或声称已读取这些文件。]"
+            ).format("\n".join(denied_paths))
         if not text:
             return
         if not self.settings.api_key:
@@ -878,6 +1298,13 @@ class LVAgentDesktop:
         self._persist()
         self._refresh_conversation_list()
         self._render_active()
+        self.tool_registry.set_user_approved_paths(
+            conversation.get("approved_vi_paths", []),
+            conversation.get("approved_vi_folders", []),
+        )
+        self.tool_registry.set_permission_mode(
+            normalize_vi_permission_mode(conversation.get("vi_permission_mode"))
+        )
 
         self.busy = True
         self.stream_buffer = ""
@@ -906,6 +1333,7 @@ class LVAgentDesktop:
                     "local_path",
                     "target",
                     "ok",
+                    "subvi_paths",
                     "degraded",
                 ):
                     record[key] = item.get(key)
@@ -942,10 +1370,13 @@ class LVAgentDesktop:
         name: str,
         value: Dict[str, object],
     ) -> None:
+        if name == "read_vi_section":
+            return
         local_path = str(value.get("vi_path") or value.get("folder_path") or "")
         display_name = Path(local_path).name if local_path else ""
         labels = {
             "inspect_vi": "读取 VI",
+            "read_vi_section": "续读 VI 伪代码",
             "convert_vi": "转换 VI",
             "inspect_vi_folder": "批量读取文件夹",
             "convert_vi_folder": "批量转换文件夹",
@@ -1064,6 +1495,7 @@ class LVAgentDesktop:
         self.conversation_list.configure(state=state)
         self.attach_button.configure(state=state)
         self.folder_button.configure(state=state)
+        self.permission_button.configure(state=state)
         self.send_button.configure(state=state)
         if busy:
             self.send_button.pack_forget()

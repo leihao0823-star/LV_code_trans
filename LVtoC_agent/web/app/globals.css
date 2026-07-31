@@ -1,0 +1,37 @@
+@import "tailwindcss";
+@import "./shell.css";
+@import "./chat.css";
+
+:root {
+  --ink: #13202b;
+  --ink-soft: #33414c;
+  --navy: #0d1b26;
+  --navy-light: #162a38;
+  --paper: #f4f1ea;
+  --white: #fffdf8;
+  --cyan: #19b6c9;
+  --cyan-dark: #0a8fa2;
+  --coral: #f06a4f;
+  --line: rgba(19, 32, 43, 0.14);
+  --muted: #6f797f;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--paper); color: var(--ink); }
+body { font-family: Inter, "SF Pro Display", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+button, textarea, input { color: inherit; font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--cyan) 42%, transparent);
+  outline-offset: 2px;
+}
+
+.boot { align-items: center; background: var(--navy); color: #aab4b8; display: flex; gap: 16px; inset: 0; justify-content: center; position: fixed; }
+.boot b, .brand > b {
+  align-items: center; background: var(--cyan); color: #06202b; display: flex;
+  font-family: Georgia, serif; font-size: 18px; height: 42px; justify-content: center; width: 42px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+}

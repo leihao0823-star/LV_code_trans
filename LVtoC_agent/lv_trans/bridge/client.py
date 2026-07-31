@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from ..common.exceptions import ComDisconnectedError, ComTimeoutError
+from ..common.polymorphic import instance_names, resolve_names_to_paths
+from . import labview_bitness
 from .config import OUTPUT_TERMINALS, OUTPUT_TERMINALS_LEGACY, TOOL_VIS
 
 
@@ -21,6 +23,17 @@ _LOG = logging.getLogger(__name__)
 _LABVIEW_RESTART_LOCK = threading.Lock()
 _LABVIEW_RESTART_GENERATION = 0
 _FALSE_ENV_VALUES = {"0", "false", "no", "off"}
+
+# LabVIEW ActiveX ``VI.VIType``: 1=Standard VI, 2=Control, 3=Global, 4=Polymorphic.
+_VITYPE_POLYMORPHIC = 4
+
+# 无标题 LVDChild 弹窗几乎都是工具 VI 自己的运行时报错框（Error 1055 等），
+# 之后 LabVIEW 想打开加密工具 VI 的框图高亮错误，又会弹 Authentication 密码框。
+# 守卫关掉正文就没了，所以把复现办法写进消息，避免被误判成本机环境故障。
+_BLOCKING_DIALOG_HINT = (
+    "这通常是 vi_advisor 工具 VI 自身的运行时报错框（及其后续 Authentication "
+    "密码框），而非本机 LabVIEW 环境故障；设 LV_TRANS_NO_DIALOG_GUARD=1 复跑可看到弹窗原文。"
+)
 
 
 class ViAdvisorError(RuntimeError):
@@ -46,6 +59,44 @@ class BlockingDialogError(ViAdvisorError):
     def __init__(self, message: str, *, session_valid: bool = True) -> None:
         super().__init__(message)
         self.session_valid = session_valid
+
+
+class PolymorphicViError(ViAdvisorError):
+    """Target VI is polymorphic; vi_advisor cannot extract a block diagram from it.
+
+    A polymorphic VI is only an instance table — it has no panel or diagram of
+    its own.  ``VI2Python_Panel_Controls_to_Code.vi`` therefore hits a Property
+    Node on a nonexistent panel object and raises LabVIEW Error 1055 ("Object
+    reference is invalid"), whose modal dialog stalls COM until DialogGuard
+    dismisses it.  Detecting the VI type up front keeps that whole path unused.
+    """
+
+    def __init__(
+        self,
+        vi_path: str,
+        instances: list[str],
+        *,
+        ordered: bool = False,
+    ) -> None:
+        self.vi_path = vi_path
+        self.instances = list(instances)
+        self.ordered = bool(ordered) and bool(instances)
+        if self.ordered:
+            listing = "\n".join(
+                f"  selection={index} -> {item}"
+                for index, item in enumerate(self.instances)
+            )
+        else:
+            listing = "\n".join(f"  - {item}" for item in self.instances)
+        super().__init__(
+            "{} 是多态 VI（VIType={}），本身没有程序框图，"
+            "get_labview_vi_content 无法解析它。请改为解析它的实例 VI：\n{}{}".format(
+                vi_path,
+                _VITYPE_POLYMORPHIC,
+                listing or "  （未能读取实例列表）",
+                "" if self.ordered else "\n  （顺序未知，勿用于对应 selection 索引）",
+            )
+        )
 
 
 def _cancel_requested(cancel_event: Any | None) -> bool:
@@ -78,6 +129,55 @@ def _subvi_timeout_seconds() -> float:
     return 25.0
 
 
+def _polymorphic_instance_order(vi_path: str, names: list[str]) -> list[str] | None:
+    """Order instance names the way ``selection=N`` indexes them, or None.
+
+    ``VI.Callees`` comes back in an arbitrary order, but the pseudo-code emits
+    ``vibridge.polymorphicSubVI(..., selection=N, ...)`` where N indexes the
+    polymorphic VI's own instance table, which ``graph.polymorphic`` reads from
+    the file.  Two call sites pin this down — in both, the ``Callees`` index
+    named a different instance whose connector pane did not match the call:
+
+    * ``StarSim_File_GetElement.vi`` selection=0 → ``(ByName)``
+    * ``StarSim_File_Data_To_String.vi`` selection=1 → ``(1DArray)``
+
+    Returns None when the table is unreadable or misses a name, so callers can
+    avoid publishing a bogus index.
+    """
+
+    table = {leaf.casefold(): index for index, leaf in enumerate(instance_names(vi_path))}
+    if not table:
+        return None
+
+    ranked: list[tuple[int, str]] = []
+    for name in names:
+        index = table.get(str(name).split(":")[-1].casefold())
+        if index is None:
+            return None
+        ranked.append((index, str(name)))
+    return [name for _, name in sorted(ranked)]
+
+
+def _resolve_callee_paths(vi_path: str, names: list[str]) -> list[str]:
+    """Map library-qualified callee names onto files near ``vi_path``."""
+
+    return resolve_names_to_paths(vi_path, names)
+
+
+def _vi_type_probe_timeout_seconds(default: float = 20.0) -> float:
+    """Metadata-only probe: GetVIReference plus two property reads."""
+    raw = os.environ.get("LV_TRANS_VITYPE_TIMEOUT", str(default)).strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return default
+
+
+def _vi_type_probe_enabled() -> bool:
+    """Pre-check target VIType before get_labview_vi_content unless disabled."""
+    return os.environ.get("LV_TRANS_VITYPE_PROBE", "1").strip().lower() not in _FALSE_ENV_VALUES
+
+
 def _win32com_client():
     """Import pywin32 only when COM extraction is actually used."""
     try:
@@ -97,6 +197,9 @@ def _dispatch_labview_application() -> Any:
     dynamic dispatch exposes ``GetVIReference`` consistently in both cached
     and uncached environments.
     """
+    bitness_problem = labview_bitness.labview_com_bitness_problem()
+    if bitness_problem:
+        raise ViAdvisorError(bitness_problem)
     return _win32com_client().dynamic.Dispatch("LabVIEW.Application")
 
 
@@ -226,22 +329,38 @@ def _labview_executable() -> Path:
             return executable
         raise ViAdvisorError(f"LV_TRANS_LABVIEW_EXE does not exist: {executable}")
 
+    try:
+        target_bitness = labview_bitness.requested_labview_bitness()
+    except ValueError as exc:
+        raise ViAdvisorError(str(exc)) from exc
+
     candidates: list[Path] = []
-    for tool_path in TOOL_VIS.values():
-        for parent in Path(tool_path).parents:
-            candidate = parent / "LabVIEW.exe"
-            if candidate not in candidates:
-                candidates.append(candidate)
-    for root_name in ("ProgramFiles(x86)", "ProgramFiles"):
+    if target_bitness == 32:
+        for tool_path in TOOL_VIS.values():
+            for parent in Path(tool_path).parents:
+                candidate = parent / "LabVIEW.exe"
+                if candidate not in candidates:
+                    candidates.append(candidate)
+
+    root_names = (
+        ("ProgramFiles(x86)",)
+        if target_bitness == 32
+        else ("ProgramW6432", "ProgramFiles")
+    )
+    for root_name in root_names:
         root = os.environ.get(root_name, "").strip()
         if root:
             candidates.append(
                 Path(root) / "National Instruments" / "LabVIEW 2020" / "LabVIEW.exe"
             )
-    candidates.extend([
-        Path(r"C:\Program Files (x86)\National Instruments\LabVIEW 2020\LabVIEW.exe"),
-        Path(r"C:\Program Files\National Instruments\LabVIEW 2020\LabVIEW.exe"),
-    ])
+    default_root = (
+        r"C:\Program Files (x86)"
+        if target_bitness == 32
+        else r"C:\Program Files"
+    )
+    candidates.append(
+        Path(default_root) / "National Instruments" / "LabVIEW 2020" / "LabVIEW.exe"
+    )
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -426,9 +545,10 @@ def call_with_timeout(
         reason = abort_condition() if callable(abort_condition) else ""
         if not done.is_set() and reason:
             raise BlockingDialogError(
-                "{} blocked by an automatically closed LabVIEW window: {}".format(
+                "{} blocked by an automatically closed LabVIEW window: {}. {}".format(
                     label,
                     reason,
+                    _BLOCKING_DIALOG_HINT,
                 ),
                 session_valid=False,
             )
@@ -489,8 +609,9 @@ def run_vi_async_with_polling(
                 vi.Abort()
             finally:
                 raise BlockingDialogError(
-                    "LabVIEW 阻塞窗口已自动关闭，当前工具 VI 已中止：{}".format(
-                        reason
+                    "LabVIEW 阻塞窗口已自动关闭，当前工具 VI 已中止：{}。{}".format(
+                        reason,
+                        _BLOCKING_DIALOG_HINT,
                     )
                 )
         if _cancel_requested(cancel_event):
@@ -1248,11 +1369,82 @@ class ViAdvisorClient:
         finally:
             _close_vi_front_panel(vi)
 
+    def probe_vi_type(self, vi_path: str | Path) -> tuple[int, list[str]]:
+        """Return ``(VIType, callee names)`` for a target VI.
+
+        Metadata only: ``GetVIReference`` plus two property reads on the Main
+        instance, so it needs neither the isolated project nor a VI run.  For a
+        polymorphic VI ``Callees`` is exactly its instance list.  Names come back
+        library-qualified (``FileFormat.lvlib:Foo.vi``); ``GetVIReference`` only
+        accepts paths, so mapping them to files is the caller's job.
+        """
+
+        vi_path = str(Path(vi_path).resolve())
+
+        def _body() -> tuple[int, list[str]]:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            try:
+                lv = _dispatch_labview_application()
+                vi = _win32com_client().dynamic.Dispatch(lv.GetVIReference(vi_path))
+                return int(vi.VIType), [str(name) for name in (vi.Callees or [])]
+            finally:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+        return call_with_timeout(
+            _body,
+            _vi_type_probe_timeout_seconds(),
+            label="LabVIEW COM VIType probe",
+            cancel_event=self._cancel_event,
+        )
+
+    def polymorphic_instances(self, vi_path: str | Path) -> list[str]:
+        """Instance VI paths of a polymorphic VI, indexed by ``selection=N``.
+
+        Empty when ``vi_path`` is not polymorphic or the order cannot be
+        established — never a list in an order that must not be indexed.
+        """
+
+        vi_path = str(Path(vi_path).resolve())
+        vi_type, callees = self.probe_vi_type(vi_path)
+        if vi_type != _VITYPE_POLYMORPHIC:
+            return []
+        ordered = _polymorphic_instance_order(vi_path, callees)
+        if ordered is None:
+            return []
+        return _resolve_callee_paths(vi_path, ordered)
+
+    def _reject_polymorphic_target(self, vi_path: str) -> None:
+        """Fail fast on polymorphic VIs instead of letting Error 1055 stall COM."""
+
+        if not _vi_type_probe_enabled():
+            return
+        try:
+            vi_type, callees = self.probe_vi_type(vi_path)
+        except OperationCanceledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - probe is advisory only
+            _LOG.debug("VIType probe skipped for %s: %s", vi_path, exc)
+            return
+        if vi_type == _VITYPE_POLYMORPHIC:
+            ordered = _polymorphic_instance_order(vi_path, callees)
+            raise PolymorphicViError(
+                vi_path,
+                _resolve_callee_paths(vi_path, ordered or callees),
+                ordered=ordered is not None,
+            )
+
     def get_vi_content(self, vi_path: str | Path, need_pic: bool = False) -> str:
         """Extract block-diagram pseudo-Python for a VI."""
         vi_path = str(Path(vi_path).resolve())
         if not os.path.exists(vi_path):
             raise FileNotFoundError(vi_path)
+
+        self._reject_polymorphic_target(vi_path)
 
         tool_path = self._tool_vis["get_labview_vi_content"]
         content = self._invoke_tool(

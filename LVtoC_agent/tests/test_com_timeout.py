@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import time
+import struct
 import sys
+import time
 
 import pytest
 
@@ -272,7 +273,34 @@ def test_labview_dispatch_ignores_makepy_default_interface(monkeypatch):
             raise AssertionError("makepy-sensitive Dispatch must not be used")
 
     monkeypatch.setattr(client, "_win32com_client", lambda: _Client())
+    monkeypatch.setenv(
+        "LV_TRANS_LABVIEW_BITNESS",
+        str(struct.calcsize("P") * 8),
+    )
     assert client._dispatch_labview_application() is marker
+
+
+def test_labview_dispatch_rejects_wrong_python_bitness(monkeypatch):
+    from lv_trans.bridge import client
+
+    class _Dynamic:
+        @staticmethod
+        def Dispatch(_progid: str):
+            raise AssertionError("COM must not dispatch with the wrong bitness")
+
+    class _Client:
+        dynamic = _Dynamic()
+
+    monkeypatch.setattr(client, "_win32com_client", lambda: _Client())
+    monkeypatch.setattr(
+        client.labview_bitness,
+        "current_python_bitness",
+        lambda: 64,
+    )
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "32")
+
+    with pytest.raises(client.ViAdvisorError, match="当前 Python 为 64 位"):
+        client._dispatch_labview_application()
 
 
 def test_connect_initializes_and_close_balances_current_com_apartment(monkeypatch):
@@ -723,4 +751,32 @@ def test_labview_executable_override_is_launched_persistently(monkeypatch, tmp_p
     assert launched[0][0] == [str(executable)]
     assert launched[0][1]["cwd"] == str(tmp_path)
     assert launched[0][1]["close_fds"] is True
+
+def test_labview_executable_matches_requested_bitness(monkeypatch, tmp_path):
+    from lv_trans.bridge import client
+
+    x86_root = tmp_path / "Program Files (x86)"
+    x64_root = tmp_path / "Program Files"
+    x86_executable = (
+        x86_root / "National Instruments" / "LabVIEW 2020" / "LabVIEW.exe"
+    )
+    x64_executable = (
+        x64_root / "National Instruments" / "LabVIEW 2020" / "LabVIEW.exe"
+    )
+    x86_executable.parent.mkdir(parents=True)
+    x64_executable.parent.mkdir(parents=True)
+    x86_executable.write_bytes(b"")
+    x64_executable.write_bytes(b"")
+
+    monkeypatch.delenv("LV_TRANS_LABVIEW_EXE", raising=False)
+    monkeypatch.setattr(client, "TOOL_VIS", {})
+    monkeypatch.setenv("ProgramFiles(x86)", str(x86_root))
+    monkeypatch.setenv("ProgramW6432", str(x64_root))
+    monkeypatch.setenv("ProgramFiles", str(x64_root))
+
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "32")
+    assert client._labview_executable() == x86_executable
+
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "64")
+    assert client._labview_executable() == x64_executable
 
