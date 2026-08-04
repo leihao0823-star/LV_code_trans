@@ -68,6 +68,7 @@ class SingleVIPipeline:
         agent: LvTransAgent | None = None,
         ai_client=None,
         use_ai: bool | None = None,
+        use_llm_codegen: bool = True,
     ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
@@ -76,6 +77,9 @@ class SingleVIPipeline:
         self.semantic = SemanticAnalyzer()
         self._ai_client = resolve_ai_client(ai_client, use_ai=use_ai)
         self._ai_fn = make_ai_semantic_fn(self._ai_client) if self._ai_client.enabled else None
+        # AI 启用时优先用 LLM 直读 IR 生成可读代码；未配 key 时 generate_from_ir
+        # 内部按 ai_client.enabled 自动跳过，回退规则 codegen（零回归）。
+        self._use_llm_codegen = use_llm_codegen
 
     def run(
         self,
@@ -170,7 +174,10 @@ class SingleVIPipeline:
             result.validation["ir_file"] = str(ir_path)
 
         subvis = subvis_from_sdk(self.sdk, callees=list(module.callees))
-        source, _, quality_report, lowering = generate_from_ir(module, subvis, TargetLanguage.PYTHON)
+        source, _, quality_report, lowering = generate_from_ir(
+            module, subvis, TargetLanguage.PYTHON,
+            use_llm=self._use_llm_codegen, ai_client=self._ai_client,
+        )
         py_dir = vi_modules_dir(self.output_dir)
         out_path = py_dir / out_name
         out_path.write_text(source, encoding="utf-8")
@@ -277,9 +284,17 @@ class SingleVIPipeline:
             source,
         )
         result.validation["lowering_status"] = (quality_report or {}).get("lowering_status", "UNKNOWN")
+        if "llm" in (quality_report or {}):
+            # LLM codegen 观测：outcome=used|fallback + reason/meta，供批量统计命中率。
+            result.validation["llm_codegen"] = quality_report["llm"]
         if lowering and lowering.has_unlowered:
             result.validation["unresolved_calls"] = [
                 u.subvi_path for u in lowering.unsupported if u.kind == "UnresolvedCall"
+            ]
+            # 全量未降阶条目（含 LLM 路径的 LlmStub/LlmPlaceholder，规则路径的 ViArray 等）。
+            result.validation["unlowered"] = [
+                {"kind": u.kind, "detail": (u.detail or u.source_line or "")[:160]}
+                for u in lowering.unsupported
             ]
         return result
 

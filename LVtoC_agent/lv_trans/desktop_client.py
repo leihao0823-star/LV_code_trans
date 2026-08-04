@@ -1039,6 +1039,60 @@ def remembered_subvi_paths(
     return found
 
 
+_VI_OPERATION_TOOL_NAMES = {"inspect_vi", "convert_vi"}
+_FOLDER_OPERATION_TOOL_NAMES = {"inspect_vi_folder", "convert_vi_folder"}
+
+
+def recently_operated_vi_paths(
+    messages: Iterable[Dict[str, object]],
+) -> List[str]:
+    """Return main-VI paths actually operated on, most-recent-first, deduplicated.
+
+    Unlike ``remembered_subvi_paths`` (which deliberately filters out the main
+    VI to avoid re-prompting its approval as a subVI), this surfaces the
+    ``tool_memory.local_path`` of inspect/convert_vi records so that a later
+    follow-up without an explicit path ("转换为 python 代码") can resolve to the
+    VI the host just worked on. Reverse iteration keeps ``[0]`` as the latest.
+    """
+
+    return _recently_operated_paths(messages, _VI_OPERATION_TOOL_NAMES)
+
+
+def recently_operated_folder_paths(
+    messages: Iterable[Dict[str, object]],
+) -> List[str]:
+    """Return folder paths actually operated on, most-recent-first, deduplicated.
+
+    Folder-side counterpart of :func:`recently_operated_vi_paths`, driven by
+    inspect/convert_vi_folder tool memory so multi-turn folder follow-ups work
+    symmetrically.
+    """
+
+    return _recently_operated_paths(messages, _FOLDER_OPERATION_TOOL_NAMES)
+
+
+def _recently_operated_paths(
+    messages: Iterable[Dict[str, object]],
+    tool_names: set,
+) -> List[str]:
+    ordered: List[str] = []
+    seen = set()
+    for message in reversed(list(messages)):
+        if message.get("kind") != "tool_memory":
+            continue
+        if str(message.get("tool_name")) not in tool_names:
+            continue
+        local = str(message.get("local_path") or "").strip()
+        if not local:
+            continue
+        key = os.path.normcase(os.path.normpath(local))
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(local)
+    return ordered
+
+
 def requests_remembered_subvi_collection(text: str) -> bool:
     """Return whether the user refers to the previously listed subVI set."""
 
@@ -1121,20 +1175,47 @@ def approval_candidate_vi_paths(
 def _resolved_followup_vi_paths(
     latest_content: str,
     conversation_paths: List[str],
+    *,
+    operated_paths: List[str] | None = None,
+    allow_recent: bool = False,
+    subvi_paths: List[str] | None = None,
 ) -> List[str]:
-    """Resolve a basename/pronoun follow-up to one unambiguous historic VI."""
+    """Resolve a basename/pronoun/主VI follow-up to one unambiguous historic VI.
+
+    Beyond the existing explicit-path / basename / singular-pronoun fall-backs,
+    a "recently operated VI" fall-back (Plan C) lets a path-less follow-up such
+    as ``转换为 python 代码`` resolve to a VI the host worked on:
+
+    * exactly one operated VI -> reuse it automatically;
+    * several operated VIs and ``allow_recent`` (conversion request) -> reuse
+      the most recent one; the caller adds a transparency note. Without
+      ``allow_recent`` (pure analyse/explain) no path is guessed.
+
+    主 VI 偏好（传入 ``subvi_paths`` 时生效）：主 VI = 操作过且**不是任何 VI 的子
+    VI 依赖**的路径。据此两点修正"子 VI 抢占主 VI"的缺陷——
+
+    * 显式"主 VI / main VI / 主程序"关键词 -> 主 VI（即便非转换指令）；
+    * 无路径转换回退 -> 优先主 VI；仅当不存在主 VI 时才退到最近操作的子 VI。
+
+    否则用户先解析主 VI、再逐个读取/转换子 VI 后，一句"转换为 python 代码"会落到
+    最近处理过的**子 VI**上，而非用户真正想要的主 VI。
+    """
+
+    def _key(path: str) -> str:
+        return os.path.normcase(os.path.normpath(path))
+
+    subvi_keys = {_key(path) for path in (subvi_paths or [])}
+    # 主 VI：操作过且未被记为任何 VI 的子 VI 依赖。无 subvi 信息时无法区分，退化为全部操作路径。
+    main_operated = (
+        [path for path in (operated_paths or []) if _key(path) not in subvi_keys]
+        if subvi_keys
+        else list(operated_paths or [])
+    )
 
     explicit = extract_vi_paths(latest_content)
     if explicit:
-        allowed = {
-            os.path.normcase(os.path.normpath(path))
-            for path in conversation_paths
-        }
-        return [
-            path
-            for path in explicit
-            if os.path.normcase(os.path.normpath(path)) in allowed
-        ]
+        allowed = {_key(path) for path in conversation_paths}
+        return [path for path in explicit if _key(path) in allowed]
     folded = latest_content.casefold()
     matches = [
         path
@@ -1151,6 +1232,47 @@ def _resolved_followup_vi_paths(
         re.IGNORECASE,
     ):
         return unique_paths
+    # 显式"主 VI / main VI / 主程序"关键词 -> 主 VI（操作过且非子 VI）。
+    if main_operated and re.search(
+        r"(?:主\s*(?:VI|vi|程序)|main\s*vi)",
+        latest_content,
+        re.IGNORECASE,
+    ):
+        return main_operated[:1]
+    if operated_paths and allow_recent:
+        # 无路径转换指令：优先主 VI；仅当没有主 VI 时才退到最近操作的子 VI，
+        # 否则"刚解析/转换过的子 VI"会抢占用户想转换的主 VI（多历史时调用方注入提示）。
+        return (main_operated or operated_paths)[:1]
+    return []
+
+
+def _resolved_followup_folder_paths(
+    latest_content: str,
+    conversation_folders: List[str],
+    *,
+    operated_folders: List[str] | None = None,
+    allow_recent: bool = False,
+) -> List[str]:
+    """Resolve follow-up folder paths, symmetric to ``_resolved_followup_vi_paths``.
+
+    Folders inserted via the desktop selector survive only when still approved
+    this turn; an additional recently-operated fall-back mirrors the VI side so
+    a path-less follow-up can continue a prior folder batch.
+    """
+
+    allowed_folder_keys = {
+        os.path.normcase(os.path.normpath(folder))
+        for folder in conversation_folders
+    }
+    resolved = [
+        folder
+        for folder in extract_vi_folder_paths(latest_content)
+        if os.path.normcase(os.path.normpath(folder)) in allowed_folder_keys
+    ]
+    if resolved:
+        return resolved
+    if operated_folders and allow_recent:
+        return operated_folders[:1]
     return []
 
 
@@ -2100,19 +2222,67 @@ class CompatibleChatClient:
         local_action_completed = False
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
+            target = fallback_conversion_target(latest_content)
+            # Plan C：本轮是转换指令时，允许 follow-up 回退到"最近操作过的路径"，
+            # 让无路径的"转换为 python 代码"能命中上一轮处理过的 VI/文件夹。
+            allow_recent = bool(target)
+            operated_vi = recently_operated_vi_paths(work)
+            operated_folder = recently_operated_folder_paths(work)
+            remembered_subvis = remembered_subvi_paths(work)
             paths = _resolved_followup_vi_paths(
                 latest_content,
                 conversation_paths,
+                operated_paths=operated_vi,
+                allow_recent=allow_recent,
+                subvi_paths=remembered_subvis,
             )
-            allowed_folder_keys = {
-                os.path.normcase(os.path.normpath(folder))
-                for folder in conversation_folders
-            }
-            folders = [
-                folder for folder in extract_vi_folder_paths(latest_content)
-                if os.path.normcase(os.path.normpath(folder)) in allowed_folder_keys
-            ]
-            target = fallback_conversion_target(latest_content)
+            folders = _resolved_followup_folder_paths(
+                latest_content,
+                conversation_folders,
+                operated_folders=operated_folder,
+                allow_recent=allow_recent,
+            )
+            # 多历史 + 转换指令下自动复用了最近一个，需给用户一个透明提示，
+            # 避免它在不知情下转错了对象。单历史复用足够确定，不加提示。
+            recent_vi_note_needed = (
+                allow_recent
+                and paths
+                and len(operated_vi) > 1
+            )
+            recent_folder_note_needed = (
+                allow_recent
+                and folders
+                and len(operated_folder) > 1
+            )
+            # 多历史 + 转换指令下自动复用了最近一个 VI/文件夹：在执行前给一条
+            # 透明说明，让用户知道这次操作落在哪个对象上，避免静默转错。单历史
+            # 复用足够确定，无需提示（recent_*_note_needed 已据此为 False）。
+            if recent_vi_note_needed or recent_folder_note_needed:
+                notes = []
+                if recent_vi_note_needed:
+                    # 区分主 VI / 子 VI：解析器已优先主 VI，此处如实标注，避免用户误以为
+                    # 又落到了最近处理过的子 VI 上。
+                    resolved_key = os.path.normcase(os.path.normpath(paths[0]))
+                    is_main = resolved_key not in {
+                        os.path.normcase(os.path.normpath(p))
+                        for p in remembered_subvis
+                    }
+                    label = "主 VI" if is_main else "最近处理的子 VI"
+                    notes.append(
+                        "已对{} {} 执行转换".format(label, Path(paths[0]).name)
+                    )
+                if recent_folder_note_needed:
+                    notes.append(
+                        "已对最近处理的文件夹 {} 执行转换".format(
+                            Path(folders[0]).name
+                        )
+                    )
+                latest_user["content"] = (
+                    str(latest_user.get("content", ""))
+                    + "\n\n[桌面宿主：本轮未指明对象，"
+                    + "；".join(notes)
+                    + "。如需转换其他对象，请指明文件名或“第 N 个 VI”。]"
+                )
             local_results: List[str] = []
             local_result_label = "本地 VI 检查"
             if len(paths) > 1 or (paths and folders):

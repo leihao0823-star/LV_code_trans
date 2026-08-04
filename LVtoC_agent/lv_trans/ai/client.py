@@ -124,8 +124,12 @@ class AiClient:
         """True only when both flag and key are set — avoids silent empty calls."""
         return self.config.enabled and bool(self.config.api_key)
 
-    def chat(self, system: str, user: str) -> str:
-        """Send one request using the configured OpenAI or Anthropic wire protocol."""
+    def chat(self, system: str, user: str, *, max_tokens: int | None = None) -> str:
+        """Send one request using the configured OpenAI or Anthropic wire protocol.
+
+        ``max_tokens`` 覆盖输出上限；None 时 anthropic 用 4096、openai 不发送该字段
+        （保持各 provider 默认行为）。codegen LLM 路径传 8192 以容纳完整函数。
+        """
 
         if not self.enabled:
             raise RuntimeError("AI client not enabled — configure a model service token")
@@ -139,7 +143,7 @@ class AiClient:
                 "model": self.config.model,
                 "system": system,
                 "messages": [{"role": "user", "content": user}],
-                "max_tokens": 4096,
+                "max_tokens": max_tokens or 4096,
                 "temperature": 0.1,
             }
             headers = {
@@ -157,6 +161,8 @@ class AiClient:
                 ],
                 "temperature": 0.1,
             }
+            if max_tokens:
+                payload["max_tokens"] = max_tokens
             headers = {
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + self.config.api_key,
@@ -186,13 +192,13 @@ class AiClient:
             self.fail_count += 1
             raise RuntimeError(f"AI call failed: {exc}") from exc
 
-    def chat_json(self, system: str, user: str) -> dict:
+    def chat_json(self, system: str, user: str, *, max_tokens: int | None = None) -> dict:
         """Like chat(), but strip markdown fences models often wrap around JSON.
 
         空响应或非法 JSON 返回 {}（不抛）：AI 是增强而非必需，解析失败应让
         调用方回退到规则语义，而非崩溃整个转换。
         """
-        text = self.chat(system, user)
+        text = self.chat(system, user, max_tokens=max_tokens)
         text = text.strip()
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0]

@@ -440,6 +440,7 @@ class BatchConverter:
             nonlocal quality_report, lowering_report
             source_content, header_content, quality_report, lowering_report = generate_from_ir(
                 module, subvis, target,
+                use_llm=self.use_ai, ai_client=self.ai_client,
             )
             return source_content, header_content
 

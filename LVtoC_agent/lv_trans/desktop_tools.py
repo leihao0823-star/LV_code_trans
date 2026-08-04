@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
@@ -228,6 +229,7 @@ class DesktopToolRegistry:
         self._path_resolution_log: List[str] = []
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
         self._pseudo_source_cache: Dict[tuple, str] = {}
+        self._subvi_info_cache: Dict[tuple, str] = {}
         self._pseudo_total_chars: Dict[tuple, int] = {}
         self._pseudo_coverage: Dict[tuple, List[tuple[int, int]]] = {}
         self._inspected_paths: List[str] = []
@@ -237,6 +239,13 @@ class DesktopToolRegistry:
         self._progress_callback = None
         self._active_client = None
         self._active_client_lock = threading.Lock()
+        # 共享 SDK：跨 _convert_vi 复用已转换 VI 的签名，避免对同一子 VI 重复 COM
+        # 拉取连接板。会话内内存共享 + 落盘持久（带 .vi mtime 失效），仅复用签名
+        # （不回灌 converted_functions/python，避免陈旧源码）。
+        self._sdk = SDKLibrary()
+        self._sdk_cache_dir = self.output_root / "sdk_cache"
+        self._sig_mtimes: Dict[str, float] = {}
+        self._load_sdk_cache()
 
     @staticmethod
     def schemas() -> List[Dict[str, Any]]:
@@ -1041,9 +1050,15 @@ class DesktopToolRegistry:
     def _inspect_vi(self, vi_path: Path) -> Dict[str, Any]:
         cache_key = self._inspection_cache_key(vi_path)
         cached = self._inspect_cache.get(cache_key)
-        if cached is not None:
+        # 仅复用成功的解析；失败结果（如 COM 被弹窗阻塞、提取为空）一律不缓存/不复用。
+        # 否则一旦缓存了失败，后续重试（即便阻塞已解除、文件未变 → 同一 cache key）
+        # 仍命中陈旧失败，永远无法恢复——COM 异常造成的解析失败不能变成粘性故障。
+        if cached is not None and cached.get("ok"):
             self._record_inspection(vi_path, cached)
             return dict(cached)
+        if cached is not None:
+            # 清掉陈旧失败缓存（含本次修复前残留的同 key 失败），确保下面重新提取。
+            self._inspect_cache.pop(cache_key, None)
 
         agent = LvTransAgent()
         self._activate_client(agent.client)
@@ -1079,8 +1094,11 @@ class DesktopToolRegistry:
             "error_codes": list(result.error_codes),
             "canceled": self._stopped(),
         }
-        self._inspect_cache[cache_key] = dict(payload)
-        self._pseudo_source_cache[cache_key] = result.pseudo_code
+        # 仅成功的解析入缓存（pseudo 非空）；失败每次都重试，避免粘性失败。
+        if result.pseudo_code:
+            self._inspect_cache[cache_key] = dict(payload)
+            self._pseudo_source_cache[cache_key] = result.pseudo_code
+            self._subvi_info_cache[cache_key] = result.subvi_info
         self._record_inspection(vi_path, payload)
         return payload
 
@@ -1173,6 +1191,133 @@ class DesktopToolRegistry:
             report["omitted_from_response"] = len(summaries) - _MAX_BATCH_SUMMARIES
         return report
 
+    # ---- 共享 SDK 签名缓存：会话内共享 + 落盘持久 + mtime 失效（仅复用签名）----
+
+    @staticmethod
+    def _norm_vi_path(path: str) -> str:
+        try:
+            return str(Path(path).resolve()).lower()
+        except Exception:
+            return os.path.normcase(os.path.normpath(str(path)))
+
+    def _sig_file_path(self, key: str) -> str | None:
+        """Map a subvi_signatures key to a real on-disk .vi path (else None)."""
+        candidates = [key]
+        sig = self._sdk.subvi_signatures.get(key)
+        if sig is not None:
+            candidates.append(str(getattr(sig, "path", "") or ""))
+        for candidate in candidates:
+            if candidate and Path(candidate).is_file():
+                try:
+                    return str(Path(candidate).resolve())
+                except Exception:
+                    return candidate
+        return None
+
+    def _drop_sdk_entries_for(self, path: str) -> None:
+        """Remove all SDK entries (signatures + converted IR/code) for one .vi path."""
+        target = self._norm_vi_path(path)
+        if not target:
+            return
+        for store in (
+            self._sdk.subvi_signatures,
+            self._sdk.converted_functions,
+            self._sdk.converted_python,
+        ):
+            for key in list(store.keys()):
+                if self._norm_vi_path(str(key)) == target:
+                    del store[key]
+
+    def _invalidate_stale_signatures(self) -> None:
+        """Drop cached signatures whose source .vi mtime advanced since last snapshot.
+
+        在每次转换前调用：.vi 被编辑过 → 其签名/IR 陈旧 → 删除，强制 ensure_subvi_signatures
+        重新经 COM 拉取。文件不可访问或无 mtime 记录则保留（缺失路径另有处理）。
+        """
+        for key in list(self._sdk.subvi_signatures.keys()):
+            sig_path = self._sig_file_path(key)
+            if not sig_path:
+                continue
+            recorded = self._sig_mtimes.get(self._norm_vi_path(sig_path))
+            if recorded is None:
+                continue
+            try:
+                current = os.path.getmtime(sig_path)
+            except OSError:
+                continue
+            if current > recorded + 1e-6:
+                self._drop_sdk_entries_for(sig_path)
+
+    def _snapshot_signature_mtimes(self) -> None:
+        """Record current .vi mtimes for all cached signatures (staleness baseline)."""
+        for key in list(self._sdk.subvi_signatures.keys()):
+            sig_path = self._sig_file_path(key)
+            if not sig_path:
+                continue
+            try:
+                self._sig_mtimes[self._norm_vi_path(sig_path)] = os.path.getmtime(sig_path)
+            except OSError:
+                continue
+
+    def _load_sdk_cache(self) -> None:
+        """Load persisted signatures (signatures-only) + mtimes; tolerate corruption."""
+        sig_file = self._sdk_cache_dir / "subvi_signatures.json"
+        if not sig_file.is_file():
+            return
+        try:
+            loaded = SDKLibrary.load(self._sdk_cache_dir)
+        except Exception:
+            return  # 损坏缓存 → 从空开始，不阻塞转换
+        # 仅复用签名：不回灌 converted_functions/python，避免上轮会话的陈旧源码混入。
+        self._sdk.subvi_signatures.update(loaded.subvi_signatures)
+        mtime_file = self._sdk_cache_dir / "sig_mtimes.json"
+        if mtime_file.is_file():
+            try:
+                data = json.loads(mtime_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self._sig_mtimes = {str(k): float(v) for k, v in data.items()}
+            except (json.JSONDecodeError, ValueError, TypeError):
+                pass
+
+    def _save_sdk_cache(self) -> None:
+        """Persist signatures + mtimes; never let a write failure block conversion."""
+        try:
+            self._sdk_cache_dir.mkdir(parents=True, exist_ok=True)
+            (self._sdk_cache_dir / "subvi_signatures.json").write_text(
+                json.dumps(
+                    {k: asdict(v) for k, v in self._sdk.subvi_signatures.items()},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (self._sdk_cache_dir / "sig_mtimes.json").write_text(
+                json.dumps(self._sig_mtimes, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _cached_extraction(self, vi_path: Path) -> tuple[str, str] | None:
+        """Return ``(pseudo, subvi_info)`` from a fresh inspect cache, else None.
+
+        inspect 与 convert 的提取走的是同一个 advisor COM 调用；若本会话已 inspect 过
+        该 VI 且文件未变（cache key 含 mtime_ns + size，文件改动即 key 变 → 不命中），
+        直接复用其伪代码/子VI信息，跳过 pipeline 的重复 COM 提取。仅复用成功且未取消的
+        inspect 结果；失败/取消/缺伪代码则返回 None，让 pipeline 自行提取。
+        """
+        try:
+            cache_key = self._inspection_cache_key(vi_path)
+        except OSError:
+            return None
+        payload = self._inspect_cache.get(cache_key)
+        if not payload or not payload.get("ok") or payload.get("canceled"):
+            return None
+        pseudo = self._pseudo_source_cache.get(cache_key)
+        if not pseudo:
+            return None
+        return pseudo, self._subvi_info_cache.get(cache_key, "")
+
     def _convert_vi(self, vi_path: Path, target: str) -> Dict[str, Any]:
         normalized_target = target.strip().lower()
         if normalized_target not in {"python", "c"}:
@@ -1183,21 +1328,32 @@ class DesktopToolRegistry:
         output_dir = self.output_root / "{}_{}".format(safe_stem, stamp)
         pipeline = SingleVIPipeline(
             output_dir=output_dir,
-            sdk=SDKLibrary(),
-            use_ai=False,
+            sdk=self._sdk,          # 共享 SDK：复用本会话/缓存里已转换 VI 的签名
+            use_ai=None,            # 跟随 ai_config.json（而非强制关闭）
+            use_llm_codegen=True,   # AI 启用时优先用 LLM 生成可读代码
         )
+        # 先剔除 .vi 已被外部编辑的陈旧签名，强制其重新经 COM 拉取，避免用到过期连接板。
+        self._invalidate_stale_signatures()
+        # 若本会话已 inspect 过该 VI（且文件未变），复用其伪代码/子VI信息，跳过 pipeline
+        # 的重复 COM 提取——inspect 与 extract 走同一个 advisor 调用，结果一致。
+        cached_extract = self._cached_extraction(vi_path)
         self._activate_client(pipeline.agent.client)
         try:
-            result = pipeline.run(
-                vi_path,
+            run_kwargs: Dict[str, Any] = dict(
                 use_fixture=False,
                 run_exec=False,
                 export_ir=True,
                 emit_c=normalized_target == "c",
             )
+            if cached_extract is not None:
+                run_kwargs["pseudo"], run_kwargs["subvi_info"] = cached_extract
+            result = pipeline.run(vi_path, **run_kwargs)
         finally:
             self._release_client(pipeline.agent.client)
             pipeline.agent.client.close()
+            # 快照本次涉及的签名 mtime 并落盘，供后续转换跳过重复 COM 拉取。
+            self._snapshot_signature_mtimes()
+            self._save_sdk_cache()
 
         generated_source = ""
         if result.source_file:
