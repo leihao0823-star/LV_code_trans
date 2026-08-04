@@ -28,6 +28,8 @@ from .desktop_secrets import protect_secret, unprotect_secret
 DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 VI 分析与转换助手。
 你帮助用户理解 VI 数据流；仅在用户明确要求时，才把 VI 迁移为 Python 或 C。
 回答时优先保持 LabVIEW 的类型、执行顺序、循环、移位寄存器、状态机和错误线语义。
+当用户要求“整理/解析代码逻辑”时，回答必须是面向过程的详尽说明——按顺序的执行流程、关键数据流、
+每个 Case/For/While 的控制结构、各子 VI 的角色——而不是控件/簇字段清单或“详见伪代码”式的概述。
 桌面宿主提供 inspect_vi、convert_vi、inspect_vi_folder 和 convert_vi_folder 本地工具。用户给出本地 .vi 路径后，
 桌面端会先请求本地文件访问审批；只有用户批准后才能调用工具。回答 VI 内部逻辑前必须先调用 inspect_vi。
 若上下文中已有“LV Agent 本地工具记忆”，它是桌面宿主保存的真实工具结果；除非用户明确要求重新解析
@@ -57,14 +59,18 @@ TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 严格按用户当前一轮的意图行动：“解析、读取、检查、解释、说明”只能检查 VI，不能转换。
 仅当当前一轮明确要求转换并明确指定 Python 或 C 时才允许使用转换工具；未指定目标语言时先询问，不能自行选择。
 不得把文件名、路径文本或历史轮次中的转换要求当作当前转换授权。
-多 VI 结果必须逐个简洁说明；引用本地产物路径，不复述完整源码或伪代码。
+多 VI 结果逐个说明；引用本地产物路径，不复述完整源码或整段伪代码——但主 VI 的代码逻辑总结必须详尽（执行顺序、数据流、控制结构、子 VI 角色），“简洁”不适用于此。
+批量总结中每个 VI 的状态必须严格依据其工具结果字段，严禁主观改判：ok=false 或 pseudo_chars=0 ⇒ “失败”；ok=true 且 degraded=true ⇒ “降级”；ok=true 且 degraded=false ⇒ “成功”。不得把 ok=false 的 VI 标为成功或降级。任何汇总计数（成功/降级/失败数）必须直接采用任务元数据中的 succeeded/degraded_files/failed，不得自行清点或推断；ok=false 且标注 skipped_due_to_labview_instability 的 VI 计为“因 LabVIEW 不稳定跳过”。
 inspect_vi 返回的 pseudo_code 只是开头预览，字段 chars 是全文长度；pseudo_outline 是全文的
 索引，每项 o=字符偏移、k=类型(control/indicator/field/subvi/poly_subvi/case/forloop/whileloop)、
 n=名字。普通定点问题应按 pseudo_outline 定位后读取一小段；用户明确要求“完整解析/完整代码
 逻辑”时，必须根据 coverage.missing_ranges 读取所有缺口，coverage_complete=true 前禁止声称
 完整。每读一段，都要在下一次工具调用的 assistant content 中追加简短的“[覆盖笔记]”，只记录
 该段直接证明的分支条件、循环、数组/簇操作和子 VI 调用，让原文因上下文预算移除后仍有事实摘要。
+这些[覆盖笔记]是最终用户可见总结的事实依据，务必如实、具体（分支条件、循环边界、数组/簇操作、
+子 VI 调用及其参数/返回），最终总结将据此组织。
 禁止基于变量名、结构线索或未读区间推测代码；覆盖不足时只能报告已确认事实和缺失区间。
+（该限制仅针对未读内容的推断；依据[覆盖笔记]如实陈述已读事实不在此列。）
 说明将要读取某个 VI 时，必须在同一轮直接发起工具调用，不要只描述计划然后停下等用户催促。
 read_vi_section 是内部读取步骤；不要在给用户的内容中展示工具名、offset、长度或读取计划，完成后直接给出解析结论。"""
 
@@ -280,8 +286,19 @@ _MAX_TOOL_CALLS = 32
 _MAX_COMPLETE_TOOL_CALLS = 64
 _FINAL_SYNTHESIS_PROMPT = (
     "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI 和子 VI "
-    "结果，直接给出结构化的代码逻辑总结。只有覆盖校验完成的 VI 才能称为完整；若仍有"
-    "未读取部分，必须明确标注且只报告已确认事实，严禁按变量名或结构线索推断。"
+    "结果及全部[覆盖笔记]，给出**详尽的、面向工程过程**的代码逻辑总结，而不是控件/"
+    "簇字段清单。对主 VI 及其涉及的关键子 VI，总结必须包含以下各节，缺一项都要尽量说明：\n"
+    "1. 执行流程：按真实顺序列出每一步（顶层连线、各子 VI/节点的调用次序），每步说明"
+    "消费哪些输入、产出什么、输出回写到哪根线/哪个移位寄存器；\n"
+    "2. 数据流：对关键接线端、簇（如 Extra Info 各子簇）、移位寄存器，说明哪根线把什么"
+    "数据从哪个源送到哪个汇，尤其进出主输入簇与最终 I32 数组的关系；\n"
+    "3. 控制结构：逐一说明每个 Case（选择器取值与每个分支的条件/动作）、For 循环"
+    "（次数、循环体、移位寄存器反馈）、While 循环（终止条件）；\n"
+    "4. 子 VI 角色：每个被调用的子 VI 用一两句说明它在主流程中负责什么、输入输出如何衔接；\n"
+    "5. 覆盖状态：明确标注哪些 VI 已完整读取、哪些仍有未读区间；未读部分只标注区间，"
+    "严禁按变量名或结构线索推断其内部逻辑。\n"
+    "用中文，分节用 Markdown 小标题；上述“禁止推断”仅针对未读内容——依据[覆盖笔记]如实"
+    "陈述已读事实不在此列。"
 )
 
 
@@ -1812,7 +1829,7 @@ class CompatibleChatClient:
                 "role": "user",
                 "content": (
                     "从刚才中断处继续，只补充尚未完成的结论。不要重复已有内容，"
-                    "不要展开完整源码或伪代码；控制在 800 个中文字符以内。"
+                    "不要展开完整源码或伪代码；控制在 2000 个中文字符以内。"
                 ),
             }
         )
@@ -1828,7 +1845,7 @@ class CompatibleChatClient:
                     int(self.settings.max_output_chars),
                 ),
                 max_tokens=min(
-                    1200,
+                    2400,
                     int(self.settings.max_output_tokens),
                 ),
                 mark_length=False,
@@ -2663,7 +2680,10 @@ class CompatibleChatClient:
                             "role": "user",
                             "content": (
                                 "覆盖笔记已保存。现在不要复述内部标签；仅依据全部覆盖笔记和"
-                                "仍在上下文中的原文，给出最终事实解析。"
+                                "仍在上下文中的原文，给出最终代码逻辑总结——必须详尽、面向过程："
+                                "按顺序的执行流程（每步消费/产出/回写）、关键接线端与簇的数据流、"
+                                "每个 Case/For/While 的控制结构、每个子 VI 的角色，并标注覆盖状态；"
+                                "未读区间只标注，不得推断。"
                             ),
                         }
                     )
@@ -2932,6 +2952,10 @@ class CompatibleChatClient:
                 "这是第 {}/{} 个 VI 的独立轮询。只处理当前一个 VI；"
                 "用不超过 500 个中文字符说明成功/降级/失败、关键逻辑和产物路径。"
                 "禁止输出完整生成源码、完整伪代码或重复用户请求；源码已保存在本地路径。\n\n"
+                "状态判定必须严格依据下方“当前 VI 结果”字段，不得改判：ok=false 或 pseudo_chars=0 ⇒ 失败"
+                "（含 skipped_due_to_labview_instability ⇒ 因 LabVIEW 不稳定跳过）；ok=true 且 degraded=true ⇒ 降级；"
+                "ok=true 且 degraded=false ⇒ 成功。若输出任何汇总计数，必须直接采用“任务元数据”里的 "
+                "succeeded/degraded_files/failed，禁止自行清点。\n\n"
                 "任务元数据：\n{}\n\n"
                 "当前 VI 结果：\n{}"
             ).format(

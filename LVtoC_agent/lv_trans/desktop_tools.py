@@ -10,7 +10,7 @@ import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Set
 
 from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from .common.logger import log_event
@@ -149,6 +149,36 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(os.path.normpath(str(path.resolve())))
 
 
+# 与 desktop_client.labview_instability_reason 同关键词；就地判定以避免 desktop_tools
+# 反向依赖 desktop_client（会循环导入）。用于批量循环内“一个 VI 中毒即停止后续开火”。
+_LABVIEW_INSTABILITY_KEYWORDS = (
+    "com_timeout",
+    "blockingdialogerror",
+    "authentication",
+    "enter password",
+)
+
+
+def _labview_instability_in_result(result: Dict[str, Any]) -> bool:
+    """单个 VI 结果是否表明 LabVIEW 会话已不稳定（COM 超时 / 阻塞对话框 / 密码框）。"""
+
+    if not isinstance(result, dict):
+        return False
+    parts: List[str] = []
+    for key in ("error_codes", "errors"):
+        value = result.get(key)
+        if isinstance(value, list):
+            parts.append(" ".join(str(v) for v in value))
+        elif value:
+            parts.append(str(value))
+    for key in ("note", "error"):
+        if result.get(key):
+            parts.append(str(result.get(key)))
+    haystack = " ".join(parts).casefold()
+    return any(keyword in haystack for keyword in _LABVIEW_INSTABILITY_KEYWORDS)
+
+
+
 def _trim_text(value: str, limit: int = _MAX_TOOL_TEXT) -> str:
     if len(value) <= limit:
         return value
@@ -235,6 +265,10 @@ class DesktopToolRegistry:
         self._inspected_paths: List[str] = []
         self._conversation_inspected_paths: List[str] = []
         self._discovered_subvi_paths: List[str] = []
+        # 已审批主 VI(_path_key) → 其经真实 inspect 得到的子 VI(_path_key 集合)。
+        # 仅在 _record_inspection / authorize_from_messages 从真实 subvi_paths 填充；
+        # 授权时据此对"已审批主 VI 的子 VI"免二次审批。无父→子归属，故单独建表。
+        self._main_to_subvis: Dict[str, Set[str]] = {}
         self._stop_event = None
         self._progress_callback = None
         self._active_client = None
@@ -442,6 +476,7 @@ class DesktopToolRegistry:
         allowed_folder_values: List[str] = []
         remembered_subvis: List[str] = []
         remembered_inspected: List[str] = []
+        main_to_subvis: Dict[str, Set[str]] = {}
         latest_user_content = ""
         for message in messages:
             content = str(message.get("content", ""))
@@ -461,6 +496,14 @@ class DesktopToolRegistry:
                     values = [str(raw) for raw in raw_subvis]
                     candidate_paths.extend(values)
                     remembered_subvis.extend(values)
+                    if local_path:
+                        try:
+                            pk = _path_key(Path(local_path))
+                            main_to_subvis.setdefault(pk, set()).update(
+                                _path_key(Path(v)) for v in values
+                            )
+                        except Exception:
+                            pass
             for raw in candidate_paths:
                 key = _path_key(Path(raw))
                 if key in self._approved_vi_paths and key not in allowed:
@@ -485,6 +528,8 @@ class DesktopToolRegistry:
             text = str(Path(raw).resolve())
             if text not in self._discovered_subvi_paths:
                 self._discovered_subvi_paths.append(text)
+        # 同源重建 父→子 映射，避免跨任务残留影响本对话的子 VI 免审批判定。
+        self._main_to_subvis = main_to_subvis
         self._allowed_conversion_target = requested_conversion_target(
             latest_user_content
         )
@@ -775,6 +820,32 @@ class DesktopToolRegistry:
         log_event("DesktopTools auto-granted VI read: {}".format(entry))
         return True
 
+    def _grant_approved_main_subvi(self, path: Path) -> bool:
+        """授权"已审批主 VI 的真实子 VI"，免去逐个子 VI 二次审批。
+
+        仅凭 _main_to_subvis（由 _record_inspection / authorize_from_messages 从真实
+        inspect 的 subvi_paths 填充）判定：path 必须是某个父 VI 的子 VI，且该父 VI 已在
+        _approved_vi_paths 中。命中即加入 _allowed/_approved 并记 _auto_granted_log，
+        复用既有透明摘要机制。这是 ASK 模式下的增量授权；AUTO/FULL 已由
+        _grant_agent_initiated 全量授权。无父→子归属或父未审批 → 返回 False。
+        """
+
+        key = _path_key(path)
+        for parent_key, children in self._main_to_subvis.items():
+            if key in children and parent_key in self._approved_vi_paths:
+                self._allowed_vi_paths.add(key)
+                self._approved_vi_paths.add(key)
+                value = str(path)
+                if value not in self._authorized_vi_path_values:
+                    self._authorized_vi_path_values.append(value)
+                entry = "{}（已审批主 VI 的子 VI，自动授权）".format(value)
+                self._auto_granted_log.append(entry)
+                log_event(
+                    "DesktopTools auto-granted subVI of approved main: {}".format(entry)
+                )
+                return True
+        return False
+
     def _resolve_discovered_vi_alias(self, requested: Path) -> Path | None:
         """Recover a fabricated path only when its VI basename is unique.
 
@@ -833,10 +904,11 @@ class DesktopToolRegistry:
                 raise FileNotFoundError("VI 文件不存在：{}".format(path))
             path = recovered
         if _path_key(path) not in self._allowed_vi_paths:
-            if not self._grant_agent_initiated(path):
-                raise PermissionError(
-                    "VI 路径未获用户审批，或未出现在当前对话及 subVI 记忆中"
-                )
+            if not self._grant_approved_main_subvi(path):
+                if not self._grant_agent_initiated(path):
+                    raise PermissionError(
+                        "VI 路径未获用户审批，或未出现在当前对话及 subVI 记忆中"
+                    )
         return path
 
     def _validated_vi_folder(self, raw: object) -> Path:
@@ -1046,6 +1118,14 @@ class DesktopToolRegistry:
             text = str(raw)
             if text not in self._discovered_subvi_paths:
                 self._discovered_subvi_paths.append(text)
+        # 记录 父 VI → 子 VI（仅真实解析得到），供"已审批主 VI 的子 VI"免二次审批。
+        parent_key = _path_key(vi_path)
+        child_keys = self._main_to_subvis.setdefault(parent_key, set())
+        for raw in payload.get("subvi_paths") or []:
+            try:
+                child_keys.add(_path_key(Path(str(raw))))
+            except Exception:
+                continue
 
     def _inspect_vi(self, vi_path: Path) -> Dict[str, Any]:
         cache_key = self._inspection_cache_key(vi_path)
@@ -1113,6 +1193,7 @@ class DesktopToolRegistry:
         vi_paths = self._folder_vi_paths(folder, recursive)
         summaries: List[Dict[str, Any]] = []
         succeeded = degraded = failed = 0
+        labview_unstable = False
         for index, vi_path in enumerate(vi_paths):
             if self._stopped():
                 break
@@ -1165,6 +1246,31 @@ class DesktopToolRegistry:
                     "record_file": str(record_path),
                 }
             )
+            if _labview_instability_in_result(result):
+                # 该 VI 触发 COM 超时 / 阻塞对话框 → LabVIEW 会话已中毒：
+                # 停止对剩余 VI 继续开火，避免一个坏 VI 把整批拖成全失败。
+                labview_unstable = True
+                break
+        if labview_unstable:
+            # 剩余 VI 因 LabVIEW 会话不稳定而跳过（如实标注，不计为已处理）。
+            for vi_path in vi_paths[len(summaries):]:
+                summaries.append(
+                    {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "pseudo_chars": 0,
+                        "subvi_info_chars": 0,
+                        "pseudo_preview": "",
+                        "errors": [
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本轮不再处理"
+                        ],
+                        "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "record_file": "",
+                        "skipped_due_to_labview_instability": True,
+                    }
+                )
+                failed += 1
         report = {
             "tool": "inspect_vi_folder",
             "folder_path": str(folder),
@@ -1179,7 +1285,15 @@ class DesktopToolRegistry:
             "failed": failed,
             "results": summaries,
             "batch_dir": str(batch_dir),
+            "labview_circuit_open": labview_unstable,
         }
+        if labview_unstable:
+            # 顶层暴露不稳定信号，让 desktop_client.execute_turn_tool 的断路器在后续
+            # 工具调用上跳过（labview_instability_reason 只读顶层 error_codes/errors）。
+            report["error_codes"] = ["COM_TIMEOUT"]
+            report["errors"] = [
+                "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
+            ]
         report_path = batch_dir / "batch_inspect_report.json"
         report_path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
@@ -1404,6 +1518,7 @@ class DesktopToolRegistry:
         vi_paths = self._folder_vi_paths(folder, recursive)
         results: List[Dict[str, Any]] = []
         succeeded = degraded = failed = 0
+        labview_unstable = False
         for index, vi_path in enumerate(vi_paths):
             if self._stopped():
                 break
@@ -1443,6 +1558,24 @@ class DesktopToolRegistry:
             else:
                 failed += 1
             results.append(summary)
+            if _labview_instability_in_result(summary):
+                # LabVIEW 会话已中毒（COM 超时/阻塞）：停止对剩余 VI 开火。
+                labview_unstable = True
+                break
+        if labview_unstable:
+            for vi_path in vi_paths[len(results):]:
+                results.append(
+                    {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "errors": [
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本轮不再处理"
+                        ],
+                        "skipped_due_to_labview_instability": True,
+                    }
+                )
+                failed += 1
         report = {
             "tool": "convert_vi_folder",
             "folder_path": str(folder),
@@ -1458,7 +1591,13 @@ class DesktopToolRegistry:
             "failed": failed,
             "results": results,
             "batch_dir": str(batch_dir),
+            "labview_circuit_open": labview_unstable,
         }
+        if labview_unstable:
+            report["error_codes"] = ["COM_TIMEOUT"]
+            report["errors"] = [
+                "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
+            ]
         report_path = batch_dir / "batch_conversion_report.json"
         report_path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2, default=str),

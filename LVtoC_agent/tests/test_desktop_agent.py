@@ -4654,3 +4654,189 @@ def test_complete_analysis_page_is_preserved_until_coverage_note_exists():
     assert not str(messages[0]["content"]).startswith(_SECTION_STUB_HEADER)
     assert len(str(messages[1]["content"])) < 6000
 
+
+# ---- 已审批主 VI 的子 VI 免二次审批 ----
+
+def test_validated_vi_path_auto_grants_subvi_of_approved_main(tmp_path):
+    from lv_trans.desktop_tools import DesktopToolRegistry, _path_key
+
+    main = tmp_path / "Main.vi"
+    main.write_bytes(b"")
+    child = tmp_path / "Child.vi"
+    child.write_bytes(b"")
+    reg = DesktopToolRegistry(output_root=tmp_path)
+    reg._permission_mode = "ask"
+    reg._approved_vi_paths.add(_path_key(main))
+    reg._record_inspection(
+        main, {"pseudo_code": "x", "pseudo_total_chars": 1, "subvi_paths": [str(child)]}
+    )
+    # 子 VI 命中“已审批主 VI 的子 VI”→ 自动授权，不抛 PermissionError
+    resolved = reg._validated_vi_path(str(child))
+    assert resolved.resolve() == child.resolve()
+    assert any("Child.vi" in entry for entry in reg._auto_granted_log)
+
+
+def test_validated_vi_path_denies_subvi_of_unapproved_main(tmp_path):
+    from lv_trans.desktop_tools import DesktopToolRegistry
+
+    main = tmp_path / "Main.vi"
+    main.write_bytes(b"")
+    child = tmp_path / "Child.vi"
+    child.write_bytes(b"")
+    reg = DesktopToolRegistry(output_root=tmp_path)
+    reg._permission_mode = "ask"
+    # 记录了父子关系，但主 VI 未审批 → 仍拒绝
+    reg._record_inspection(
+        main, {"pseudo_code": "x", "pseudo_total_chars": 1, "subvi_paths": [str(child)]}
+    )
+    with pytest.raises(PermissionError):
+        reg._validated_vi_path(str(child))
+
+
+def test_validated_vi_path_denies_unrelated_path(tmp_path):
+    from lv_trans.desktop_tools import DesktopToolRegistry
+
+    other = tmp_path / "Other.vi"
+    other.write_bytes(b"")
+    reg = DesktopToolRegistry(output_root=tmp_path)
+    reg._permission_mode = "ask"
+    with pytest.raises(PermissionError):
+        reg._validated_vi_path(str(other))
+
+
+# ---- 齿轮设置：不再因 busy 静默忽略；异常被呈现 ----
+
+def test_open_settings_surfaces_dialog_failure_and_ignores_busy(monkeypatch):
+    import lv_trans.desktop_app as app_mod
+
+    app = object.__new__(app_mod.LVAgentDesktop)
+    app.root = None
+    app.settings = None
+    app._apply_settings = lambda settings: None
+    app.busy = True  # 过去会被静默忽略；现在应照常尝试打开
+
+    calls = []
+
+    def _boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app_mod, "SettingsDialog", _boom)
+    monkeypatch.setattr(app_mod.messagebox, "showerror", lambda *a, **k: calls.append("error"))
+    monkeypatch.setattr(app_mod, "log_event", lambda *a, **k: calls.append("log"))
+
+    app._open_settings()
+    assert "error" in calls  # 对话框构造失败被呈现，而非静默“点击无效”
+    assert "log" in calls
+
+
+# ---- 最终总结提示词要求过程化、详尽 ----
+
+def test_final_synthesis_prompt_requires_procedural_sections():
+    from lv_trans.desktop_client import _FINAL_SYNTHESIS_PROMPT
+
+    for keyword in ("执行流程", "数据流", "控制结构", "子 VI 角色", "覆盖状态"):
+        assert keyword in _FINAL_SYNTHESIS_PROMPT
+
+
+# ---- 文件夹批量：一个 VI COM 中毒即停止后续开火 + 顶层断路器信号 ----
+
+def test_labview_instability_detector():
+    from lv_trans.desktop_tools import _labview_instability_in_result
+
+    assert _labview_instability_in_result({"error_codes": ["COM_TIMEOUT"]})
+    assert _labview_instability_in_result({"errors": ["BlockingDialogError: x"]})
+    assert _labview_instability_in_result({"error": "enter password to unlock"})
+    assert not _labview_instability_in_result({"error_codes": ["SOME_OTHER_CODE"]})
+    assert not _labview_instability_in_result({"ok": True, "errors": []})
+    assert not _labview_instability_in_result({})
+
+
+def test_inspect_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
+    from lv_trans.desktop_tools import DesktopToolRegistry
+
+    folder = tmp_path / "Batch"
+    folder.mkdir()
+    vis = []
+    for i in range(4):
+        v = folder / "vi{}.vi".format(i)
+        v.write_bytes(b"")
+        vis.append(v)
+    reg = DesktopToolRegistry(output_root=tmp_path)
+    calls = []
+
+    def fake_inspect(vi_path):
+        calls.append(vi_path)
+        if vi_path == vis[1]:
+            return {
+                "tool": "inspect_vi", "vi_path": str(vi_path), "ok": False, "degraded": False,
+                "errors": ["ComTimeoutError: timed out"], "error_codes": ["COM_TIMEOUT"],
+                "subvi_info": "", "pseudo_code": "",
+            }
+        return {
+            "tool": "inspect_vi", "vi_path": str(vi_path), "ok": True, "degraded": False,
+            "errors": [], "error_codes": [], "subvi_info": "info", "pseudo_code": "def x(): pass",
+        }
+
+    monkeypatch.setattr(reg, "_inspect_vi", fake_inspect)
+    report = reg._inspect_vi_folder(folder, recursive=False)
+
+    # 只开火到第 2 个（中毒的）即停；剩余不再调用
+    assert len(calls) == 2
+    skipped = [r for r in report["results"] if r.get("skipped_due_to_labview_instability")]
+    assert len(skipped) == 2  # vi2、vi3 被标记跳过
+    # 顶层信号让既有断路器在后续工具调用上跳闸
+    assert report["labview_circuit_open"] is True
+    assert "COM_TIMEOUT" in report.get("error_codes", [])
+
+
+def test_convert_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
+    from lv_trans.desktop_tools import DesktopToolRegistry
+
+    folder = tmp_path / "Conv"
+    folder.mkdir()
+    vis = []
+    for i in range(3):
+        v = folder / "c{}.vi".format(i)
+        v.write_bytes(b"")
+        vis.append(v)
+    reg = DesktopToolRegistry(output_root=tmp_path)
+    calls = []
+
+    def fake_convert(vi_path, target):
+        calls.append(vi_path)
+        if vi_path == vis[0]:
+            return {
+                "tool": "convert_vi", "vi_path": str(vi_path), "ok": False, "degraded": False,
+                "errors": ["ComTimeoutError: COM_TIMEOUT"], "validation": {},
+            }
+        return {
+            "tool": "convert_vi", "vi_path": str(vi_path), "ok": True, "degraded": False,
+            "errors": [], "validation": {"syntax_ok": True},
+        }
+
+    monkeypatch.setattr(reg, "_convert_vi", fake_convert)
+    report = reg._convert_vi_folder(folder, "python", recursive=False)
+
+    assert len(calls) == 1  # 第 1 个即中毒 → 停
+    skipped = [r for r in report["results"] if r.get("skipped_due_to_labview_instability")]
+    assert len(skipped) == 2  # 剩余 2 个跳过
+    assert report["labview_circuit_open"] is True
+    assert "COM_TIMEOUT" in report.get("error_codes", [])
+
+
+# ---- 批量总结：状态必须严格镜像 ok/degraded，禁止改判 ----
+
+def test_batch_prompts_forbid_status_misreporting():
+    import inspect
+
+    from lv_trans.desktop_client import TOOL_SYSTEM_INSTRUCTION
+
+    assert "ok=false" in TOOL_SYSTEM_INSTRUCTION
+    assert "不得把 ok=false 的 VI 标为成功" in TOOL_SYSTEM_INSTRUCTION
+    # 每批内联提示词也带“不得改判 + 直接采用元数据计数”约束
+    from lv_trans.desktop_client import CompatibleChatClient
+
+    src = inspect.getsource(CompatibleChatClient._stream_batch_reports)
+    assert "不得改判" in src
+    assert "succeeded/degraded_files/failed" in src
+

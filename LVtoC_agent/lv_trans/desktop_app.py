@@ -665,7 +665,7 @@ class LVAgentDesktop:
         self.status_dot.pack(side="left")
         self.status_label = tk.Label(status_frame, text="", bg=NAVY, fg="#c5d0d5", font=("Microsoft YaHei UI", 8), anchor="w")
         self.status_label.pack(side="left", fill="x", expand=True, padx=6)
-        tk.Button(
+        self.settings_button = tk.Button(
             status_frame,
             text="⚙",
             command=self._open_settings,
@@ -674,7 +674,8 @@ class LVAgentDesktop:
             activebackground="#234151",
             relief="flat",
             width=3,
-        ).pack(side="right")
+        )
+        self.settings_button.pack(side="right")
 
         self.main = tk.Frame(self.root, bg=PAPER)
         self.main.pack(side="left", fill="both", expand=True)
@@ -1538,9 +1539,14 @@ class LVAgentDesktop:
             )
 
     def _open_settings(self) -> None:
-        if self.busy:
-            return
-        SettingsDialog(self.root, self.settings, self._apply_settings)
+        # 设置可在任意时刻打开：与 agent 流互不依赖（新设置在下次发送才生效），
+        # 故不再因 busy 静默忽略。捕获并呈现对话框构造异常——打包版无 stderr，
+        # 否则一次异常会让齿轮“点击无任何反应”。
+        try:
+            SettingsDialog(self.root, self.settings, self._apply_settings)
+        except Exception as exc:
+            log_event("open_settings_error: {}".format(exc))
+            messagebox.showerror("设置", "打开设置失败：{}".format(exc), parent=self.root)
 
     def _apply_settings(self, settings: ModelSettings) -> None:
         self.settings = settings
