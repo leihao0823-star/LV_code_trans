@@ -538,6 +538,109 @@ class SettingsDialog(tk.Toplevel):
         self.destroy()
 
 
+class RenameDialog(tk.Toplevel):
+    """Inline rename dialog; follows the ViPermissionDialog/SettingsDialog pattern."""
+
+    def __init__(self, parent: tk.Misc, current_title: str) -> None:
+        super().__init__(parent)
+        self.title("重命名对话")
+        self.configure(bg=WHITE)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result: Optional[str] = None
+        self.geometry("440x170")
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _event: self._cancel())
+        self.bind("<Return>", lambda _event: self._confirm())
+
+        header = tk.Frame(self, bg=WHITE)
+        header.pack(fill="x", padx=30, pady=(24, 10))
+        tk.Label(
+            header,
+            text="RENAME",
+            bg=WHITE,
+            fg=CORAL,
+            font=("Consolas", 9, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text="对话标题",
+            bg=WHITE,
+            fg=INK,
+            font=("Microsoft YaHei UI", 16, "bold"),
+        ).pack(anchor="w", pady=(4, 0))
+
+        self.entry = tk.Entry(
+            self,
+            bg=WHITE,
+            fg=INK,
+            relief="solid",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground=LINE,
+            highlightcolor=CYAN,
+            insertbackground=INK,
+            font=("Microsoft YaHei UI", 11),
+        )
+        self.entry.pack(fill="x", padx=30, pady=(0, 14))
+        self.entry.insert(0, current_title)
+        self.entry.select_range(0, "end")
+        self.entry.focus_set()
+
+        footer = tk.Frame(self, bg=WHITE)
+        footer.pack(side="bottom", fill="x", padx=30, pady=(0, 22))
+        tk.Button(
+            footer,
+            text="取消",
+            command=self._cancel,
+            bg=WHITE,
+            fg=INK,
+            activebackground="#ece9e2",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=LINE,
+            font=("Microsoft YaHei UI", 9),
+            padx=16,
+            pady=8,
+        ).pack(side="right")
+        tk.Button(
+            footer,
+            text="保存",
+            command=self._confirm,
+            bg=CYAN,
+            fg=NAVY,
+            activebackground="#3ac8d7",
+            relief="flat",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=18,
+            pady=9,
+        ).pack(side="right", padx=(0, 9))
+
+        self.grab_set()
+        self.after_idle(self._center_over_parent)
+
+    def _center_over_parent(self) -> None:
+        self.update_idletasks()
+        parent = self.master
+        x = parent.winfo_rootx() + max(
+            0, (parent.winfo_width() - self.winfo_width()) // 2
+        )
+        y = parent.winfo_rooty() + max(
+            0, (parent.winfo_height() - self.winfo_height()) // 2
+        )
+        self.geometry("+{}+{}".format(x, y))
+
+    def _confirm(self) -> None:
+        value = self.entry.get().strip()
+        # Empty input falls back to None so the caller leaves the title untouched.
+        self.result = value or None
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+
 class LVAgentDesktop:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -569,6 +672,10 @@ class LVAgentDesktop:
         self.sending_conversation_id: Optional[str] = None
         self.file_drop: Optional[TkFileDrop] = None
         self.request_client: Optional[CompatibleChatClient] = None
+        # 侧边栏当前生成行的脉冲指示（与全局 busy 生命周期一致）
+        self._pulse_after_id: Optional[str] = None
+        self._pulse_phase = 0
+        self._pulse_glyphs = ("●  ", "◉  ", "○  ")
 
         self._build_ui()
         self.file_drop = TkFileDrop(self.root, self._handle_dropped_files)
@@ -640,7 +747,13 @@ class LVAgentDesktop:
         self.conversation_list.pack(fill="both", expand=True, padx=12)
         self.conversation_list.bind("<<ListboxSelect>>", self._select_conversation)
         self.conversation_list.bind("<Button-3>", self._open_conversation_menu)
+        self.conversation_list.bind("<Double-Button-1>", self._rename_conversation)
         self.conversation_menu = tk.Menu(self.root, tearoff=False)
+        self.conversation_menu.add_command(
+            label="重命名",
+            command=self._rename_conversation,
+        )
+        self.conversation_menu.add_separator()
         self.conversation_menu.add_command(
             label="删除对话",
             command=self._delete_conversation,
@@ -689,6 +802,8 @@ class LVAgentDesktop:
         header.pack_propagate(False)
         self.title_label = tk.Label(header, text="新对话", bg=PAPER, fg=INK, font=("Microsoft YaHei UI", 11, "bold"))
         self.title_label.pack(side="left", padx=30)
+        self.title_label.configure(cursor="hand2")
+        self.title_label.bind("<Button-1>", lambda _event: self._rename_conversation())
         self.model_label = tk.Label(header, text="", bg=WHITE, fg=INK, relief="solid", bd=1, font=("Consolas", 9), padx=12, pady=7)
         self.model_label.pack(side="right", padx=30)
 
@@ -834,6 +949,25 @@ class LVAgentDesktop:
             self._new_conversation()
             return
         self.active_id = str(self.conversations[0]["id"])
+        self._persist()
+        self._refresh_conversation_list()
+        self._render_active()
+
+    def _rename_conversation(self, _event: object = None) -> None:
+        if self.busy:
+            return
+        conversation = self._active()
+        if conversation is None:
+            return
+        old = str(conversation.get("title", "新对话"))
+        dialog = RenameDialog(self.root, old)
+        self.root.wait_window(dialog)
+        new_title = dialog.result
+        if not new_title or new_title == old:
+            return
+        conversation["title"] = new_title
+        conversation["renamed"] = True
+        conversation["updated_at"] = time.time()
         self._persist()
         self._refresh_conversation_list()
         self._render_active()
@@ -1294,7 +1428,7 @@ class LVAgentDesktop:
         messages = conversation.setdefault("messages", [])
         assert isinstance(messages, list)
         messages.append({"role": "user", "content": text})
-        if str(conversation.get("title")) == "新对话":
+        if str(conversation.get("title")) == "新对话" and not conversation.get("renamed"):
             conversation["title"] = text.replace("\n", " ")[:24]
         conversation["updated_at"] = time.time()
         self.input.delete("1.0", "end")
@@ -1537,6 +1671,52 @@ class LVAgentDesktop:
         except tk.TclError:
             pass
 
+    def _start_pulse(self) -> None:
+        """开始当前生成行的脉冲指示；幂等。"""
+        if self._pulse_after_id is not None:
+            self.root.after_cancel(self._pulse_after_id)
+        self._pulse_phase = 0
+        self._pulse_after_id = self.root.after(350, self._pulse_tick)
+
+    def _pulse_tick(self) -> None:
+        self._pulse_after_id = None
+        try:
+            target_id = self.sending_conversation_id or self.active_id
+            index = None
+            title = ""
+            for offset, conversation in enumerate(self.conversations):
+                if str(conversation.get("id")) == target_id:
+                    index = offset
+                    title = str(conversation.get("title", "新对话"))
+                    break
+            if index is None:
+                return
+            glyph = self._pulse_glyphs[self._pulse_phase % len(self._pulse_glyphs)]
+            new_text = "  " + glyph + title
+            # 单行就地替换：delete 会清掉选中高亮，必须立即 selection_set 恢复。
+            self.conversation_list.delete(index)
+            self.conversation_list.insert(index, new_text)
+            self.conversation_list.selection_set(index)
+            self.conversation_list.activate(index)
+            self._pulse_phase += 1
+            self._pulse_after_id = self.root.after(350, self._pulse_tick)
+        except tk.TclError:
+            # 窗口已销毁等情形；与 _set_thinking 同样的防护。
+            self._pulse_after_id = None
+
+    def _stop_pulse(self) -> None:
+        """停止脉冲并还原纯标题列表。"""
+        if self._pulse_after_id is not None:
+            try:
+                self.root.after_cancel(self._pulse_after_id)
+            except tk.TclError:
+                pass
+            self._pulse_after_id = None
+        try:
+            self._refresh_conversation_list()
+        except tk.TclError:
+            pass
+
     def _set_busy_ui(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
         self.new_button.configure(state=state)
@@ -1548,10 +1728,12 @@ class LVAgentDesktop:
         if busy:
             self.send_button.pack_forget()
             self.stop_button.pack(side="right")
+            self._start_pulse()
         else:
             self.stop_button.configure(text="停止 ■", state="normal")
             self.stop_button.pack_forget()
             self.send_button.pack(side="right")
+            self._stop_pulse()
 
     def _stop(self) -> None:
         if not self.busy:
@@ -1618,6 +1800,7 @@ class LVAgentDesktop:
                 client.cancel()
         if self.file_drop is not None:
             self.file_drop.close()
+        self._stop_pulse()
         self._persist()
         self.root.destroy()
 

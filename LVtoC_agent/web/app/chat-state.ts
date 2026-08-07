@@ -17,6 +17,8 @@ export type Conversation = {
   title: string;
   updatedAt: number;
   messages: ChatMessage[];
+  /** 用户手动重命名过标题后置位，避免首次发送时被自动标题覆盖 */
+  renamed?: boolean;
 };
 export type ModelConfig = { baseUrl: string; model: string; apiKey: string };
 type ServerStatus = { configured: boolean; model: string; endpoint: string };
@@ -44,17 +46,21 @@ export function useAgentChat() {
   const [activeId, setActiveId] = useState("");
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [isSending, setIsSending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [config, setConfig] = useState<ModelConfig>(EMPTY_CONFIG);
   const [status, setStatus] = useState<ServerStatus>({ configured: false, model: "", endpoint: "" });
-  const abortRef = useRef<AbortController | null>(null);
+  /** 每个对话独立的“正在生成”标记；sendingIds 供 UI 展示，sendingRef 用于同步防抖 */
+  const [sendingIds, setSendingIds] = useState<Record<string, boolean>>({});
+  const sendingRef = useRef<Record<string, boolean>>({});
+  const abortControllers = useRef(new Map<string, AbortController>());
 
   const activeConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === activeId),
     [activeId, conversations],
   );
+  /** 当前激活对话是否正在生成（供输入框展示停止按钮） */
+  const isSending = Boolean(activeConversation && sendingIds[activeConversation.id]);
   const effectiveModel = config.model || status.model || "等待配置模型";
   const isConfigured = Boolean(config.baseUrl && config.model) || status.configured;
 
@@ -105,6 +111,15 @@ export function useAgentChat() {
   }
 
   function removeConversation(conversationId: string) {
+    abortControllers.current.get(conversationId)?.abort();
+    abortControllers.current.delete(conversationId);
+    delete sendingRef.current[conversationId];
+    setSendingIds((current) => {
+      if (!(conversationId in current)) return current;
+      const next = { ...current };
+      delete next[conversationId];
+      return next;
+    });
     setConversations((current) => {
       const remaining = current.filter((item) => item.id !== conversationId);
       if (!remaining.length) {
@@ -115,6 +130,16 @@ export function useAgentChat() {
       if (activeId === conversationId) setActiveId(remaining[0].id);
       return remaining;
     });
+  }
+
+  function renameConversation(conversationId: string, title: string) {
+    const clean = title.trim();
+    update(conversationId, (conversation) => ({
+      ...conversation,
+      title: clean || conversation.title,
+      renamed: Boolean(clean),
+      updatedAt: Date.now(),
+    }));
   }
 
   async function addFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -128,20 +153,29 @@ export function useAgentChat() {
     event.target.value = "";
   }
 
-  function stop() {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setIsSending(false);
+  function stop(conversationId?: string) {
+    const id = conversationId ?? activeConversation?.id;
+    if (!id) return;
+    abortControllers.current.get(id)?.abort();
+    abortControllers.current.delete(id);
+    delete sendingRef.current[id];
+    setSendingIds((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   }
 
   async function send(forcedPrompt?: string) {
     const text = (forcedPrompt ?? draft).trim();
-    if ((!text && !attachments.length) || isSending || !activeConversation) return;
+    if ((!text && !attachments.length) || !activeConversation) return;
+    const conversationId = activeConversation.id;
+    if (sendingRef.current[conversationId]) return;
     if (!isConfigured) {
       setSettingsOpen(true);
       return;
     }
-    const conversationId = activeConversation.id;
     const files = forcedPrompt ? [] : attachments;
     const fileContext = files.map((file) => `\n\n文件：${file.name}\n\`\`\`\n${file.content}\n\`\`\``).join("");
     const userMessage: ChatMessage = {
@@ -155,7 +189,7 @@ export function useAgentChat() {
       .map(({ role, content }) => ({ role, content }));
     update(conversationId, (conversation) => ({
       ...conversation,
-      title: conversation.messages.length === 0
+      title: conversation.messages.length === 0 && !conversation.renamed
         ? text.slice(0, 22) || files[0]?.name || "文件分析"
         : conversation.title,
       updatedAt: Date.now(),
@@ -163,9 +197,10 @@ export function useAgentChat() {
     }));
     setDraft("");
     setAttachments([]);
-    setIsSending(true);
+    sendingRef.current[conversationId] = true;
+    setSendingIds((current) => ({ ...current, [conversationId]: true }));
     const controller = new AbortController();
-    abortRef.current = controller;
+    abortControllers.current.set(conversationId, controller);
     let fullText = "";
 
     try {
@@ -228,17 +263,23 @@ export function useAgentChat() {
         ),
       }));
     } finally {
-      abortRef.current = null;
-      setIsSending(false);
+      abortControllers.current.delete(conversationId);
+      delete sendingRef.current[conversationId];
+      setSendingIds((current) => {
+        if (!(conversationId in current)) return current;
+        const next = { ...current };
+        delete next[conversationId];
+        return next;
+      });
     }
   }
 
   return {
     conversations, activeId, setActiveId, activeConversation,
-    createConversation, removeConversation, draft, setDraft,
+    createConversation, removeConversation, renameConversation, draft, setDraft,
     attachments, addFiles,
     removeFile: (name: string) => setAttachments((current) => current.filter((file) => file.name !== name)),
-    isSending, send, stop, ready, settingsOpen, setSettingsOpen,
+    isSending, sendingIds, send, stop, ready, settingsOpen, setSettingsOpen,
     config, setConfig, status, isConfigured, effectiveModel,
   };
 }

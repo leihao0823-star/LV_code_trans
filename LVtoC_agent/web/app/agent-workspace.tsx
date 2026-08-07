@@ -6,6 +6,107 @@ import { ChatBody } from "./chat-body";
 import { Composer } from "./composer";
 import { SettingsPanel } from "./settings-panel";
 
+function ConversationItem({ conversation, active, streaming, onOpen, onDelete, onRename }: {
+  conversation: ReturnType<typeof useAgentChat>["conversations"][number];
+  active: boolean;
+  streaming: boolean;
+  onOpen: () => void;
+  onDelete: () => void;
+  onRename: (title: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(conversation.title);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.select();
+  }, [editing]);
+
+  function commit() {
+    onRename(value);
+    setEditing(false);
+  }
+
+  if (editing) {
+    return (
+      <form
+        className="conversation editing"
+        onSubmit={(event) => { event.preventDefault(); commit(); }}
+        onBlur={commit}
+      >
+        <input
+          ref={inputRef}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") { event.preventDefault(); commit(); }
+            else if (event.key === "Escape") { setValue(conversation.title); setEditing(false); }
+          }}
+          aria-label="重命名对话"
+        />
+      </form>
+    );
+  }
+
+  return (
+    <div className={`conversation ${active ? "active" : ""}`}>
+      <button
+        onClick={() => { onOpen(); }}
+        title={`打开“${conversation.title}”`}
+        onDoubleClick={() => setEditing(true)}
+      >
+        <i>↳</i>
+        <span>
+          <strong>{conversation.title}</strong>
+          <small>{streaming ? <em className="stream-dot" title="正在生成" /> : null}{conversation.messages.length ? `${conversation.messages.length} 条消息` : "等待你的问题"}</small>
+        </span>
+      </button>
+      <button className="rename" title="重命名" aria-label={`重命名${conversation.title}`} onClick={() => { setValue(conversation.title); setEditing(true); }}>✎</button>
+      <button className="delete" aria-label={`删除${conversation.title}`} onClick={onDelete}>×</button>
+    </div>
+  );
+}
+
+function TopTitle({ title, onRename }: { title: string; onRename: (title: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(title);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setValue(title);
+  }, [title]);
+  useEffect(() => {
+    if (editing) inputRef.current?.select();
+  }, [editing]);
+
+  function commit() {
+    onRename(value);
+    setEditing(false);
+  }
+
+  return (
+    <span className="top-title-text">
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="title-edit"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") { event.preventDefault(); commit(); }
+            else if (event.key === "Escape") { setValue(title); setEditing(false); }
+          }}
+          aria-label="重命名对话"
+        />
+      ) : (
+        <strong className="title-name" title="点击重命名" onClick={() => { setValue(title); setEditing(true); }}>{title}</strong>
+      )}
+      <small>上下文自动保存在当前设备</small>
+    </span>
+  );
+}
+
 export function AgentWorkspace() {
   const chat = useAgentChat();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -51,13 +152,15 @@ export function AgentWorkspace() {
         <p className="side-label">最近对话</p>
         <nav className="conversation-list" aria-label="最近对话">
           {chat.conversations.map((conversation) => (
-            <div className={`conversation ${conversation.id === chat.activeId ? "active" : ""}`} key={conversation.id}>
-              <button onClick={() => { chat.setActiveId(conversation.id); setSidebarOpen(false); }}>
-                <i>↳</i>
-                <span><strong>{conversation.title}</strong><small>{conversation.messages.length ? `${conversation.messages.length} 条消息` : "等待你的问题"}</small></span>
-              </button>
-              <button className="delete" aria-label={`删除${conversation.title}`} onClick={() => chat.removeConversation(conversation.id)}>×</button>
-            </div>
+            <ConversationItem
+              key={conversation.id}
+              conversation={conversation}
+              active={conversation.id === chat.activeId}
+              streaming={Boolean(chat.sendingIds[conversation.id])}
+              onOpen={() => { chat.setActiveId(conversation.id); setSidebarOpen(false); }}
+              onDelete={() => chat.removeConversation(conversation.id)}
+              onRename={(title) => chat.renameConversation(conversation.id, title)}
+            />
           ))}
         </nav>
         <div className="side-foot">
@@ -71,7 +174,10 @@ export function AgentWorkspace() {
         <header className="topbar">
           <div className="top-title">
             <button className="menu" onClick={() => setSidebarOpen(true)} aria-label="打开会话列表">☰</button>
-            <span><strong>{chat.activeConversation.title}</strong><small>上下文自动保存在当前设备</small></span>
+            <TopTitle
+              title={chat.activeConversation.title}
+              onRename={(title) => chat.renameConversation(chat.activeConversation!.id, title)}
+            />
           </div>
           <div className="top-actions">
             <span className="model-chip"><i className={`dot ${chat.isConfigured ? "online" : ""}`} />{chat.effectiveModel}</span>

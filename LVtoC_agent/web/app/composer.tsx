@@ -52,7 +52,7 @@ export function Composer({ chat, textareaRef, fileRef }: {
             <small>Enter 发送 · Shift + Enter 换行</small>
           </div>
           {chat.isSending
-            ? <button className="send stop" onClick={chat.stop} aria-label="停止生成">■</button>
+            ? <button className="send stop" onClick={() => chat.stop()} aria-label="停止生成">■</button>
             : <button className="send" onClick={() => void chat.send()} disabled={!chat.draft.trim() && !chat.attachments.length} aria-label="发送消息">↑</button>}
         </div>
       </div>
