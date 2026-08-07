@@ -676,6 +676,11 @@ class LVAgentDesktop:
             width=3,
         )
         self.settings_button.pack(side="right")
+        # 模型思考期（工具完成后到首字前的静默期）的 loading 指示；默认隐藏，按需 pack。
+        self.thinking_bar = ttk.Progressbar(
+            status_frame, mode="indeterminate", length=70, maximum=100
+        )
+        self._thinking_active = False
 
         self.main = tk.Frame(self.root, bg=PAPER)
         self.main.pack(side="left", fill="both", expand=True)
@@ -1340,6 +1345,8 @@ class LVAgentDesktop:
                     record[key] = item.get(key)
             history.append(record)
         threading.Thread(target=self._request_worker, args=(history,), daemon=True).start()
+        # 进入第一轮模型调用前先亮起思考指示，避免到首字之间的静默被误认为死机。
+        self.events.put(("model_thinking", True))
 
     def _request_worker(self, history: List[Dict[str, object]]) -> None:
         client: Optional[CompatibleChatClient] = None
@@ -1406,6 +1413,8 @@ class LVAgentDesktop:
             self.events.put(
                 ("tool_memory", persisted_tool_memory(name, value))
             )
+            # 工具完成后会进入下一轮模型调用；重新亮起思考指示直到下一个首字。
+            self.events.put(("model_thinking", True))
 
     def _queue_reasoning_event(self, text: str) -> None:
         if not text:
@@ -1440,7 +1449,12 @@ class LVAgentDesktop:
                             upsert_persisted_tool_memory(messages, value)
                             conversation["updated_at"] = time.time()
                             self._persist()
+                elif kind == "model_thinking":
+                    self._set_thinking(True)
                 elif kind == "thinking":
+                    # 推理已开始 → 模型正在响应，关闭静默期的 loading 指示。
+                    if self._thinking_active:
+                        self._set_thinking(False)
                     self.chat.configure(state="normal")
                     if not self.reasoning_buffer:
                         self.chat.insert("end", "Think\n", "thinking_head")
@@ -1449,6 +1463,9 @@ class LVAgentDesktop:
                     self.chat.configure(state="disabled")
                     self.chat.see("end")
                 elif kind == "chunk":
+                    # 首字到达 → 关闭 loading（一次性，后续 chunk 不再触发）。
+                    if self._thinking_active:
+                        self._set_thinking(False)
                     self.stream_buffer += str(value)
                     self.chat.configure(state="normal")
                     self.chat.insert("end", str(value), "body")
@@ -1469,6 +1486,9 @@ class LVAgentDesktop:
         self.root.after(80, self._poll_events)
 
     def _finish_stream(self, content: str, error: bool) -> None:
+        # 兜底关闭思考指示，避免空响应/出错时进度条一直转。
+        if self._thinking_active:
+            self._set_thinking(False)
         conversation = next(
             (item for item in self.conversations if str(item.get("id")) == self.sending_conversation_id),
             None,
@@ -1489,6 +1509,33 @@ class LVAgentDesktop:
         self._set_busy_ui(False)
         self._persist()
         self._render_active()
+
+    def _set_thinking(self, busy: bool) -> None:
+        """模型思考期（工具完成→首字之间的静默）的 loading 指示。
+
+        indeterminate 进度条 + 状态文字；在主线程 _poll_events 内调用，可直接操作控件。
+        """
+
+        self._thinking_active = busy
+        try:
+            if busy:
+                self.status_label.configure(text="模型思考中…")
+                if not self.thinking_bar.winfo_ismapped():
+                    self.thinking_bar.pack(
+                        side="right", padx=(0, 6), before=self.settings_button
+                    )
+                self.thinking_bar.start(12)
+            else:
+                if self.thinking_bar.winfo_ismapped():
+                    self.thinking_bar.stop()
+                    self.thinking_bar.pack_forget()
+                self.status_label.configure(
+                    text="{} · {}".format(
+                        self.settings.provider, self.settings.model
+                    )
+                )
+        except tk.TclError:
+            pass
 
     def _set_busy_ui(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"

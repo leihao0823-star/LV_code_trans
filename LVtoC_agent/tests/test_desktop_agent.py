@@ -2865,6 +2865,431 @@ def test_agent_stream_stops_new_com_calls_after_between_call_auth_dialog():
     assert any("skipped_due_to_labview_instability" in str(item) for item in tool_messages)
     assert any("停止新的本地读取" in str(item) for item in tool_messages)
 
+
+# ===== tests/test_batch_restart_and_continue.py =====
+
+def _write_vis(tmp_path, names):
+    paths = []
+    for name in names:
+        path = tmp_path / name
+        path.write_bytes(b"RSRC")
+        paths.append(path)
+    return paths
+
+
+def _ok_inspect_result(vi_path, agent=None):
+    return {
+        "tool": "inspect_vi",
+        "vi_path": str(vi_path),
+        "ok": True,
+        "degraded": False,
+        "errors": [],
+        "error_codes": [],
+        "pseudo_code": "x" * 50,
+        "subvi_info": "",
+        "pseudo_outline": [{"o": 0, "k": "control", "n": "a"}],
+    }
+
+
+def _timeout_inspect_result(vi_path, agent=None):
+    return {
+        "tool": "inspect_vi",
+        "vi_path": str(vi_path),
+        "ok": False,
+        "degraded": False,
+        "errors": ["LabVIEW COM get_labview_vi_content timed out after 120s"],
+        "error_codes": ["COM_TIMEOUT"],
+        "pseudo_code": "",
+        "subvi_info": "",
+        "pseudo_outline": [],
+    }
+
+
+def test_inspect_batch_retries_same_vi_then_continues_on_persistent_timeout(tmp_path):
+    """VI#2 恒超时 → 重启后重试一次仍超时 → 放弃 VI#2，继续处理 VI#3。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["A.vi", "B.vi", "C.vi"])
+    call_log = []
+
+    def fake_inspect(vi_path, agent=None):
+        call_log.append(vi_path.name)
+        if vi_path.name == "B.vi":
+            return _timeout_inspect_result(vi_path)
+        return _ok_inspect_result(vi_path)
+
+    restarts = []
+    records_dir = tmp_path / "extract"
+    records_dir.mkdir()
+    with patch.object(registry, "_inspect_vi", side_effect=fake_inspect), patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        summaries, succeeded, degraded, failed, unstable = registry._inspect_vi_paths(
+            vis, object(), records_dir=records_dir
+        )
+
+    # B 被重试一次（重启续跑 + 同 VI 重试），仍超时后放弃，C 仍被处理
+    assert call_log == ["A.vi", "B.vi", "B.vi", "C.vi"]
+    assert succeeded == 2
+    assert failed == 1
+    assert unstable is False
+    assert len(restarts) == 1
+    assert summaries[1]["ok"] is False
+    # 会话性超时 → transient=True（文件本身没问题，可重试），与「文件不存在」区分
+    assert summaries[1]["transient"] is True
+    # outline 随摘要透出，让模型少翻页
+    assert summaries[0]["pseudo_outline"] == [{"o": 0, "k": "control", "n": "a"}]
+
+
+def test_inspect_batch_retry_succeeds_after_restart(tmp_path):
+    """VI#2 首次超时 → 重启 → 重试成功：最终记为成功，不重复计数。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["A.vi", "B.vi", "C.vi"])
+    call_log = []
+    attempts = {}
+
+    def fake_inspect(vi_path, agent=None):
+        call_log.append(vi_path.name)
+        if vi_path.name == "B.vi":
+            attempts["B"] = attempts.get("B", 0) + 1
+            if attempts["B"] == 1:
+                return _timeout_inspect_result(vi_path)
+        return _ok_inspect_result(vi_path)
+
+    restarts = []
+    records_dir = tmp_path / "extract"
+    records_dir.mkdir()
+    with patch.object(registry, "_inspect_vi", side_effect=fake_inspect), patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        summaries, succeeded, degraded, failed, unstable = registry._inspect_vi_paths(
+            vis, object(), records_dir=records_dir
+        )
+
+    # B 重试一次即成功：三个 VI 全部成功，无失败
+    assert call_log == ["A.vi", "B.vi", "B.vi", "C.vi"]
+    assert succeeded == 3
+    assert failed == 0
+    assert unstable is False
+    assert len(restarts) == 1
+    assert summaries[1]["ok"] is True
+    assert summaries[1]["transient"] is False
+    assert len(summaries) == 3  # 每个 VI 只留一条最终摘要（不双计）
+
+
+def test_inspect_batch_stops_after_restart_cap_exhausted(tmp_path, monkeypatch):
+    """重启次数用尽后停止续跑，剩余 VI 如实标 SKIPPED_LABVIEW_UNSTABLE。"""
+
+    monkeypatch.setenv("LV_TRANS_BATCH_MAX_RESTARTS", "1")
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["A.vi", "B.vi", "C.vi"])
+    call_log = []
+
+    def fake_inspect(vi_path, agent=None):
+        call_log.append(vi_path.name)
+        if vi_path.name == "C.vi":
+            return _ok_inspect_result(vi_path)
+        return _timeout_inspect_result(vi_path)
+
+    restarts = []
+    records_dir = tmp_path / "extract"
+    records_dir.mkdir()
+    with patch.object(registry, "_inspect_vi", side_effect=fake_inspect), patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        summaries, succeeded, degraded, failed, unstable = registry._inspect_vi_paths(
+            vis, object(), records_dir=records_dir
+        )
+
+    # VI#A 超时→重启→重试 A 仍超时→放弃 A；预算(1)已被 A 耗尽→VI#B 仅尝试一次即超时、停批；C 跳过
+    assert call_log == ["A.vi", "A.vi", "B.vi"]
+    assert unstable is True
+    assert len(restarts) == 1
+    assert summaries[0]["ok"] is False
+    assert summaries[0]["transient"] is True  # A
+    assert summaries[1]["ok"] is False
+    assert summaries[1]["transient"] is True  # B 尝试后超时（可重试性质）
+    assert summaries[2]["ok"] is False
+    assert summaries[2]["skipped_due_to_labview_instability"] is True  # C 跳过
+
+
+def test_failed_path_summary_separates_missing_from_transient():
+    """文件不存在/未授权属永久性(transient=False + error_codes)，区别于 COM 超时(transient=True)。"""
+    from lv_trans.desktop_tools import DesktopToolRegistry
+
+    missing = DesktopToolRegistry._failed_path_summary(
+        "D:\\Ghost.vi", FileNotFoundError("VI 文件不存在：D:\\Ghost.vi")
+    )
+    assert missing["ok"] is False
+    assert missing["error_codes"] == ["VI_NOT_FOUND"]
+    assert missing["transient"] is False
+
+    unauthorized = DesktopToolRegistry._failed_path_summary(
+        "D:\\Locked.vi", PermissionError("VI 路径未获用户审批")
+    )
+    assert unauthorized["error_codes"] == ["VI_NOT_AUTHORIZED"]
+    assert unauthorized["transient"] is False
+
+
+def test_inspect_batch_does_not_retry_degraded_success(tmp_path):
+    """ok=True 即使带 COM_TIMEOUT（get_subvi_info 超时但正文成功）也不进重试、不耗预算。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["A.vi", "B.vi", "C.vi", "D.vi"])
+    call_log = []
+
+    def fake_inspect(vi_path, agent=None):
+        call_log.append(vi_path.name)
+        # 正文成功但 connector pane 超时 → ok=True, degraded, error_codes=[COM_TIMEOUT]
+        payload = _ok_inspect_result(vi_path)
+        payload["degraded"] = True
+        payload["error_codes"] = ["COM_TIMEOUT"]
+        payload["errors"] = ["LabVIEW COM get_subvi_info timed out after 25s"]
+        return payload
+
+    restarts = []
+    records_dir = tmp_path / "extract"
+    records_dir.mkdir()
+    with patch.object(registry, "_inspect_vi", side_effect=fake_inspect), patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        summaries, succeeded, degraded, failed, unstable = registry._inspect_vi_paths(
+            vis, object(), records_dir=records_dir
+        )
+
+    # 每个 VI 只调一次、无重试、不耗重启预算；成功不计为 transient
+    assert call_log == ["A.vi", "B.vi", "C.vi", "D.vi"]
+    assert len(restarts) == 0
+    assert succeeded == 4
+    assert failed == 0
+    assert unstable is False
+    assert all(s["transient"] is False for s in summaries)
+
+
+def test_convert_batch_detects_timed_out_without_error_codes(tmp_path):
+    """convert 路径丢 error_codes，但错误文本含 'timed out' → 仍按会话性故障重启+重试。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["A.vi", "B.vi"])
+    calls = []
+
+    def fake_convert(vi_path, target, agent=None):
+        calls.append(vi_path.name)
+        if vi_path.name == "A.vi":
+            return {
+                "tool": "convert_vi",
+                "vi_path": str(vi_path),
+                "ok": False,
+                "degraded": False,
+                "errors": ["LabVIEW COM get_labview_vi_content timed out after 120s"],
+                "validation": {},
+            }
+        return {
+            "tool": "convert_vi",
+            "vi_path": str(vi_path),
+            "ok": True,
+            "degraded": False,
+            "errors": [],
+            "validation": {"syntax_ok": True},
+        }
+
+    restarts = []
+    records_dir = tmp_path / "extract"
+    records_dir.mkdir()
+    with patch.object(registry, "_convert_vi", side_effect=fake_convert), patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        results, succeeded, degraded, failed, unstable = registry._convert_vi_paths(
+            vis, object(), "python", progress_tool="convert_vi_batch"
+        )
+
+    # A 超时（仅 errors 含 'timed out'，无 error_codes）→ 重启+重试一次仍超时 → 放弃；B 仍处理
+    assert calls == ["A.vi", "A.vi", "B.vi"]
+    assert len(restarts) == 1
+    assert unstable is False
+    assert results[0]["ok"] is False
+    assert results[0]["transient"] is True
+    assert results[1]["ok"] is True
+
+
+def test_labview_circuit_result_echoes_batch_vi_paths():
+    """batch 工具被断路器短路时，合成结果应回显 vi_paths，避免丢失覆盖范围。"""
+    from lv_trans.desktop_client import _labview_circuit_result
+
+    batched = _labview_circuit_result(
+        "inspect_vi_batch", {"vi_paths": ["D:/a.vi", "D:/b.vi"]}, "会话失效"
+    )
+    assert batched["vi_paths"] == ["D:/a.vi", "D:/b.vi"]
+    assert batched["skipped_due_to_labview_instability"] is True
+
+    single = _labview_circuit_result("inspect_vi", {"vi_path": "D:/a.vi"}, "会话失效")
+    assert "vi_paths" not in single
+    assert single["vi_path"] == "D:/a.vi"
+
+
+def test_inspect_vi_batch_dispatch_returns_aggregate_report(tmp_path):
+    """execute(inspect_vi_batch) 走单次服务端批调用，返回聚合报告（绕开逐 VI 断路器）。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["X.vi", "Y.vi"])
+
+    with patch.object(registry, "_inspect_vi", side_effect=_ok_inspect_result):
+        report = registry.execute(
+            "inspect_vi_batch", {"vi_paths": [str(vis[0]), str(vis[1])]}
+        )
+
+    assert report["tool"] == "inspect_vi_batch"
+    assert report["total_files"] == 2
+    assert report["succeeded"] == 2
+    assert report["failed"] == 0
+    assert report["labview_circuit_open"] is False
+    assert len(report["results"]) == 2
+    assert report["results"][0]["pseudo_outline"] == [
+        {"o": 0, "k": "control", "n": "a"}
+    ]
+
+
+def test_attempt_session_recovery_returns_true_on_healthy_restart(tmp_path):
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    restarts = []
+    fake_client = SimpleNamespace(
+        restart_labview=lambda reason: restarts.append(reason),
+        session_valid=True,
+        connect=lambda: "20.0",
+        close=lambda: None,
+    )
+    with registry._active_client_lock:
+        registry._active_client = fake_client
+    try:
+        assert registry.attempt_session_recovery() is True
+    finally:
+        with registry._active_client_lock:
+            registry._active_client = None
+    assert restarts == ["circuit-breaker recovery"]
+
+
+def test_attempt_session_recovery_returns_false_when_still_unhealthy(tmp_path):
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+
+    def connect_raises():
+        raise RuntimeError("still down")
+
+    fake_client = SimpleNamespace(
+        restart_labview=lambda reason: None,
+        session_valid=True,
+        connect=connect_raises,
+        close=lambda: None,
+    )
+    with registry._active_client_lock:
+        registry._active_client = fake_client
+    try:
+        assert registry.attempt_session_recovery() is False
+    finally:
+        with registry._active_client_lock:
+            registry._active_client = None
+
+
+def test_agent_stream_resumes_com_calls_after_successful_session_recovery():
+    """断路器置位后，会话成功重启即清空断路器，放行同轮后续 COM 调用。"""
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    first_path = r"C:\Project\Recover.vi"
+    second_path = r"C:\Project\Other.vi"
+
+    class RecoverableRegistry(_FakeToolRegistry):
+        permission_mode = "auto"
+
+        def __init__(self):
+            super().__init__()
+            self.recovery_calls = 0
+
+        @staticmethod
+        def dialog_checkpoint():
+            return 0
+
+        def dialog_notices_since(self, index):
+            return []
+
+        def attempt_session_recovery(self):
+            self.recovery_calls += 1
+            return True
+
+        def schemas(self):
+            return [{"type": "function", "function": {"name": "inspect_vi"}}]
+
+        def execute(self, name, arguments):
+            self.executed.append((name, dict(arguments)))
+            if len(self.executed) == 1:
+                return {
+                    "tool": name,
+                    "ok": False,
+                    "vi_path": arguments["vi_path"],
+                    "errors": ["COM_TIMEOUT: timed out"],
+                    "error_codes": ["COM_TIMEOUT"],
+                    "pseudo_code": "",
+                }
+            return {
+                "tool": name,
+                "ok": True,
+                "vi_path": arguments["vi_path"],
+                "pseudo_code": "recovered",
+            }
+
+    registry = RecoverableRegistry()
+    assistants = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "inspect_vi",
+                        "arguments": json.dumps({"vi_path": first_path}),
+                    },
+                },
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {
+                        "name": "inspect_vi",
+                        "arguments": json.dumps({"vi_path": second_path}),
+                    },
+                },
+            ],
+        },
+        {"role": "assistant", "content": "两次读取都已执行"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ):
+        text = "".join(
+            client.agent_stream(
+                [{"role": "user", "content": "继续解析"}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    # 两次 inspect_vi 都真正执行（第二次未被粘性断路器短路）
+    assert len(registry.executed) == 2
+    assert registry.recovery_calls >= 1
+    assert "两次读取都已执行" in text
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -3636,6 +4061,8 @@ def test_registry_exposes_inspect_and_convert_tools():
         "inspect_vi_folder",
         "read_vi_section",
         "convert_vi_folder",
+        "inspect_vi_batch",
+        "convert_vi_batch",
     ]
 
 
@@ -3660,8 +4087,13 @@ def test_registry_hides_and_rejects_conversion_for_inspection_request():
             item["function"]["name"]
             for item in registry.available_schemas()
         ]
-        # Read-only tools stay; only the conversion pair is withheld.
-        assert names == ["inspect_vi", "inspect_vi_folder", "read_vi_section"]
+        # Read-only tools (含按路径列表批量解析) 保留；仅转换类工具被隐藏。
+        assert names == [
+            "inspect_vi",
+            "inspect_vi_folder",
+            "read_vi_section",
+            "inspect_vi_batch",
+        ]
         with pytest.raises(PermissionError, match="禁止自动转换"):
             registry.execute(
                 "convert_vi",
@@ -3754,7 +4186,7 @@ def test_registry_batch_inspects_every_vi_in_authorized_folder():
             lambda phase, name, value: progress.append((phase, name, value))
         )
 
-        def inspect(vi_path):
+        def inspect(vi_path, agent=None):
             return {
                 "tool": "inspect_vi",
                 "vi_path": str(vi_path),
@@ -4751,7 +5183,7 @@ def test_labview_instability_detector():
     assert not _labview_instability_in_result({})
 
 
-def test_inspect_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
+def test_inspect_vi_folder_restarts_and_continues_on_com_timeout(tmp_path, monkeypatch):
     from lv_trans.desktop_tools import DesktopToolRegistry
 
     folder = tmp_path / "Batch"
@@ -4764,32 +5196,40 @@ def test_inspect_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
     reg = DesktopToolRegistry(output_root=tmp_path)
     calls = []
 
-    def fake_inspect(vi_path):
+    def fake_inspect(vi_path, agent=None):
         calls.append(vi_path)
         if vi_path == vis[1]:
             return {
                 "tool": "inspect_vi", "vi_path": str(vi_path), "ok": False, "degraded": False,
                 "errors": ["ComTimeoutError: timed out"], "error_codes": ["COM_TIMEOUT"],
-                "subvi_info": "", "pseudo_code": "",
+                "subvi_info": "", "pseudo_code": "", "pseudo_outline": [],
             }
         return {
             "tool": "inspect_vi", "vi_path": str(vi_path), "ok": True, "degraded": False,
-            "errors": [], "error_codes": [], "subvi_info": "info", "pseudo_code": "def x(): pass",
+            "errors": [], "error_codes": [], "subvi_info": "info",
+            "pseudo_code": "def x(): pass", "pseudo_outline": [],
         }
 
+    restarts = []
     monkeypatch.setattr(reg, "_inspect_vi", fake_inspect)
+    monkeypatch.setattr(
+        reg,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    )
     report = reg._inspect_vi_folder(folder, recursive=False)
 
-    # 只开火到第 2 个（中毒的）即停；剩余不再调用
-    assert len(calls) == 2
-    skipped = [r for r in report["results"] if r.get("skipped_due_to_labview_instability")]
-    assert len(skipped) == 2  # vi2、vi3 被标记跳过
-    # 顶层信号让既有断路器在后续工具调用上跳闸
-    assert report["labview_circuit_open"] is True
-    assert "COM_TIMEOUT" in report.get("error_codes", [])
+    # VI#2 中毒 → 重启会话 → 重试 VI#2 仍超时 → 放弃，继续处理 VI#3、VI#4
+    assert len(calls) == 5
+    assert calls.count(vis[1]) == 2  # VI#2 被重试一次
+    assert len(restarts) == 1
+    assert report["succeeded"] == 3
+    assert report["failed"] == 1
+    assert report["labview_circuit_open"] is False
+    assert report.get("error_codes", []) == []
 
 
-def test_convert_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
+def test_convert_vi_folder_restarts_and_continues_on_com_timeout(tmp_path, monkeypatch):
     from lv_trans.desktop_tools import DesktopToolRegistry
 
     folder = tmp_path / "Conv"
@@ -4802,26 +5242,36 @@ def test_convert_vi_folder_short_circuits_on_com_timeout(tmp_path, monkeypatch):
     reg = DesktopToolRegistry(output_root=tmp_path)
     calls = []
 
-    def fake_convert(vi_path, target):
+    def fake_convert(vi_path, target, agent=None):
         calls.append(vi_path)
         if vi_path == vis[0]:
             return {
                 "tool": "convert_vi", "vi_path": str(vi_path), "ok": False, "degraded": False,
-                "errors": ["ComTimeoutError: COM_TIMEOUT"], "validation": {},
+                "errors": ["ComTimeoutError: COM_TIMEOUT"], "error_codes": ["COM_TIMEOUT"],
+                "validation": {},
             }
         return {
             "tool": "convert_vi", "vi_path": str(vi_path), "ok": True, "degraded": False,
             "errors": [], "validation": {"syntax_ok": True},
         }
 
+    restarts = []
     monkeypatch.setattr(reg, "_convert_vi", fake_convert)
+    monkeypatch.setattr(
+        reg,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    )
     report = reg._convert_vi_folder(folder, "python", recursive=False)
 
-    assert len(calls) == 1  # 第 1 个即中毒 → 停
-    skipped = [r for r in report["results"] if r.get("skipped_due_to_labview_instability")]
-    assert len(skipped) == 2  # 剩余 2 个跳过
-    assert report["labview_circuit_open"] is True
-    assert "COM_TIMEOUT" in report.get("error_codes", [])
+    # VI#1 中毒 → 重启会话 → 重试 VI#1 仍超时 → 放弃，继续处理 VI#2、VI#3
+    assert len(calls) == 4
+    assert calls.count(vis[0]) == 2  # VI#1 被重试一次
+    assert len(restarts) == 1
+    assert report["succeeded"] == 2
+    assert report["failed"] == 1
+    assert report["labview_circuit_open"] is False
+    assert report.get("error_codes", []) == []
 
 
 # ---- 批量总结：状态必须严格镜像 ok/degraded，禁止改判 ----

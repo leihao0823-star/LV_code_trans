@@ -30,7 +30,8 @@ DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 V
 回答时优先保持 LabVIEW 的类型、执行顺序、循环、移位寄存器、状态机和错误线语义。
 当用户要求“整理/解析代码逻辑”时，回答必须是面向过程的详尽说明——按顺序的执行流程、关键数据流、
 每个 Case/For/While 的控制结构、各子 VI 的角色——而不是控件/簇字段清单或“详见伪代码”式的概述。
-桌面宿主提供 inspect_vi、convert_vi、inspect_vi_folder 和 convert_vi_folder 本地工具。用户给出本地 .vi 路径后，
+桌面宿主提供 inspect_vi、convert_vi、inspect_vi_folder、convert_vi_folder，以及按路径列表批量处理的
+inspect_vi_batch、convert_vi_batch 本地工具。用户给出本地 .vi 路径后，
 桌面端会先请求本地文件访问审批；只有用户批准后才能调用工具。回答 VI 内部逻辑前必须先调用 inspect_vi。
 若上下文中已有“LV Agent 本地工具记忆”，它是桌面宿主保存的真实工具结果；除非用户明确要求重新解析
 或说明文件已修改，否则必须复用该记忆，不得为同一 VI 重复调用 inspect_vi。
@@ -38,7 +39,8 @@ DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 V
 只有用户在当前一轮同时明确要求“转换/生成/导出代码”并明确指定 Python 或 C 时，才可调用 convert_vi。
 用户只说“转换”但未指定语言时，应询问目标语言，严禁默认选择 Python 或 C。
 文件名、路径中的 Convert/Python/C 以及历史消息中的转换要求，都不构成当前一轮的转换授权。
-用户通过桌面端选择多个 VI 或 VI 文件夹时，本地工具逐个处理，模型一次只分析一个 VI。
+用户给出多个 .vi 路径时，宿主优先用 inspect_vi_batch 一次性批量读取（共享会话、遇崩自动重启续跑、
+每个 VI 全文落盘并附 pseudo_outline）；模型仍逐个分析每个 VI，不要把多个 VI 的逻辑混为一谈。
 工具结果是本地事实，应明确区分成功、降级和错误状态。不要声称无法访问已经由工具授权的路径，
 也不要假装读取或运行用户没有明确提供或未批准访问的 VI。工具记忆中的 subvi_paths 是主 VI
 解析得到的直接依赖关系；读取子 VI 时必须逐字使用其中的真实绝对路径，禁止把文件名拼到主 VI
@@ -53,7 +55,9 @@ TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 这些结果来自实际 LabVIEW 提取/转换框架，不是用户的描述；请直接据此回答。
 上下文中的“LV Agent 本地工具记忆”同样来自真实工具且已持久化；文件未修改时直接复用，
 不要再次调用 inspect_vi。用户明确要求转换时，宿主可以直接执行 convert_vi，无需先重复读取。
-需要进一步执行时使用对应的单 VI 或文件夹批量工具，禁止编造工具结果或要求用户手工描述已成功读取的 VI。
+需要进一步执行时使用对应的单 VI、按路径列表批量（inspect_vi_batch/convert_vi_batch）或文件夹批量工具，
+禁止编造工具结果或要求用户手工描述已成功读取的 VI。用户给出多个分散 .vi 路径时优先 inspect_vi_batch，
+而非逐个 inspect_vi——批处理在内部分摊会话、遇崩重启续跑，避免逐个调用被中断。
 读取子 VI 时只能原样使用 inspect_vi/subvi_paths 返回的绝对路径，严禁根据文件名和主 VI 目录
 自行拼接路径；如果没有真实绝对路径，应使用已知结果作答或明确标注未读取。
 严格按用户当前一轮的意图行动：“解析、读取、检查、解释、说明”只能检查 VI，不能转换。
@@ -284,6 +288,8 @@ _MAX_TOOL_ROUNDS = 6
 _MAX_COMPLETE_TOOL_ROUNDS = 14
 _MAX_TOOL_CALLS = 32
 _MAX_COMPLETE_TOOL_CALLS = 64
+# 断路器置位后，每轮最多尝试的「重启会话 + 健康探活」次数；超过即维持短路。
+_MAX_CIRCUIT_RECOVERIES = 2
 _FINAL_SYNTHESIS_PROMPT = (
     "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI 和子 VI "
     "结果及全部[覆盖笔记]，给出**详尽的、面向工程过程**的代码逻辑总结，而不是控件/"
@@ -329,7 +335,7 @@ def _labview_circuit_result(
     arguments: Dict[str, Any],
     reason: str,
 ) -> Dict[str, Any]:
-    return {
+    result: Dict[str, Any] = {
         "tool": name,
         "ok": False,
         "vi_path": str(arguments.get("vi_path", "")),
@@ -342,6 +348,11 @@ def _labview_circuit_result(
             "请根据此前成功取得的结果完成总结，并明确标注未读取部分"
         ),
     }
+    # batch 工具入参是 vi_paths 列表，照原样回显，避免被短路时丢失覆盖范围。
+    vi_paths = arguments.get("vi_paths")
+    if isinstance(vi_paths, list):
+        result["vi_paths"] = list(vi_paths)
+    return result
 
 
 class _RequestCanceled(RuntimeError):
@@ -2124,6 +2135,7 @@ class CompatibleChatClient:
             except Exception:
                 turn_dialog_checkpoint = 0
         labview_circuit_reason_value = ""
+        circuit_recovery_attempts = 0
 
         def coverage_notes_pending() -> bool:
             return any(
@@ -2135,9 +2147,15 @@ class CompatibleChatClient:
             name: str,
             arguments: Dict[str, Any],
         ) -> Dict[str, Any]:
-            """Stop this turn before another COM call after instability."""
+            """Stop this turn before another COM call after instability.
+
+            断路器置位后非粘性：短路下一次调用前先尝试一次「重启会话 + 健康探活」，
+            成功则清空断路器放行（次数封顶 ``_MAX_CIRCUIT_RECOVERIES``），避免单点
+            COM 超时锁死整轮。
+            """
 
             nonlocal labview_circuit_reason_value
+            nonlocal circuit_recovery_attempts
             if not labview_circuit_reason_value:
                 notice_reader = getattr(tool_registry, "dialog_notices_since", None)
                 if callable(notice_reader):
@@ -2156,19 +2174,49 @@ class CompatibleChatClient:
                             level="WARNING",
                         )
             if labview_circuit_reason_value:
-                log_event(
-                    "tool skip {} {} -> {}".format(
+                # 会话已不稳：先尝试恢复（重启 + 探活），成功则放行本次调用而非短路。
+                if circuit_recovery_attempts < _MAX_CIRCUIT_RECOVERIES:
+                    circuit_recovery_attempts += 1
+                    recovered = False
+                    recovery_fn = getattr(
+                        tool_registry, "attempt_session_recovery", None
+                    )
+                    if callable(recovery_fn):
+                        try:
+                            recovered = bool(recovery_fn())
+                        except Exception as exc:  # noqa: BLE001
+                            log_event(
+                                "circuit recovery call failed: {}: {}".format(
+                                    type(exc).__name__, exc
+                                ),
+                                level="WARNING",
+                            )
+                    if recovered:
+                        log_event(
+                            "LabVIEW tool circuit recovered after restart; resuming",
+                        )
+                        labview_circuit_reason_value = ""
+                    else:
+                        labview_circuit_reason_value = (
+                            labview_circuit_reason_value or "会话恢复失败"
+                        )
+                if labview_circuit_reason_value:
+                    log_event(
+                        "tool skip {} {} -> {}".format(
+                            name,
+                            arguments.get("vi_path")
+                            or arguments.get("folder_path")
+                            or arguments.get("vi_paths")
+                            or "",
+                            labview_circuit_reason_value,
+                        ),
+                        level="WARNING",
+                    )
+                    return _labview_circuit_result(
                         name,
-                        arguments.get("vi_path") or arguments.get("folder_path") or "",
+                        arguments,
                         labview_circuit_reason_value,
-                    ),
-                    level="WARNING",
-                )
-                return _labview_circuit_result(
-                    name,
-                    arguments,
-                    labview_circuit_reason_value,
-                )
+                    )
 
             result = self._execute_tool(tool_registry, name, arguments)
             detected = labview_instability_reason(result)
@@ -2303,26 +2351,18 @@ class CompatibleChatClient:
             local_results: List[str] = []
             local_result_label = "本地 VI 检查"
             if len(paths) > 1 or (paths and folders):
-                path_results: List[Dict[str, Any]] = []
-                tool_name = "convert_vi_batch" if target else "inspect_vi_batch"
-                local_tool = "convert_vi" if target else "inspect_vi"
-                for path in paths:
-                    if stop_event.is_set():
-                        return
-                    arguments: Dict[str, Any] = {"vi_path": path}
+                # 多 VI 走一次服务端批处理（共享热会话 + 遇崩重启续跑），不再逐个
+                # inspect_vi 经 execute_turn_tool 被粘性断路器逐个拦截。文件夹由下方
+                # 独立的 folder 循环处理；此处只把路径列表合成一次 batch 调用。
+                if paths:
+                    batch_tool = "convert_vi_batch" if target else "inspect_vi_batch"
+                    batch_arguments: Dict[str, Any] = {"vi_paths": list(paths)}
                     if target:
-                        arguments = {"vi_path": path, "target": target}
-                    self._notify_tool(on_tool, "start", local_tool, arguments)
-                    result = execute_turn_tool(local_tool, arguments)
-                    self._notify_tool(on_tool, "done", local_tool, result)
-                    path_results.append(result)
-                batch_reports.append(
-                    self._make_direct_batch_report(
-                        tool_name,
-                        path_results,
-                        target,
-                    )
-                )
+                        batch_arguments["target"] = target
+                    self._notify_tool(on_tool, "start", batch_tool, batch_arguments)
+                    batch_report = execute_turn_tool(batch_tool, batch_arguments)
+                    self._notify_tool(on_tool, "done", batch_tool, batch_report)
+                    batch_reports.append(batch_report)
             elif paths:
                 vi_path = paths[0]
                 if target:
@@ -2754,6 +2794,9 @@ class CompatibleChatClient:
                         "vi_path": str(call.arguments.get("vi_path", "")),
                         "note": "内部读取预算已达到上限，请基于已有结果完成总结",
                     }
+                    vi_paths = call.arguments.get("vi_paths")
+                    if isinstance(vi_paths, list):
+                        result["vi_paths"] = list(vi_paths)
                 else:
                     self._notify_tool(on_tool, "start", call.name, call.arguments)
                     result = execute_turn_tool(call.name, call.arguments)
@@ -2811,73 +2854,6 @@ class CompatibleChatClient:
             on_reasoning=on_reasoning,
         )
         return
-
-    @staticmethod
-    def _make_direct_batch_report(
-        tool_name: str,
-        values: List[Dict[str, Any]],
-        target: Optional[str],
-    ) -> Dict[str, Any]:
-        results = []
-        for value in values:
-            if tool_name == "inspect_vi_batch":
-                results.append(
-                    {
-                        "vi_path": value.get("vi_path", ""),
-                        "ok": bool(value.get("ok")),
-                        "degraded": bool(value.get("degraded")),
-                        "pseudo_preview": _trim_middle(
-                            str(value.get("pseudo_code", "")),
-                            1600,
-                        ),
-                        "pseudo_chars": len(str(value.get("pseudo_code", ""))),
-                        "errors": list(value.get("errors", [])),
-                        "error_codes": list(value.get("error_codes", [])),
-                        "labview_dialogs_auto_closed": value.get(
-                            "labview_dialogs_auto_closed",
-                            0,
-                        ),
-                        "labview_dialog_notices": list(
-                            value.get("labview_dialog_notices", [])
-                        ),
-                    }
-                )
-            else:
-                validation = value.get("validation", {})
-                results.append(
-                    {
-                        "vi_path": value.get("vi_path", ""),
-                        "ok": bool(value.get("ok")),
-                        "degraded": bool(value.get("degraded")),
-                        "target": value.get("target", target),
-                        "ast_ops": value.get("ast_ops", 0),
-                        "source_file": value.get("source_file", ""),
-                        "output_dir": value.get("output_dir", ""),
-                        "syntax_ok": validation.get("syntax_ok"),
-                        "result_ok": validation.get("result_ok"),
-                        "lowering_status": validation.get("lowering_status"),
-                        "errors": list(value.get("errors", [])),
-                        "warnings": list(value.get("warnings", [])),
-                        "labview_dialogs_auto_closed": value.get(
-                            "labview_dialogs_auto_closed",
-                            0,
-                        ),
-                        "labview_dialog_notices": list(
-                            value.get("labview_dialog_notices", [])
-                        ),
-                    }
-                )
-        return {
-            "tool": tool_name,
-            "target": target,
-            "total_files": len(results),
-            "processed_files": len(results),
-            "results": results,
-            "labview_dialogs_auto_closed": sum(
-                int(item.get("labview_dialogs_auto_closed", 0) or 0)
-                for item in results
-            ),
-        }
 
     @staticmethod
     def _full_batch_results(report: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2955,7 +2931,11 @@ class CompatibleChatClient:
                 "状态判定必须严格依据下方“当前 VI 结果”字段，不得改判：ok=false 或 pseudo_chars=0 ⇒ 失败"
                 "（含 skipped_due_to_labview_instability ⇒ 因 LabVIEW 不稳定跳过）；ok=true 且 degraded=true ⇒ 降级；"
                 "ok=true 且 degraded=false ⇒ 成功。若输出任何汇总计数，必须直接采用“任务元数据”里的 "
-                "succeeded/degraded_files/failed，禁止自行清点。\n\n"
+                "succeeded/degraded_files/failed，禁止自行清点。\n"
+                "失败性质必须按 transient/error_codes 区分：transient=true 或 error_codes 含 "
+                "COM_TIMEOUT/SKIPPED_LABVIEW_UNSTABLE ⇒「LabVIEW 会话超时/不稳定，VI 文件本身没问题，"
+                "应在新会话重试」，如实这样表述，不得说成文件不存在或损坏；error_codes 含 "
+                "VI_NOT_FOUND/VI_NOT_AUTHORIZED ⇒「文件不存在/路径错误/未授权」（永久性，非超时）。\n\n"
                 "任务元数据：\n{}\n\n"
                 "当前 VI 结果：\n{}"
             ).format(

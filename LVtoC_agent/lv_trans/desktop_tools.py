@@ -153,6 +153,7 @@ def _path_key(path: Path) -> str:
 # 反向依赖 desktop_client（会循环导入）。用于批量循环内“一个 VI 中毒即停止后续开火”。
 _LABVIEW_INSTABILITY_KEYWORDS = (
     "com_timeout",
+    "timed out",
     "blockingdialogerror",
     "authentication",
     "enter password",
@@ -177,6 +178,19 @@ def _labview_instability_in_result(result: Dict[str, Any]) -> bool:
     haystack = " ".join(parts).casefold()
     return any(keyword in haystack for keyword in _LABVIEW_INSTABILITY_KEYWORDS)
 
+
+def _batch_max_restarts(default: int = 3) -> int:
+    """单个批处理内因 LabVIEW 会话中毒而主动重启的上限。
+
+    达到上限后停止对剩余 VI 开火（如实标 SKIPPED），避免无限重启循环。设为 0 表示
+    不在批层主动重启（仅依赖 ``client._invoke_tool`` 内部的单次自动重启）。
+    """
+
+    raw = os.environ.get("LV_TRANS_BATCH_MAX_RESTARTS", str(default)).strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
 
 
 def _trim_text(value: str, limit: int = _MAX_TOOL_TEXT) -> str:
@@ -422,23 +436,73 @@ class DesktopToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_vi_batch",
+                    "description": (
+                        "一次性解析用户明确提供的多个本地 LabVIEW VI（分散路径也可），"
+                        "服务端共享会话、遇崩自动重启续跑，返回每个 VI 的连线板/伪代码大纲"
+                        "与产物记录路径。用户给出多个 .vi 路径时优先本工具，而非逐个 inspect_vi。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "vi_paths": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "用户消息中出现的多个 .vi 绝对路径",
+                            }
+                        },
+                        "required": ["vi_paths"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "convert_vi_batch",
+                    "description": (
+                        "一次性转换用户明确提供的多个本地 LabVIEW VI（分散路径也可），"
+                        "逐个生成 Python，target=c 时同时生成 C，并返回汇总报告和产物路径。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "vi_paths": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "用户消息中出现的多个 .vi 绝对路径",
+                            },
+                            "target": {
+                                "type": "string",
+                                "enum": ["python", "c"],
+                                "default": "python",
+                            },
+                        },
+                        "required": ["vi_paths"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
         ]
 
     def available_schemas(self) -> List[Dict[str, Any]]:
         """Expose conversion tools only for the latest explicit target request."""
 
+        convert_tools = {"convert_vi", "convert_vi_folder", "convert_vi_batch"}
         schemas = self.schemas()
         if self._allowed_conversion_target is None:
             return [
                 schema
                 for schema in schemas
-                if schema["function"]["name"]
-                not in {"convert_vi", "convert_vi_folder"}
+                if schema["function"]["name"] not in convert_tools
             ]
         values = json.loads(json.dumps(schemas))
         for schema in values:
             function = schema.get("function", {})
-            if function.get("name") not in {"convert_vi", "convert_vi_folder"}:
+            if function.get("name") not in convert_tools:
                 continue
             target = (
                 function.get("parameters", {})
@@ -583,6 +647,43 @@ class DesktopToolRegistry:
     def set_progress_callback(self, callback: object) -> None:
         self._progress_callback = callback
 
+    def attempt_session_recovery(self) -> bool:
+        """重启 LabVIEW 会话并健康探活；成功返回 True。
+
+        供逐轮断路器（desktop_client.execute_turn_tool）在短路下一次工具调用前尝试：
+        会话恢复则清空断路器、放行后续调用，避免单点 COM 超时锁死整轮。优先复用活动
+        client（批处理进行中）；无活动 client 时新建临时 client 做一次重启+探活即关闭。
+        """
+
+        with self._active_client_lock:
+            active = self._active_client
+        owns = active is None
+        client = active if active is not None else LvTransAgent().client
+        try:
+            client.restart_labview("circuit-breaker recovery")
+            if not client.session_valid:
+                return False
+            try:
+                client.connect()  # 轻量探活：读 LabVIEW Version
+                return True
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    "session recovery probe failed: {}: {}".format(
+                        type(exc).__name__, exc
+                    ),
+                    level="WARNING",
+                )
+                return False
+        except Exception as exc:  # noqa: BLE001 - 恢复失败不应让调用方崩溃
+            log_event(
+                "session recovery failed: {}: {}".format(type(exc).__name__, exc),
+                level="ERROR",
+            )
+            return False
+        finally:
+            if owns:
+                client.close()
+
     def _progress(
         self,
         tool: str,
@@ -641,6 +742,8 @@ class DesktopToolRegistry:
             "convert_vi",
             "inspect_vi_folder",
             "convert_vi_folder",
+            "inspect_vi_batch",
+            "convert_vi_batch",
         }:
             raise ValueError("未知桌面工具：{}".format(name))
         if name == "read_vi_section":
@@ -652,7 +755,7 @@ class DesktopToolRegistry:
             result = self._attach_dialog_summary(result, dialog_cursor)
             result = self._attach_auto_grant_summary(result, grant_cursor)
             return self._attach_path_resolution_summary(result, resolution_cursor)
-        if name in {"convert_vi", "convert_vi_folder"}:
+        if name in {"convert_vi", "convert_vi_folder", "convert_vi_batch"}:
             if self._allowed_conversion_target is None:
                 raise PermissionError(
                     "用户本轮只授权了解析/说明 VI；未明确指定 Python 或 C，禁止自动转换"
@@ -667,7 +770,16 @@ class DesktopToolRegistry:
                         requested_target,
                     )
                 )
-        if name in {"inspect_vi_folder", "convert_vi_folder"}:
+        if name in {"inspect_vi_batch", "convert_vi_batch"}:
+            raw_paths = arguments.get("vi_paths") or []
+            if not isinstance(raw_paths, list) or not raw_paths:
+                raise ValueError("vi_paths 必须是非空 .vi 路径列表")
+            path_values = [str(item) for item in raw_paths]
+            if name == "inspect_vi_batch":
+                result = self._inspect_vi_batch(path_values)
+            else:
+                result = self._convert_vi_batch(path_values, requested_target)
+        elif name in {"inspect_vi_folder", "convert_vi_folder"}:
             folder = self._validated_vi_folder(arguments.get("folder_path"))
             recursive = bool(arguments.get("recursive", True))
             if name == "inspect_vi_folder":
@@ -1127,7 +1239,11 @@ class DesktopToolRegistry:
             except Exception:
                 continue
 
-    def _inspect_vi(self, vi_path: Path) -> Dict[str, Any]:
+    def _inspect_vi(
+        self,
+        vi_path: Path,
+        agent: LvTransAgent | None = None,
+    ) -> Dict[str, Any]:
         cache_key = self._inspection_cache_key(vi_path)
         cached = self._inspect_cache.get(cache_key)
         # 仅复用成功的解析；失败结果（如 COM 被弹窗阻塞、提取为空）一律不缓存/不复用。
@@ -1140,10 +1256,13 @@ class DesktopToolRegistry:
             # 清掉陈旧失败缓存（含本次修复前残留的同 key 失败），确保下面重新提取。
             self._inspect_cache.pop(cache_key, None)
 
-        agent = LvTransAgent()
-        self._activate_client(agent.client)
+        # 传入 agent 时复用其热 COM 会话（批处理共享一个 client），调用方负责关闭；
+        # 不传时自建自关（单 VI 工具路径），生命周期与此前完全一致。
+        owns_agent = agent is None
+        active_agent = agent or LvTransAgent()
+        self._activate_client(active_agent.client)
         try:
-            result = agent.extract(
+            result = active_agent.extract(
                 ConversionTask(
                     vi_path=vi_path,
                     target=TargetLanguage.PYTHON,
@@ -1152,8 +1271,9 @@ class DesktopToolRegistry:
                 )
             )
         finally:
-            self._release_client(agent.client)
-            agent.client.close()
+            self._release_client(active_agent.client)
+            if owns_agent:
+                active_agent.client.close()
         payload = {
             "tool": "inspect_vi",
             "vi_path": str(vi_path),
@@ -1182,48 +1302,122 @@ class DesktopToolRegistry:
         self._record_inspection(vi_path, payload)
         return payload
 
-    def _inspect_vi_folder(self, folder: Path, recursive: bool) -> Dict[str, Any]:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        batch_dir = self.output_root / "folder_{}_{}".format(
-            re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
-            stamp,
+    def _full_pseudo_for(self, vi_path: Path) -> str:
+        """inspect 缓存里的全文伪代码；缓存未命中或失败时返回空串。"""
+
+        try:
+            cache_key = self._inspection_cache_key(vi_path)
+        except OSError:
+            return ""
+        return self._pseudo_source_cache.get(cache_key, "")
+
+    def _write_extract_record(
+        self,
+        records_dir: Path,
+        index: int,
+        vi_path: Path,
+        result: Dict[str, Any],
+    ) -> Path:
+        """落盘单 VI 提取记录；成功时写全文（权威记录），失败时如实写错误。"""
+
+        record = dict(result)
+        full = self._full_pseudo_for(vi_path)
+        if full:
+            # 用缓存全文覆盖 payload 里的 _trim_text 截断版，超大 VI 也不再丢尾部。
+            record["pseudo_code"] = full
+        safe_stem = (
+            re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
         )
-        records_dir = batch_dir / "extract"
-        records_dir.mkdir(parents=True, exist_ok=True)
-        vi_paths = self._folder_vi_paths(folder, recursive)
+        record_path = records_dir / "{:05d}_{}.json".format(index + 1, safe_stem)
+        record_path.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return record_path
+
+    def _restart_shared_agent(self, agent: LvTransAgent, reason: str) -> bool:
+        """重启共享 agent 的 LabVIEW 会话；成功且会话有效返回 True。
+
+        批循环内某个 VI 毒化会话后调用，为后续 VI 提供干净环境。``restart_labview`` 已封装
+        taskkill + 重新 dispatch + DialogGuard 暂停；失败返回 False 让上层停止续跑。
+        """
+
+        try:
+            agent.client.restart_labview(reason)
+            return bool(agent.client.session_valid)
+        except Exception as exc:  # noqa: BLE001 - 重启失败不应整批崩溃
+            log_event(
+                "batch restart failed: {}: {}".format(type(exc).__name__, exc),
+                level="ERROR",
+            )
+            return False
+
+    def _inspect_vi_paths(
+        self,
+        vi_paths: List[Path],
+        agent: LvTransAgent,
+        *,
+        records_dir: Path,
+        progress_tool: str = "inspect_vi_batch",
+    ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
+        """对显式 VI 路径列表跑 inspect：共享热会话 + 重启续跑 + 全文落盘 + 大纲。
+
+        遇 COM 超时 / 阻塞对话框 / 密码框 → 当前 VI 标 FAILED（不重试，多为确定性坏 VI）、
+        重启会话给后续 VI 干净环境、继续下一个；全局主动重启封顶 ``LV_TRANS_BATCH_MAX_RESTARTS``，
+        耗尽才停止。返回 ``(summaries, succeeded, degraded, failed, labview_unstable)``。
+        """
+
         summaries: List[Dict[str, Any]] = []
         succeeded = degraded = failed = 0
+        restarts_used = 0
+        max_restarts = _batch_max_restarts()
         labview_unstable = False
-        for index, vi_path in enumerate(vi_paths):
+        total = len(vi_paths)
+        index = 0
+        while index < total:
             if self._stopped():
                 break
-            self._progress(
-                "inspect_vi_folder",
-                index + 1,
-                len(vi_paths),
-                vi_path,
+            vi_path = vi_paths[index]
+            self._progress(progress_tool, index + 1, total, vi_path)
+            retried = False
+            # 内层循环：COM 超时/阻塞属于会话性故障（文件本身没问题）→ 重启会话后重试本 VI 一次；
+            # 再不稳或重启预算耗尽才放弃本 VI。避免把真实文件误判为永久不可读。
+            while True:
+                try:
+                    result = self._inspect_vi(vi_path, agent=agent)
+                except Exception as exc:
+                    result = {
+                        "tool": "inspect_vi",
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                        "error_codes": [],
+                        "subvi_info": "",
+                        "pseudo_code": "",
+                    }
+                if result.get("ok") or not _labview_instability_in_result(result):
+                    break  # 成功（含 degraded）或非会话性失败 → 本 VI 终局，不进重试
+                # 仅「失败且属会话性故障」才重试：一次重试配一次重启。
+                if retried:
+                    break  # 已重试仍不稳 → 放弃本 VI；下一 VI 失败时自行触发重启
+                if restarts_used >= max_restarts:
+                    labview_unstable = True
+                    break  # 无重启预算 → 停批
+                reason = "batch inspect instability: {}".format(
+                    ",".join(result.get("error_codes", [])) or "COM_TIMEOUT"
+                )
+                if not self._restart_shared_agent(agent, reason):
+                    labview_unstable = True
+                    break  # 重启失败 → 停批
+                restarts_used += 1
+                retried = True
+                continue  # 会话已恢复，重试同一 VI
+            # 延迟到重试决策之后再计数/落盘/汇总，避免重试成功时重复计数或留下双份摘要。
+            record_path = self._write_extract_record(
+                records_dir, index, vi_path, result
             )
-            try:
-                result = self._inspect_vi(vi_path)
-            except Exception as exc:
-                result = {
-                    "tool": "inspect_vi",
-                    "vi_path": str(vi_path),
-                    "ok": False,
-                    "degraded": False,
-                    "errors": ["{}: {}".format(type(exc).__name__, exc)],
-                    "error_codes": [],
-                    "subvi_info": "",
-                    "pseudo_code": "",
-                }
-            record_path = records_dir / "{:05d}_{}.json".format(
-                index + 1,
-                re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi",
-            )
-            record_path.write_text(
-                json.dumps(result, ensure_ascii=False, indent=2, default=str),
-                encoding="utf-8",
-            )
+            transient = (not result.get("ok")) and _labview_instability_in_result(result)
             if result.get("ok"):
                 succeeded += 1
                 if result.get("degraded"):
@@ -1235,25 +1429,28 @@ class DesktopToolRegistry:
                     "vi_path": str(vi_path),
                     "ok": bool(result.get("ok")),
                     "degraded": bool(result.get("degraded")),
-                    "pseudo_chars": len(str(result.get("pseudo_code", ""))),
+                    "pseudo_chars": len(
+                        self._full_pseudo_for(vi_path)
+                        or str(result.get("pseudo_code", ""))
+                    ),
                     "subvi_info_chars": len(str(result.get("subvi_info", ""))),
                     "pseudo_preview": _trim_text(
                         str(result.get("pseudo_code", "")),
                         limit=1200,
                     ),
+                    "pseudo_outline": list(result.get("pseudo_outline", [])),
                     "errors": list(result.get("errors", [])),
                     "error_codes": list(result.get("error_codes", [])),
+                    "transient": transient,
                     "record_file": str(record_path),
                 }
             )
-            if _labview_instability_in_result(result):
-                # 该 VI 触发 COM 超时 / 阻塞对话框 → LabVIEW 会话已中毒：
-                # 停止对剩余 VI 继续开火，避免一个坏 VI 把整批拖成全失败。
-                labview_unstable = True
+            index += 1
+            if labview_unstable:
                 break
         if labview_unstable:
-            # 剩余 VI 因 LabVIEW 会话不稳定而跳过（如实标注，不计为已处理）。
-            for vi_path in vi_paths[len(summaries):]:
+            # 剩余 VI 因 LabVIEW 会话不稳定且已用尽重启次数而跳过（如实标注，不计为已处理）。
+            for vi_path in vi_paths[index:]:
                 summaries.append(
                     {
                         "vi_path": str(vi_path),
@@ -1262,15 +1459,43 @@ class DesktopToolRegistry:
                         "pseudo_chars": 0,
                         "subvi_info_chars": 0,
                         "pseudo_preview": "",
+                        "pseudo_outline": [],
                         "errors": [
-                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本轮不再处理"
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
                         ],
                         "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "transient": True,
                         "record_file": "",
                         "skipped_due_to_labview_instability": True,
                     }
                 )
                 failed += 1
+        return summaries, succeeded, degraded, failed, labview_unstable
+
+    def _inspect_vi_folder(self, folder: Path, recursive: bool) -> Dict[str, Any]:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        batch_dir = self.output_root / "folder_{}_{}".format(
+            re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
+            stamp,
+        )
+        records_dir = batch_dir / "extract"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        vi_paths = self._folder_vi_paths(folder, recursive)
+        # 整批共享一个热 COM 会话：降低 dispatch/CoInitialize 抖动，遇崩在批引擎内重启续跑。
+        agent = LvTransAgent()
+        self._activate_client(agent.client)
+        try:
+            summaries, succeeded, degraded, failed, labview_unstable = (
+                self._inspect_vi_paths(
+                    vi_paths,
+                    agent,
+                    records_dir=records_dir,
+                    progress_tool="inspect_vi_folder",
+                )
+            )
+        finally:
+            self._release_client(agent.client)
+            agent.client.close()
         report = {
             "tool": "inspect_vi_folder",
             "folder_path": str(folder),
@@ -1304,6 +1529,104 @@ class DesktopToolRegistry:
             report["results"] = summaries[:_MAX_BATCH_SUMMARIES]
             report["omitted_from_response"] = len(summaries) - _MAX_BATCH_SUMMARIES
         return report
+
+    def _inspect_vi_batch(self, vi_path_values: List[str]) -> Dict[str, Any]:
+        """对用户给出的多个 VI 路径做一次服务端批量解析。
+
+        共享一个热 COM 会话、遇崩重启续跑、每个 VI 全文落盘 + 大纲进摘要；鉴权/存在性
+        失败的项如实记为失败并跳过 COM，不阻断其余 VI。这是「解析这些分散 VI」应走的路径，
+        避免逐个 inspect_vi 被逐轮断路器逐个拦截。
+        """
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        batch_dir = self.output_root / "batch_{}".format(stamp)
+        records_dir = batch_dir / "extract"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        valid_paths, pre_failed = self._validate_batch_paths(vi_path_values)
+        agent = LvTransAgent()
+        self._activate_client(agent.client)
+        try:
+            summaries, succeeded, degraded, failed, labview_unstable = (
+                self._inspect_vi_paths(
+                    valid_paths,
+                    agent,
+                    records_dir=records_dir,
+                    progress_tool="inspect_vi_batch",
+                )
+            )
+        finally:
+            self._release_client(agent.client)
+            agent.client.close()
+        # 预检失败项（未授权/不存在）并入结果，不计入 COM 循环。
+        summaries = pre_failed + summaries
+        failed += len(pre_failed)
+        report = {
+            "tool": "inspect_vi_batch",
+            "ok": failed == 0 and not self._stopped(),
+            "degraded": degraded > 0 or failed > 0,
+            "canceled": self._stopped(),
+            "total_files": len(vi_path_values),
+            "processed_files": len(summaries),
+            "succeeded": succeeded,
+            "degraded_files": degraded,
+            "failed": failed,
+            "results": summaries,
+            "batch_dir": str(batch_dir),
+            "labview_circuit_open": labview_unstable,
+        }
+        if labview_unstable:
+            report["error_codes"] = ["COM_TIMEOUT"]
+            report["errors"] = [
+                "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
+            ]
+        report_path = batch_dir / "batch_inspect_report.json"
+        report_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        report["report_file"] = str(report_path)
+        if len(summaries) > _MAX_BATCH_SUMMARIES:
+            report["results"] = summaries[:_MAX_BATCH_SUMMARIES]
+            report["omitted_from_response"] = len(summaries) - _MAX_BATCH_SUMMARIES
+        return report
+
+    @staticmethod
+    def _failed_path_summary(raw: str, exc: BaseException) -> Dict[str, Any]:
+        """鉴权/存在性失败项的统一摘要（不进 COM 循环）。
+
+        带 ``error_codes`` 以便会话性超时（COM_TIMEOUT，transient）可与之区分：
+        文件不存在/未授权属于永久性（transient=False），不应被误判为「LabVIEW 超时」。
+        """
+
+        if isinstance(exc, FileNotFoundError):
+            error_codes = ["VI_NOT_FOUND"]
+        elif isinstance(exc, PermissionError):
+            error_codes = ["VI_NOT_AUTHORIZED"]
+        else:
+            error_codes = []
+        return {
+            "vi_path": str(raw),
+            "ok": False,
+            "degraded": False,
+            "errors": ["{}: {}".format(type(exc).__name__, exc)],
+            "error_codes": error_codes,
+            "transient": False,
+        }
+
+    def _validate_batch_paths(
+        self,
+        vi_path_values: List[str],
+    ) -> tuple[List[Path], List[Dict[str, Any]]]:
+        """逐路径鉴权；返回 (合法路径, 预检失败摘要)。失败项不阻断其余。"""
+
+        valid: List[Path] = []
+        failed: List[Dict[str, Any]] = []
+        for raw in vi_path_values:
+            try:
+                valid.append(self._validated_vi_path(raw))
+            except Exception as exc:  # noqa: BLE001 - 单个坏路径不影响整批
+                failed.append(self._failed_path_summary(raw, exc))
+        return valid, failed
 
     # ---- 共享 SDK 签名缓存：会话内共享 + 落盘持久 + mtime 失效（仅复用签名）----
 
@@ -1432,7 +1755,12 @@ class DesktopToolRegistry:
             return None
         return pseudo, self._subvi_info_cache.get(cache_key, "")
 
-    def _convert_vi(self, vi_path: Path, target: str) -> Dict[str, Any]:
+    def _convert_vi(
+        self,
+        vi_path: Path,
+        target: str,
+        agent: LvTransAgent | None = None,
+    ) -> Dict[str, Any]:
         normalized_target = target.strip().lower()
         if normalized_target not in {"python", "c"}:
             raise ValueError("target 必须是 python 或 c")
@@ -1440,9 +1768,12 @@ class DesktopToolRegistry:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
         output_dir = self.output_root / "{}_{}".format(safe_stem, stamp)
+        # 传入 agent 时复用其热 COM 会话（批处理共享一个 client），调用方负责关闭。
+        owns_agent = agent is None
         pipeline = SingleVIPipeline(
             output_dir=output_dir,
             sdk=self._sdk,          # 共享 SDK：复用本会话/缓存里已转换 VI 的签名
+            agent=agent,
             use_ai=None,            # 跟随 ai_config.json（而非强制关闭）
             use_llm_codegen=True,   # AI 启用时优先用 LLM 生成可读代码
         )
@@ -1464,7 +1795,8 @@ class DesktopToolRegistry:
             result = pipeline.run(vi_path, **run_kwargs)
         finally:
             self._release_client(pipeline.agent.client)
-            pipeline.agent.client.close()
+            if owns_agent:
+                pipeline.agent.client.close()
             # 快照本次涉及的签名 mtime 并落盘，供后续转换跳过重复 COM 拉取。
             self._snapshot_signature_mtimes()
             self._save_sdk_cache()
@@ -1500,6 +1832,107 @@ class DesktopToolRegistry:
             "canceled": self._stopped(),
         }
 
+    def _convert_vi_paths(
+        self,
+        vi_paths: List[Path],
+        agent: LvTransAgent,
+        target: str,
+        *,
+        progress_tool: str = "convert_vi_batch",
+    ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
+        """对显式 VI 路径列表跑 convert：共享热会话 + 重启续跑。
+
+        语义与 ``_inspect_vi_paths`` 对齐：遇 COM 超时 / 阻塞 → 当前 VI 标 FAILED、重启会话、
+        继续下一个；全局主动重启封顶 ``LV_TRANS_BATCH_MAX_RESTARTS``，耗尽才停止。
+        返回 ``(results, succeeded, degraded, failed, labview_unstable)``。
+        """
+
+        results: List[Dict[str, Any]] = []
+        succeeded = degraded = failed = 0
+        restarts_used = 0
+        max_restarts = _batch_max_restarts()
+        labview_unstable = False
+        total = len(vi_paths)
+        index = 0
+        while index < total:
+            if self._stopped():
+                break
+            vi_path = vi_paths[index]
+            self._progress(progress_tool, index + 1, total, vi_path)
+            retried = False
+            # 内层循环：COM 超时/阻塞属于会话性故障 → 重启会话后重试本 VI 一次再放弃。
+            while True:
+                try:
+                    value = self._convert_vi(vi_path, target, agent=agent)
+                    validation = value.get("validation", {})
+                    summary = {
+                        "vi_path": str(vi_path),
+                        "ok": bool(value.get("ok")),
+                        "degraded": bool(value.get("degraded")),
+                        "ast_ops": value.get("ast_ops", 0),
+                        "source_file": value.get("source_file", ""),
+                        "output_dir": value.get("output_dir", ""),
+                        "syntax_ok": validation.get("syntax_ok"),
+                        "result_ok": validation.get("result_ok"),
+                        "lowering_status": validation.get("lowering_status"),
+                        "errors": list(value.get("errors", [])),
+                        "error_codes": list(value.get("error_codes", [])),
+                        "warnings": list(value.get("warnings", [])),
+                    }
+                except Exception as exc:
+                    summary = {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                    }
+                if summary.get("ok") or not _labview_instability_in_result(summary):
+                    break  # 成功（含降级）或非会话性失败 → 本 VI 终局，不进重试
+                # 仅「失败且属会话性故障」才重试：一次重试配一次重启。
+                if retried:
+                    break  # 已重试仍不稳 → 放弃本 VI；下一 VI 失败时自行触发重启
+                if restarts_used >= max_restarts:
+                    labview_unstable = True
+                    break  # 无重启预算 → 停批
+                reason = "batch convert instability: {}".format(
+                    ",".join(summary.get("error_codes", [])) or "COM_TIMEOUT"
+                )
+                if not self._restart_shared_agent(agent, reason):
+                    labview_unstable = True
+                    break  # 重启失败 → 停批
+                restarts_used += 1
+                retried = True
+                continue  # 会话已恢复，重试同一 VI
+            transient = (not summary.get("ok")) and _labview_instability_in_result(summary)
+            if summary.get("ok"):
+                succeeded += 1
+                if summary.get("degraded"):
+                    degraded += 1
+            else:
+                failed += 1
+            summary["transient"] = transient
+            results.append(summary)
+            index += 1
+            if labview_unstable:
+                break
+        if labview_unstable:
+            for vi_path in vi_paths[index:]:
+                results.append(
+                    {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "errors": [
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
+                        ],
+                        "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "transient": True,
+                        "skipped_due_to_labview_instability": True,
+                    }
+                )
+                failed += 1
+        return results, succeeded, degraded, failed, labview_unstable
+
     def _convert_vi_folder(
         self,
         folder: Path,
@@ -1516,66 +1949,21 @@ class DesktopToolRegistry:
         )
         batch_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
-        results: List[Dict[str, Any]] = []
-        succeeded = degraded = failed = 0
-        labview_unstable = False
-        for index, vi_path in enumerate(vi_paths):
-            if self._stopped():
-                break
-            self._progress(
-                "convert_vi_folder",
-                index + 1,
-                len(vi_paths),
-                vi_path,
-            )
-            try:
-                value = self._convert_vi(vi_path, normalized_target)
-                validation = value.get("validation", {})
-                summary = {
-                    "vi_path": str(vi_path),
-                    "ok": bool(value.get("ok")),
-                    "degraded": bool(value.get("degraded")),
-                    "ast_ops": value.get("ast_ops", 0),
-                    "source_file": value.get("source_file", ""),
-                    "output_dir": value.get("output_dir", ""),
-                    "syntax_ok": validation.get("syntax_ok"),
-                    "result_ok": validation.get("result_ok"),
-                    "lowering_status": validation.get("lowering_status"),
-                    "errors": list(value.get("errors", [])),
-                    "warnings": list(value.get("warnings", [])),
-                }
-            except Exception as exc:
-                summary = {
-                    "vi_path": str(vi_path),
-                    "ok": False,
-                    "degraded": False,
-                    "errors": ["{}: {}".format(type(exc).__name__, exc)],
-                }
-            if summary.get("ok"):
-                succeeded += 1
-                if summary.get("degraded"):
-                    degraded += 1
-            else:
-                failed += 1
-            results.append(summary)
-            if _labview_instability_in_result(summary):
-                # LabVIEW 会话已中毒（COM 超时/阻塞）：停止对剩余 VI 开火。
-                labview_unstable = True
-                break
-        if labview_unstable:
-            for vi_path in vi_paths[len(results):]:
-                results.append(
-                    {
-                        "vi_path": str(vi_path),
-                        "ok": False,
-                        "degraded": False,
-                        "errors": [
-                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本轮不再处理"
-                        ],
-                        "skipped_due_to_labview_instability": True,
-                    }
+        # 整批共享一个热 COM 会话；遇崩在批引擎内重启续跑。
+        agent = LvTransAgent()
+        self._activate_client(agent.client)
+        try:
+            results, succeeded, degraded, failed, labview_unstable = (
+                self._convert_vi_paths(
+                    vi_paths,
+                    agent,
+                    normalized_target,
+                    progress_tool="convert_vi_folder",
                 )
-                failed += 1
+            )
+        finally:
+            self._release_client(agent.client)
+            agent.client.close()
         report = {
             "tool": "convert_vi_folder",
             "folder_path": str(folder),
@@ -1585,6 +1973,67 @@ class DesktopToolRegistry:
             "degraded": degraded > 0 or failed > 0,
             "canceled": self._stopped(),
             "total_files": len(vi_paths),
+            "processed_files": len(results),
+            "succeeded": succeeded,
+            "degraded_files": degraded,
+            "failed": failed,
+            "results": results,
+            "batch_dir": str(batch_dir),
+            "labview_circuit_open": labview_unstable,
+        }
+        if labview_unstable:
+            report["error_codes"] = ["COM_TIMEOUT"]
+            report["errors"] = [
+                "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
+            ]
+        report_path = batch_dir / "batch_conversion_report.json"
+        report_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        report["report_file"] = str(report_path)
+        if len(results) > _MAX_BATCH_SUMMARIES:
+            report["results"] = results[:_MAX_BATCH_SUMMARIES]
+            report["omitted_from_response"] = len(results) - _MAX_BATCH_SUMMARIES
+        return report
+
+    def _convert_vi_batch(
+        self,
+        vi_path_values: List[str],
+        target: str,
+    ) -> Dict[str, Any]:
+        """对用户给出的多个 VI 路径做一次服务端批量转换（语义同 _inspect_vi_batch）。"""
+
+        normalized_target = target.strip().lower()
+        if normalized_target not in {"python", "c"}:
+            raise ValueError("target 必须是 python 或 c")
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        batch_dir = self.output_root / "batch_conversion_{}".format(stamp)
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        valid_paths, pre_failed = self._validate_batch_paths(vi_path_values)
+        agent = LvTransAgent()
+        self._activate_client(agent.client)
+        try:
+            results, succeeded, degraded, failed, labview_unstable = (
+                self._convert_vi_paths(
+                    valid_paths,
+                    agent,
+                    normalized_target,
+                    progress_tool="convert_vi_batch",
+                )
+            )
+        finally:
+            self._release_client(agent.client)
+            agent.client.close()
+        results = pre_failed + results
+        failed += len(pre_failed)
+        report = {
+            "tool": "convert_vi_batch",
+            "target": normalized_target,
+            "ok": failed == 0 and not self._stopped(),
+            "degraded": degraded > 0 or failed > 0,
+            "canceled": self._stopped(),
+            "total_files": len(vi_path_values),
             "processed_files": len(results),
             "succeeded": succeeded,
             "degraded_files": degraded,
