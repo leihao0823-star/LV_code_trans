@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from .types import LvType, Terminal
@@ -62,6 +63,14 @@ class TypedIrNode:
 
 # Alias for backward compatibility
 IrNode = TypedIrNode
+
+
+def walk_ir_nodes(nodes: Iterable[TypedIrNode]) -> Iterator[TypedIrNode]:
+    """Yield every IR node depth-first, including nested structure branches."""
+
+    for node in nodes:
+        yield node
+        yield from walk_ir_nodes(node.children)
 
 
 @dataclass

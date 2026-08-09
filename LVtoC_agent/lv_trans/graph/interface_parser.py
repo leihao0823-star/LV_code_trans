@@ -289,25 +289,24 @@ def _extract_terminals(text: str) -> list[Terminal]:
 
 
 def _parse_terminal_line(s: str, section: TerminalDirection | None) -> Terminal | None:
-    m = re.match(
-        r"^(Input|Output|InputOutput|Input/Output|IO)\s*[:：]\s*"
-        r"([A-Za-z0-9_]+)(?:\s*[\(\[]\s*([A-Za-z0-9_\s]+)\s*[\)\]])?\s*$",
+    inline = re.match(
+        r"^(Input|Output|InputOutput|Input/Output|In|Out|IO)\s*[:：]\s*(.+?)\s*$",
         s,
         re.IGNORECASE,
     )
-    if m:
-        g1 = m.group(1).lower().replace(" ", "")
-        direction = _DIR_MAP.get(g1, TerminalDirection.INPUT)
-        name = m.group(2).strip()
-        type_token = (m.group(3) or "Unknown").strip().lower()
+    if inline:
+        key = inline.group(1).lower().replace(" ", "")
+        direction = _DIR_MAP.get(key, TerminalDirection.INPUT)
+        payload = inline.group(2).strip()
+    elif section is not None:
+        direction = section
+        payload = s.strip()
     else:
-        m2 = re.match(r"^([A-Za-z_][\w]*)\s*[\(\[]\s*([A-Za-z0-9_\s]+)\s*[\)\]]\s*$", s)
-        if not m2:
-            return None
-        direction = section or TerminalDirection.INPUT
-        name = m2.group(1).strip()
-        type_token = m2.group(2).strip().lower()
+        return None
 
+    name, type_token = _split_terminal_payload(payload)
+    if not name:
+        return None
     lv_kind = _LV_TYPE_MAP.get(type_token.split()[0], LvTypeKind.UNKNOWN)
     optional = "optional" in s.lower() or "?" in s
     default_m = re.search(r"default\s*[:=]\s*([^,\]]+)", s, re.IGNORECASE)
@@ -318,3 +317,13 @@ def _parse_terminal_line(s: str, section: TerminalDirection | None) -> Terminal 
         required=not optional,
         default=default_m.group(1).strip() if default_m else None,
     )
+
+
+def _split_terminal_payload(payload: str) -> tuple[str, str]:
+    """Split ``multi word name (Type)`` without truncating untyped names."""
+
+    text = (payload or "").strip()
+    typed = re.match(r"^(.*?)\s*[\(\[]\s*([^\)\]]+)\s*[\)\]]\s*$", text)
+    if typed:
+        return typed.group(1).strip(), typed.group(2).strip().lower()
+    return text, "unknown"

@@ -1,0 +1,66 @@
+{
+  "vi_name": "Numeric Functions",
+  "function_name": "Numeric_Functions",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\numeric-functions-ff636a6ddb\\vi_modules\\numeric_functions.py",
+  "ops": 66,
+  "params": [
+    {
+      "name": "Numeric Addend 1",
+      "type": "I32"
+    },
+    {
+      "name": "Numeric Addend 2",
+      "type": "DBL"
+    },
+    {
+      "name": "Array Addend 1",
+      "type": "Array"
+    },
+    {
+      "name": "Array Addend 2",
+      "type": "Array"
+    },
+    {
+      "name": "Real Matrix Addend 1",
+      "type": "Array"
+    },
+    {
+      "name": "Real Matrix Addend 2",
+      "type": "Array"
+    },
+    {
+      "name": "Cluster Addend 1",
+      "type": "Cluster"
+    },
+    {
+      "name": "Cluster Addend 2",
+      "type": "Cluster"
+    },
+    {
+      "name": "Numeric",
+      "type": "DBL"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Numeric Sum",
+      "type": "DBL"
+    },
+    {
+      "name": "Array Sum",
+      "type": "Array"
+    },
+    {
+      "name": "Real Matrix Sum",
+      "type": "Array"
+    },
+    {
+      "name": "Cluster Result",
+      "type": "Cluster"
+    },
+    {
+      "name": "Time Stamp Control 2",
+      "type": "Unknown"
+    }
+  ]
+}

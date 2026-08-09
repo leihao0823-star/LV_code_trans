@@ -31,6 +31,7 @@ class OpKind(str, Enum):
     CONSTANT = "constant"
     CONNECT_TO = "connect_to"  # 接线到控件端子，驱动输出绑定
     FOR_LOOP = "for_loop"
+    WHILE_LOOP = "while_loop"
     CASE = "case"
     ADVISOR_GRAPH_CYCLE = "advisor_graph_cycle"
     ASSIGN = "assign"

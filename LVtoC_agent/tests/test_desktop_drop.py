@@ -1,13 +1,19 @@
+import threading
+from concurrent.futures import CancelledError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 import sys
 
+import pytest
+
 from lv_trans.desktop_drop import (
     TkFileDrop,
+    count_vi_files,
     discover_vi_files,
     merge_attachments,
+    normalized_path_key,
     supported_attachment,
 )
 
@@ -98,3 +104,38 @@ def test_tk_file_drop_uses_tkdnd_binding_without_native_window_hook():
         Path(r"C:\Folder A\One.vi"),
         Path(r"C:\Folder B\Two.vi"),
     ]
+
+
+def test_count_vi_files_counts_without_materializing_results():
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        nested = root / "nested"
+        nested.mkdir()
+        (root / "One.vi").write_bytes(b"")
+        (nested / "Two.VI").write_bytes(b"")
+        (nested / "ignore.txt").write_text("x", encoding="utf-8")
+
+        assert count_vi_files(root) == 2
+        assert count_vi_files(root, recursive=False) == 1
+
+
+def test_count_vi_files_honors_cancellation():
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "One.vi").write_bytes(b"")
+        canceled = threading.Event()
+        canceled.set()
+
+        with pytest.raises(CancelledError):
+            count_vi_files(root, cancel_event=canceled)
+
+
+def test_normalized_path_key_matches_resolved_windows_identity():
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        nested = root / "nested"
+        nested.mkdir()
+
+        assert normalized_path_key(root / "nested" / ".." / "nested") == (
+            normalized_path_key(nested)
+        )

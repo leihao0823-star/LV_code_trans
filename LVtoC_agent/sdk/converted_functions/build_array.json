@@ -1,0 +1,30 @@
+{
+  "vi_name": "Build Array",
+  "function_name": "Build_Array",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\build-array-964cc90b85\\vi_modules\\build_array.py",
+  "ops": 9,
+  "params": [
+    {
+      "name": "Array of Numeric Data 1",
+      "type": "Array"
+    },
+    {
+      "name": "Array of Numeric Data 2",
+      "type": "Array"
+    },
+    {
+      "name": "Array of Numeric Data 3",
+      "type": "Array"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Concatenated Array",
+      "type": "Array"
+    },
+    {
+      "name": "Appended Array",
+      "type": "Array"
+    }
+  ]
+}

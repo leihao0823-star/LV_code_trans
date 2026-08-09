@@ -241,3 +241,23 @@ ctl_Name=panel.addControl(data="",className="String Control (modern)",is_indicat
     iface = parse_interface(subvi)
     name = next(t for t in iface.terminals if "name" in t.name.lower())
     assert name.lv_type.kind == LvTypeKind.STRING
+
+
+def test_pane_order_resolves_ctl_to_label_and_keeps_pane_order():
+    """Pane emits ctl ids, terminals are labels — resolve before ranking.
+
+    Regression: ``ctl_n_delay__0_`` normalizes to ``ctln_delay0`` while the
+    terminal label ``n delay (0)`` normalizes to ``ndelay0``, so the old
+    rank never matched and parameters fell back to alphabetical order.
+    """
+    pseudo = (
+        'ctl_n_delay__0_=panel.addNumericControl(label="n delay (0)")\n'
+        'ctl_input=panel.addNumericControl(label="input")\n'
+        'ctl_output=panel.addNumericControl(label="output",is_indicator=True)\n'
+    )
+    ast = _parse("Shift Register Delay.vi", pseudo)
+    ast.connector_pane_order = ["ctl_n_delay__0_.t", "ctl_input.t", "ctl_output.t"]
+    subvi = "Inputs:\n  n delay (0) (I32)\n  input (Double)\nOutputs:\n  output (Double)\n"
+    merged = merge_terminals(parse_interface(subvi).terminals, ast, pseudo=pseudo)
+    inputs = [t for t in merged if t.direction == TerminalDirection.INPUT]
+    assert [t.name for t in inputs] == ["n delay (0)", "input"]

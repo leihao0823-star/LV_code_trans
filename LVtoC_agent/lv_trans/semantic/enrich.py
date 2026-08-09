@@ -85,6 +85,11 @@ class SemanticAnalyzer:
                 if not _TER_RE.match(rv):
                     continue
                 if op.op_kind == OpKind.NAMED_UNBUNDLE:
+                    fields = list(op.attrs.get("fields") or [])
+                    index = op.result_vars.index(rv) if rv in op.result_vars else -1
+                    if 0 <= index < len(fields):
+                        semantics[rv] = self._sanitize(str(fields[index]))
+                        continue
                     m = re.search(r"fieldName=\"([^\"]+)\"", op.source_line)
                     if m:
                         semantics[rv] = self._sanitize(m.group(1))

@@ -7,10 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
+from lv_trans.desktop.action_policy import AgentMode
+from lv_trans.desktop_tools import DesktopToolRegistry
 from lv_trans.desktop_client import (
     CompatibleChatClient,
     MODEL_PROVIDER_PRESETS,
     ModelSettings,
+    apply_known_model,
     assistant_message_from_payload,
     compact_messages,
     content_from_payload,
@@ -44,6 +47,31 @@ def test_model_provider_presets_use_canonical_official_endpoints():
         "通用兼容",
         "https://api.openai.com/v1",
     ) == "GPT"
+
+
+def test_known_model_switch_updates_provider_endpoint_wire_id_and_key():
+    class Store:
+        def get_api_key(self, provider, base_url=None):
+            assert provider == "DeepSeek"
+            assert base_url == "https://api.deepseek.com"
+            return "deepseek-secret"
+
+    settings = ModelSettings(
+        provider="GLM",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        model="glm-5.2",
+        api_key="glm-secret",
+    )
+    with patch(
+        "lv_trans.desktop_client.get_secret_store",
+        return_value=Store(),
+    ):
+        apply_known_model(settings, "deepseek-V4-pro")
+
+    assert settings.provider == "DeepSeek"
+    assert settings.base_url == "https://api.deepseek.com"
+    assert settings.model == "deepseek-reasoner"
+    assert settings.api_key == "deepseek-secret"
 
 
 def test_desktop_settings_ignore_stored_user_defined_service_address():
@@ -117,9 +145,78 @@ def test_fallback_conversion_target_detects_python_c_and_inspection_only():
     assert fallback_conversion_target("解析这个 C 语言转换逻辑") is None
 
 
+def test_plan_mode_inspects_but_never_runs_direct_conversion():
+    with TemporaryDirectory() as folder:
+        vi_path = Path(folder) / "plan.vi"
+        vi_path.write_bytes(b"")
+        registry = DesktopToolRegistry(
+            output_root=Path(folder) / "output",
+            agent_mode=AgentMode.PLAN,
+        )
+        client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+        captured = {}
+
+        def fake_stream_turn(work, *_args, **kwargs):
+            captured["messages"] = work
+            captured["tools"] = kwargs.get("tools")
+            if False:
+                yield ""
+            return {
+                "role": "assistant",
+                "content": "转换计划",
+                "finish_reason": "stop",
+            }
+
+        with patch.object(
+            registry,
+            "_inspect_vi",
+            return_value={
+                "tool": "inspect_vi",
+                "vi_path": str(vi_path),
+                "ok": True,
+                "degraded": False,
+                "subvi_info": "connector",
+                "pseudo_code": "x = 1",
+                "errors": [],
+            },
+        ), patch.object(
+            registry,
+            "_convert_vi",
+            side_effect=AssertionError("Plan mode must not convert"),
+        ), patch.object(
+            client,
+            "_stream_turn",
+            side_effect=fake_stream_turn,
+        ):
+            list(
+                client.agent_stream(
+                    [
+                        {
+                            "role": "user",
+                            "content": "把 `{}` 转换为 Python".format(vi_path),
+                        }
+                    ],
+                    threading.Event(),
+                    registry,
+                )
+            )
+
+        assert captured["tools"] == []
+        assert any(
+            "Plan 模式" in str(message.get("content", ""))
+            for message in captured["messages"]
+            if message.get("role") == "system"
+        )
+
+
 def test_desktop_settings_persist_only_dpapi_encrypted_api_key():
     with TemporaryDirectory() as folder:
-        settings = ModelSettings(api_key="top-secret", model="glm-test")
+        settings = ModelSettings(
+            api_key="top-secret",
+            model="glm-test",
+            agent_mode="plan",
+            reasoning_effort="high",
+        )
         with patch(
             "lv_trans.desktop_client.app_data_dir",
             return_value=Path(folder),
@@ -131,7 +228,11 @@ def test_desktop_settings_persist_only_dpapi_encrypted_api_key():
         assert "top-secret" not in path.read_text(encoding="utf-8")
         assert data["api_key_encrypted"]
         assert data["model"] == "glm-test"
+        assert data["agent_mode"] == "plan"
+        assert data["reasoning_effort"] == "high"
         assert loaded.api_key == "top-secret"
+        assert loaded.agent_mode == "plan"
+        assert loaded.reasoning_effort == "high"
 
 
 class _FakeResponse:
@@ -167,6 +268,54 @@ def test_compatible_client_streams_provider_text():
             )
         )
     assert "".join(chunks) == "GLM ready"
+
+
+def test_chat_payload_maps_effort_and_thinking_by_provider():
+    gpt = CompatibleChatClient(
+        ModelSettings(
+            provider="GPT",
+            base_url="https://api.openai.com/v1",
+            model="gpt-5.6-sol",
+            reasoning_effort="xhigh",
+            thinking_enabled=True,
+        )
+    )
+    gpt_payload = gpt._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    assert gpt_payload["reasoning_effort"] == "high"
+
+    glm = CompatibleChatClient(
+        ModelSettings(
+            provider="GLM",
+            model="glm-5",
+            reasoning_effort="high",
+            thinking_enabled=False,
+        )
+    )
+    glm_payload = glm._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    assert glm_payload["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in glm_payload
+
+    deepseek = CompatibleChatClient(
+        ModelSettings(
+            provider="DeepSeek",
+            base_url="https://api.deepseek.com",
+            model="deepseek-reasoner",
+            reasoning_effort="high",
+            thinking_enabled=True,
+            temperature=0.2,
+        )
+    )
+    deepseek_payload = deepseek._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    assert deepseek_payload["temperature"] == 0.7
 
 
 def test_compatible_client_cancel_closes_active_stream_response():
@@ -775,10 +924,11 @@ def test_agent_stream_auto_inspects_selected_vi_folder():
         )
     ]
     batch_message = next(item for item in captured if item.get("role") == "user")
-    assert "inspect_vi_folder" in str(batch_message["content"])
+    assert "批量结果" in str(batch_message["content"])
+    assert "generated.py" in str(batch_message["content"])
 
 
-def test_folder_analysis_polls_one_vi_per_independent_model_request():
+def test_folder_analysis_uses_one_compact_aggregate_model_request():
     client = CompatibleChatClient(
         ModelSettings(
             api_key="session-only",
@@ -805,10 +955,7 @@ def test_folder_analysis_polls_one_vi_per_independent_model_request():
 
     registry = BatchRegistry()
     captured = []
-    assistants = [
-        {"role": "assistant", "content": "vi {}".format(index)}
-        for index in range(12)
-    ]
+    assistants = [{"role": "assistant", "content": "批量综合完成"}]
     with patch.object(
         client,
         "_stream_turn",
@@ -828,16 +975,15 @@ def test_folder_analysis_polls_one_vi_per_independent_model_request():
         )
 
     text = "".join(chunks)
-    assert text.count("### VI ") == 12
-    assert "vi 0" in text and "vi 11" in text
-    vi_prompts = [
+    assert text == "批量综合完成"
+    aggregate_prompts = [
         str(item["content"])
         for item in captured
-        if item.get("role") == "user" and "独立轮询" in str(item.get("content"))
+        if item.get("role") == "user" and "独立任务" in str(item.get("content"))
     ]
-    assert len(vi_prompts) == 12
-    assert all("只处理当前一个 VI" in prompt for prompt in vi_prompts)
-    assert all(prompt.count('"vi_path"') == 1 for prompt in vi_prompts)
+    assert len(aggregate_prompts) == 1
+    assert aggregate_prompts[0].count(".vi") == 12
+    assert "完整源码" in aggregate_prompts[0]
 
 
 def test_agent_stream_converts_selected_folder_before_batched_model_analysis():

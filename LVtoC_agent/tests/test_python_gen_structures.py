@@ -140,7 +140,10 @@ def ExplicitWhile(keep_going):
 """,
         name="ExplicitWhile",
     )
-    assert "while keep_going:" in explicit
+    # LabVIEW While loops are post-tested: `while True:` with a break guard.
+    assert "while True:" in explicit
+    assert "if not (keep_going):" in explicit
+    assert "while keep_going:" not in explicit
 
     unresolved = _generate(
         """\
@@ -157,31 +160,35 @@ def UnknownWhile():
 
 
 def test_while_end_terminal_and_shift_register_writeback_execute_once():
+    # ``False`` wired to the End terminal with StopIfTrue=False is the exact
+    # Advisor evidence of the Shift Register Delay VI: a post-tested loop that
+    # always runs the body exactly once, then breaks.
     source = _generate(
         """\
-def StopAfterOne(stop):
+def StopAfterOne():
     WhileLoop_2=main_diagram.addWhileLoop(Label="While Loop")
+    WhileLoop_2.StopIfTrue=False
     reg_3=WhileLoop_2.addShiftRegister(init=0)
     write_terminal=reg_3.tri
     with WhileLoop_2.diagram as diagram_4:
         next_value=reg_3.tli+1
-        stop.connectTo(WhileLoop_2.End)
+        False.connectTo(WhileLoop_2.End)
         next_value.connectTo(write_terminal)
         cosmetic_copy=write_terminal
         reg_3.tli
-        stop=True
     final=reg_3.tro
     return final
 """,
         name="StopAfterOne",
     )
 
-    assert "while not (stop):" in source
+    assert "while True:" in source
+    assert "if not (False):" in source
     assert "reg_3 = next_value" in source
     assert "cosmetic_copy" not in source
     assert not any(line.strip() == "reg_3" for line in source.splitlines())
     assert "WhileLoop_2.End" not in source
-    assert _load(source, "StopAfterOne")(False) == 1
+    assert _load(source, "StopAfterOne")() == 1
 
 
 def test_real_waveform_for_loop_data_chain_is_executable():

@@ -1,0 +1,34 @@
+{
+  "vi_name": "String Length",
+  "function_name": "String_Length",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\string-length-b4cb50c765\\vi_modules\\string_length.py",
+  "ops": 37,
+  "params": [
+    {
+      "name": "String",
+      "type": "String"
+    },
+    {
+      "name": "Array of Strings",
+      "type": "Array"
+    },
+    {
+      "name": "Cluster of Strings",
+      "type": "Cluster"
+    },
+    {
+      "name": "Cluster",
+      "type": "Cluster"
+    },
+    {
+      "name": "Array of Clusters",
+      "type": "Array"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Length",
+      "type": "Cluster"
+    }
+  ]
+}

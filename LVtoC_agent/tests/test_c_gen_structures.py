@@ -54,7 +54,9 @@ def test_while_end_terminal_emits_real_c_condition():
         "        value = 1\n"
     )
     assert "TODO: while-loop stop condition unresolved" not in src
-    assert "while (!(stop)) {" in src
+    assert "while (1) {" in src
+    assert "break;" in src
+    assert "while (!(stop)) {" not in src
     assert "WhileLoop_2.End" not in src
 
 

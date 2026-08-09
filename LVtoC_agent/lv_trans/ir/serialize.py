@@ -12,8 +12,8 @@ def module_to_dict(module: IrModule) -> dict:
     Canonical IR dict for persistence and hashing.
 
     刻意不含 pseudo_source / pseudo_params / extraction_source / semantic_bindings：
-    这些是调试或旁路元数据，变动不应触发 ir_hash stale。节点也不序列化 children
-    （当前 builder 把结构展平进 body/attrs）。
+    这些是调试或旁路元数据，变动不应触发 ir_hash stale。结构节点的 children
+    属于 canonical IR，必须递归序列化并参与 stale hash。
     """
     return {
         "ir_version": module.ir_version,
@@ -44,6 +44,7 @@ def _node_to_dict(node: TypedIrNode) -> dict:
     return {
         "kind": node.kind.value,
         "attrs": node.attrs,
+        "children": [_node_to_dict(child) for child in node.children],
         "source_line": node.source_line,
         "result_type": node.result_type.kind.value if node.result_type else None,
         "operand_types": {k: v.kind.value for k, v in node.operand_types.items()},

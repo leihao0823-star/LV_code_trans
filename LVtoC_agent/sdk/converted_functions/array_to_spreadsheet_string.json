@@ -1,0 +1,30 @@
+{
+  "vi_name": "Array to Spreadsheet String",
+  "function_name": "Array_to_Spreadsheet_String",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\array-to-spreadsheet-string-94cef95e4d\\vi_modules\\array_to_spreadsheet_string.py",
+  "ops": 10,
+  "params": [
+    {
+      "name": "Original 2D Array",
+      "type": "Array"
+    },
+    {
+      "name": "Delimiter ('\\' Codes Display)",
+      "type": "String"
+    },
+    {
+      "name": "Format String",
+      "type": "String"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Resulting Spreadsheet String (Normal Display)",
+      "type": "String"
+    },
+    {
+      "name": "Resulting Spreadsheet String ('\\' Codes Display)",
+      "type": "String"
+    }
+  ]
+}

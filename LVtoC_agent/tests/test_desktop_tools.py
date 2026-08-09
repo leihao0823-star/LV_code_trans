@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from lv_trans.desktop.action_policy import AgentMode
 from lv_trans.desktop_tools import (
     DesktopToolRegistry,
     extract_vi_folder_paths,
@@ -134,6 +135,99 @@ def test_registry_limits_conversion_tool_to_explicit_current_target():
             )["ok"]
 
 
+def test_plan_mode_hides_and_rejects_conversion_tools():
+    with TemporaryDirectory() as folder:
+        vi_path = Path(folder) / "planned.vi"
+        vi_path.write_bytes(b"")
+        registry = DesktopToolRegistry(
+            output_root=Path(folder) / "output",
+            agent_mode=AgentMode.PLAN,
+        )
+        registry.authorize_from_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "把 `{}` 转换为 Python".format(vi_path),
+                }
+            ]
+        )
+
+        names = [
+            item["function"]["name"]
+            for item in registry.available_schemas()
+        ]
+        assert names == ["inspect_vi", "inspect_vi_folder"]
+        assert registry.effective_conversion_target() is None
+        with pytest.raises(PermissionError, match="模式禁止"):
+            registry.execute(
+                "convert_vi",
+                {"vi_path": str(vi_path), "target": "python"},
+            )
+
+
+def test_manual_mode_requires_and_honors_conversion_approval():
+    with TemporaryDirectory() as folder:
+        vi_path = Path(folder) / "manual.vi"
+        vi_path.write_bytes(b"")
+        approvals = []
+        registry = DesktopToolRegistry(
+            output_root=Path(folder) / "output",
+            agent_mode=AgentMode.MANUAL,
+            approval_callback=lambda request: approvals.append(request) or True,
+        )
+        registry.authorize_from_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "把 `{}` 转换为 C".format(vi_path),
+                }
+            ]
+        )
+
+        with patch.object(
+            registry,
+            "_convert_vi",
+            return_value={"tool": "convert_vi", "ok": True},
+        ):
+            result = registry.execute(
+                "convert_vi",
+                {"vi_path": str(vi_path), "target": "c"},
+            )
+
+        assert result["ok"]
+        assert len(approvals) == 1
+        assert approvals[0].arguments == {
+            "vi_path": str(vi_path.resolve()),
+            "target": "c",
+        }
+        assert approvals[0].output_root == str((Path(folder) / "output").resolve())
+
+
+def test_manual_mode_rejects_denied_conversion():
+    with TemporaryDirectory() as folder:
+        vi_path = Path(folder) / "denied.vi"
+        vi_path.write_bytes(b"")
+        registry = DesktopToolRegistry(
+            output_root=Path(folder) / "output",
+            agent_mode="manual",
+            approval_callback=lambda _request: False,
+        )
+        registry.authorize_from_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "把 `{}` 转换为 Python".format(vi_path),
+                }
+            ]
+        )
+
+        with pytest.raises(PermissionError, match="未批准"):
+            registry.execute(
+                "convert_vi",
+                {"vi_path": str(vi_path), "target": "python"},
+            )
+
+
 def test_registry_only_allows_vi_paths_explicitly_supplied_by_user():
     with TemporaryDirectory() as folder:
         allowed = Path(folder) / "allowed.vi"
@@ -194,8 +288,84 @@ def test_registry_batch_inspects_every_vi_in_authorized_folder():
         assert result["processed_files"] == 2
         assert result["succeeded"] == 2
         assert Path(result["report_file"]).is_file()
-        assert [event[2]["current"] for event in progress] == [1, 2]
+        assert [event[2]["stage"] for event in progress] == [
+            "extract",
+            "extract",
+            "parse",
+            "parse",
+        ]
+        assert [event[2]["current"] for event in progress] == [1, 2, 1, 2]
+        assert result["parallelism"]["tasks"] == 2
         assert all(event[0] == "progress" for event in progress)
+
+
+def test_folder_conversion_preextracts_and_parses_before_publication():
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        for name in ("parent.vi", "child.vi"):
+            (root / name).write_bytes(b"")
+        registry = DesktopToolRegistry(output_root=root / "output")
+        registry.authorize_from_messages(
+            [
+                {
+                    "role": "user",
+                    "content": "把本地 VI 文件夹：`{}` 转换为 Python".format(root),
+                }
+            ]
+        )
+        events = []
+
+        def extract(vi_path, *, trim_source):
+            events.append(("extract", vi_path.name, trim_source))
+            return {
+                "tool": "inspect_vi",
+                "vi_path": str(vi_path),
+                "ok": True,
+                "degraded": False,
+                "subvi_info": "",
+                "pseudo_code": "left=1\nresult=left+1\n",
+                "errors": [],
+                "error_codes": [],
+            }
+
+        def convert(vi_path, target, **kwargs):
+            events.append(("convert", vi_path.name, target))
+            assert kwargs["pseudo"] == "left=1\nresult=left+1\n"
+            assert kwargs["sdk"] is not None
+            return {
+                "ok": True,
+                "degraded": False,
+                "ast_ops": 2,
+                "source_file": str(root / (vi_path.stem + ".py")),
+                "output_dir": str(root / "generated"),
+                "validation": {"syntax_ok": True, "result_ok": True},
+                "errors": [],
+                "warnings": [],
+            }
+
+        with patch.object(
+            registry,
+            "_extract_vi_payload",
+            side_effect=extract,
+        ), patch.object(registry, "_convert_vi", side_effect=convert):
+            result = registry.execute(
+                "convert_vi_folder",
+                {
+                    "folder_path": str(root),
+                    "target": "python",
+                    "recursive": False,
+                },
+            )
+
+        assert result["ok"]
+        assert result["succeeded"] == 2
+        assert [event[0] for event in events] == [
+            "extract",
+            "extract",
+            "convert",
+            "convert",
+        ]
+        assert all(item["parse_status"] == "succeeded" for item in result["results"])
 
 
 def test_tool_result_text_does_not_send_full_source_or_pseudo_to_model():

@@ -1,0 +1,18 @@
+{
+  "vi_name": "Array to Cluster",
+  "function_name": "Array_to_Cluster",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\array-to-cluster-f85f2250cd\\vi_modules\\array_to_cluster.py",
+  "ops": 10,
+  "params": [
+    {
+      "name": "Array of Strings",
+      "type": "Array"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Cluster",
+      "type": "Cluster"
+    }
+  ]
+}

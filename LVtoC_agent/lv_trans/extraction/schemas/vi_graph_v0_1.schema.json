@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "com.lvgraph.vi-graph/0.1.0",
+  "title": "LVGraph VI graph extraction document",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "producer",
+    "request",
+    "ok",
+    "vi",
+    "connector_pane",
+    "controls",
+    "diagrams",
+    "nodes",
+    "terminals",
+    "wires",
+    "structures",
+    "frames",
+    "tunnels",
+    "shift_registers",
+    "subvis",
+    "types",
+    "assets",
+    "capabilities",
+    "warnings",
+    "errors",
+    "stats"
+  ],
+  "properties": {
+    "schema": {"const": "com.lvgraph.vi-graph"},
+    "schema_version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "producer": {"type": "object"},
+    "request": {"type": "object"},
+    "ok": {"type": "boolean"},
+    "vi": {
+      "type": "object",
+      "required": ["id", "path", "name"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "path": {"type": "string"},
+        "name": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "connector_pane": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["connector_index", "direction", "control_id", "terminal_id"],
+        "properties": {
+          "connector_index": {"type": "integer", "minimum": 0},
+          "direction": {"$ref": "#/$defs/direction"},
+          "control_id": {"$ref": "#/$defs/id"},
+          "terminal_id": {"$ref": "#/$defs/id"},
+          "type_id": {"$ref": "#/$defs/nullableId"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "controls": {"type": "array", "items": {"$ref": "#/$defs/control"}},
+    "diagrams": {"type": "array", "items": {"$ref": "#/$defs/diagram"}},
+    "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "terminals": {"type": "array", "items": {"$ref": "#/$defs/terminal"}},
+    "wires": {"type": "array", "items": {"$ref": "#/$defs/wire"}},
+    "structures": {"type": "array", "items": {"$ref": "#/$defs/structure"}},
+    "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}},
+    "tunnels": {"type": "array", "items": {"$ref": "#/$defs/tunnel"}},
+    "shift_registers": {"type": "array", "items": {"$ref": "#/$defs/shiftRegister"}},
+    "subvis": {"type": "array", "items": {"$ref": "#/$defs/subvi"}},
+    "types": {"type": "array", "items": {"$ref": "#/$defs/typeRecord"}},
+    "assets": {"type": "object"},
+    "capabilities": {"type": "object", "additionalProperties": {"type": "boolean"}},
+    "warnings": {"$ref": "#/$defs/issues"},
+    "errors": {"$ref": "#/$defs/issues"},
+    "stats": {"type": "object"}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "nullableId": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+    "idArray": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+    "direction": {"enum": ["input", "output", "input_output"]},
+    "control": {
+      "type": "object",
+      "required": ["id", "label", "is_indicator", "terminal_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "label": {"type": "string"},
+        "is_indicator": {"type": "boolean"},
+        "terminal_ids": {"$ref": "#/$defs/idArray"},
+        "type_id": {"$ref": "#/$defs/nullableId"}
+      },
+      "additionalProperties": true
+    },
+    "diagram": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "diagram_id", "kind", "terminal_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "diagram_id": {"$ref": "#/$defs/id"},
+        "kind": {"type": "string", "minLength": 1},
+        "terminal_ids": {"$ref": "#/$defs/idArray"}
+      },
+      "additionalProperties": true
+    },
+    "terminal": {
+      "type": "object",
+      "required": ["id", "owner_id", "index", "direction", "wire_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "owner_id": {"$ref": "#/$defs/id"},
+        "index": {"type": "integer", "minimum": 0},
+        "direction": {"$ref": "#/$defs/direction"},
+        "wire_ids": {"$ref": "#/$defs/idArray"},
+        "type_id": {"$ref": "#/$defs/nullableId"}
+      },
+      "additionalProperties": true
+    },
+    "wire": {
+      "type": "object",
+      "required": ["id", "diagram_id", "source_terminal_id", "sink_terminal_ids", "endpoint_complete"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "diagram_id": {"$ref": "#/$defs/id"},
+        "source_terminal_id": {"$ref": "#/$defs/nullableId"},
+        "sink_terminal_ids": {"$ref": "#/$defs/idArray"},
+        "endpoint_complete": {"type": "boolean"}
+      },
+      "additionalProperties": true
+    },
+    "structure": {
+      "type": "object",
+      "required": ["id", "diagram_id", "frame_ids", "tunnel_ids", "shift_register_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "diagram_id": {"$ref": "#/$defs/id"},
+        "frame_ids": {"$ref": "#/$defs/idArray"},
+        "tunnel_ids": {"$ref": "#/$defs/idArray"},
+        "shift_register_ids": {"$ref": "#/$defs/idArray"}
+      },
+      "additionalProperties": true
+    },
+    "frame": {
+      "type": "object",
+      "required": ["id", "structure_id", "diagram_id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "structure_id": {"$ref": "#/$defs/id"},
+        "diagram_id": {"$ref": "#/$defs/id"}
+      },
+      "additionalProperties": true
+    },
+    "tunnel": {
+      "type": "object",
+      "required": ["id", "structure_id", "terminal_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "structure_id": {"$ref": "#/$defs/id"},
+        "terminal_ids": {"$ref": "#/$defs/idArray"}
+      },
+      "additionalProperties": true
+    },
+    "shiftRegister": {
+      "type": "object",
+      "required": ["id", "structure_id", "terminal_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "structure_id": {"$ref": "#/$defs/id"},
+        "terminal_ids": {"$ref": "#/$defs/idArray"}
+      },
+      "additionalProperties": true
+    },
+    "subvi": {
+      "type": "object",
+      "required": ["id", "node_id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "node_id": {"$ref": "#/$defs/id"},
+        "referenced_path": {"type": "string"},
+        "resolved_path": {"type": ["string", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "typeRecord": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message", "stage", "fatal", "retryable"],
+        "properties": {
+          "code": {"type": "string", "minLength": 1},
+          "message": {"type": "string"},
+          "stage": {"type": "string", "minLength": 1},
+          "fatal": {"type": "boolean"},
+          "retryable": {"type": "boolean"},
+          "related_object_id": {"$ref": "#/$defs/nullableId"}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

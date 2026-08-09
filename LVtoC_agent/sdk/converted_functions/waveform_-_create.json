@@ -1,0 +1,13 @@
+{
+  "vi_name": "Waveform - Create",
+  "function_name": "Waveform_Create",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\waveform-create-237ffcaa7a\\vi_modules\\waveform___create.py",
+  "ops": 37,
+  "params": [],
+  "returns": [
+    {
+      "name": "Waveform",
+      "type": "Unknown"
+    }
+  ]
+}

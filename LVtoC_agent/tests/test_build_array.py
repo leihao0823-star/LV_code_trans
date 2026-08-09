@@ -48,6 +48,49 @@ def test_array_subset_uses_start_plus_length():
     ) == ["ter_0256=para[1:1+5]"]
 
 
+def test_replace_array_subset_1d_and_2d():
+    # 1D element replacement
+    out_1d = translate_viscript_statements(
+        "ter_05DE=viarray.replace_array_subset(ctl_Original_1D_Array.t,(ctl_Element_Index.t),ctl_New_Element.t)",
+        {},
+    )
+    assert out_1d == [
+        "ter_05DE = [x for x in ctl_Original_1D_Array.t]",
+        "ter_05DE[int(ctl_Element_Index.t)] = ctl_New_Element.t",
+    ]
+
+    # 2D element replacement
+    out_2d_elem = translate_viscript_statements(
+        "ter_07F2=viarray.replace_array_subset(ctl_Original_2D_Array.t,(ctl_Row_Index.t,ctl_Column_Index.t),ctl_New_Element.t)",
+        {},
+    )
+    assert out_2d_elem == [
+        "ter_07F2 = [row[:] for row in ctl_Original_2D_Array.t]",
+        "ter_07F2[int(ctl_Row_Index.t)][int(ctl_Column_Index.t)] = ctl_New_Element.t",
+    ]
+
+    # 2D row replacement
+    out_2d_row = translate_viscript_statements(
+        "ter_0942=viarray.replace_array_subset(ctl_Original_2D_Array.t,(ctl_Row_Index.t,None),ctl_Original_1D_Array.t)",
+        {},
+    )
+    assert out_2d_row == [
+        "ter_0942 = [row[:] for row in ctl_Original_2D_Array.t]",
+        "ter_0942[int(ctl_Row_Index.t)] = list(ctl_Original_1D_Array.t)",
+    ]
+
+    # 2D column replacement
+    out_2d_col = translate_viscript_statements(
+        "ter_0979=viarray.replace_array_subset(ctl_Original_2D_Array.t,(None,ctl_Column_Index.t),ctl_Original_1D_Array.t)",
+        {},
+    )
+    assert out_2d_col == [
+        "ter_0979 = [row[:] for row in ctl_Original_2D_Array.t]",
+        "for r_idx in range(min(len(ter_0979), len(ctl_Original_1D_Array.t))):",
+        "    ter_0979[r_idx][int(ctl_Column_Index.t)] = ctl_Original_1D_Array.t[r_idx]",
+    ]
+
+
 def test_dfig_output_has_no_ter_residual_and_flattens_subset():
     result = run_pipeline(
         [

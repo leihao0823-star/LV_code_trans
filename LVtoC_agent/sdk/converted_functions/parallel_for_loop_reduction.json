@@ -1,0 +1,22 @@
+{
+  "vi_name": "Parallel For Loop Reduction",
+  "function_name": "Parallel_For_Loop_Reduction",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\parallel-for-loop-reduction-5f5f3bb419\\vi_modules\\parallel_for_loop_reduction.py",
+  "ops": 22,
+  "params": [
+    {
+      "name": "Tolerance",
+      "type": "DBL"
+    },
+    {
+      "name": "Array",
+      "type": "Array"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Sums Match",
+      "type": "Unknown"
+    }
+  ]
+}

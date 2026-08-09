@@ -12,7 +12,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
 
+from .agents.aggregation import aggregate_batch_reports
 from .ai.client import AiConfig
+from .desktop.action_policy import AgentMode, mode_instruction
 from .desktop_tools import (
     extract_vi_folder_paths,
     extract_vi_paths,
@@ -20,6 +22,13 @@ from .desktop_tools import (
     tool_result_text,
 )
 from .desktop_secrets import protect_secret, unprotect_secret
+from lv_trans.llm.contracts import (
+    EffortLevel,
+    ProviderType,
+    resolve_model_descriptor,
+)
+from lv_trans.llm.providers import get_provider_adapter
+from lv_trans.llm.secrets import get_secret_store
 
 
 DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 VI 分析与转换助手。
@@ -109,6 +118,46 @@ def model_provider_preset(value: str, base_url: str = "") -> ModelProviderPreset
     return MODEL_PROVIDER_PRESETS[normalize_model_provider(value, base_url)]
 
 
+def display_model_name(model_name: str, provider: str = "") -> str:
+    """Return a friendly known-model label while preserving custom names."""
+
+    descriptor = resolve_model_descriptor(model_name, provider.lower())
+    return descriptor.display_name
+
+
+def apply_known_model(settings: "ModelSettings", model_name: str) -> "ModelSettings":
+    """Atomically switch endpoint, wire model, and provider-specific API key."""
+
+    descriptor = resolve_model_descriptor(model_name, settings.provider.lower())
+    provider_names = {
+        ProviderType.GLM: "GLM",
+        ProviderType.DEEPSEEK: "DeepSeek",
+        ProviderType.GPT: "GPT",
+    }
+    provider_name = provider_names.get(descriptor.provider)
+    if provider_name is None:
+        raise ValueError("未知内置模型：{}".format(model_name))
+    preset = model_provider_preset(provider_name)
+    same_provider = normalize_model_provider(
+        settings.provider,
+        settings.base_url,
+    ) == preset.name
+    api_key = settings.api_key if same_provider else ""
+    if not api_key:
+        try:
+            api_key = get_secret_store().get_api_key(
+                preset.name,
+                preset.base_url,
+            )
+        except Exception:
+            api_key = ""
+    settings.provider = preset.name
+    settings.base_url = preset.base_url
+    settings.model = descriptor.wire_id
+    settings.api_key = api_key
+    return settings
+
+
 def app_data_dir() -> Path:
     """Return a per-user writable directory without touching the repository."""
     root = os.environ.get("APPDATA")
@@ -131,6 +180,8 @@ class ModelSettings:
     max_input_chars: int = 48000
     thinking_enabled: bool = True
     show_thinking: bool = False
+    agent_mode: str = AgentMode.AUTO.value
+    reasoning_effort: str = EffortLevel.OFF.value
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
 
     @classmethod
@@ -166,6 +217,8 @@ class ModelSettings:
                     "max_input_chars",
                     "thinking_enabled",
                     "show_thinking",
+                    "agent_mode",
+                    "reasoning_effort",
                     "system_prompt",
                 ):
                     if key in data:
@@ -175,6 +228,19 @@ class ModelSettings:
                     settings.api_key = unprotect_secret(encrypted_key)
             except (OSError, ValueError, TypeError):
                 pass
+
+        if not settings.api_key:
+            try:
+                store = get_secret_store()
+                key_from_store = store.get_api_key(settings.provider, settings.base_url)
+                if key_from_store:
+                    settings.api_key = key_from_store
+            except Exception:
+                pass
+        settings.agent_mode = AgentMode.parse(settings.agent_mode).value
+        settings.reasoning_effort = EffortLevel.parse(
+            settings.reasoning_effort
+        ).value
         return settings
 
     def save_local(self) -> Path:
@@ -182,6 +248,10 @@ class ModelSettings:
 
         path = app_data_dir() / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.agent_mode = AgentMode.parse(self.agent_mode).value
+        self.reasoning_effort = EffortLevel.parse(
+            self.reasoning_effort
+        ).value
         data = asdict(self)
         preset = model_provider_preset(self.provider, self.base_url)
         data["provider"] = preset.name
@@ -189,6 +259,11 @@ class ModelSettings:
         data.pop("api_key", None)
         if self.api_key:
             data["api_key_encrypted"] = protect_secret(self.api_key)
+            try:
+                store = get_secret_store()
+                store.set_api_key(self.provider, self.api_key, self.base_url)
+            except Exception:
+                pass
         text = json.dumps(data, ensure_ascii=False, indent=2)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(text, encoding="utf-8")
@@ -809,6 +884,16 @@ class CompatibleChatClient:
                 int(max_tokens or self.settings.max_output_tokens),
             ),
         }
+        effort = EffortLevel.parse(self.settings.reasoning_effort)
+        if self.settings.thinking_enabled:
+            adapter = get_provider_adapter(self.settings.provider)
+            adapter.apply_effort_mapping(
+                payload,
+                effort,
+                self.settings.model,
+            )
+        else:
+            payload.pop("reasoning_effort", None)
         if self._is_glm():
             payload["thinking"] = {
                 "type": "enabled" if self.settings.thinking_enabled else "disabled"
@@ -1146,11 +1231,29 @@ class CompatibleChatClient:
             if callable(schema_reader)
             else tool_registry.schemas()
         )
+        target_reader = getattr(
+            tool_registry,
+            "effective_conversion_target",
+            None,
+        )
+        authorized_target = (
+            target_reader()
+            if callable(target_reader)
+            else None
+        )
         if hasattr(tool_registry, "set_stop_event"):
             tool_registry.set_stop_event(stop_event)
         if hasattr(tool_registry, "set_progress_callback"):
             tool_registry.set_progress_callback(on_tool)
         work.insert(0, {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION})
+        registry_mode = getattr(tool_registry, "agent_mode", AgentMode.AUTO)
+        work.insert(
+            1,
+            {
+                "role": "system",
+                "content": mode_instruction(registry_mode),
+            },
+        )
 
         user_messages = [message for message in work if message.get("role") == "user"]
         latest_user = next(
@@ -1177,7 +1280,11 @@ class CompatibleChatClient:
                 conversation_paths,
             )
             folders = extract_vi_folder_paths(latest_content)
-            target = fallback_conversion_target(latest_content)
+            target = (
+                authorized_target
+                if callable(target_reader)
+                else fallback_conversion_target(latest_content)
+            )
             local_results: List[str] = []
             local_result_label = "本地 VI 检查"
             if len(paths) > 1 or (paths and folders):
@@ -1332,8 +1439,14 @@ class CompatibleChatClient:
                 # Some compatible providers accept Chat Completions but reject
                 # native tool schemas. Automatic VI inspection still grounds
                 # the normal streaming response in real local data.
-                target = fallback_conversion_target(
-                    str(latest_user.get("content", "")) if latest_user else ""
+                target = (
+                    authorized_target
+                    if callable(target_reader)
+                    else fallback_conversion_target(
+                        str(latest_user.get("content", ""))
+                        if latest_user
+                        else ""
+                    )
                 )
                 if target and conversation_paths and latest_user is not None:
                     conversion_results = []
@@ -1528,99 +1641,37 @@ class CompatibleChatClient:
         stop_event: threading.Event,
         on_reasoning: Optional[Callable[[str], None]],
     ) -> Iterator[str]:
-        """Analyze every VI in its own bounded, streaming model request."""
+        """Send one compact aggregate to the main model instead of one call per VI."""
 
-        jobs = []
-        for report in reports:
-            results = self._full_batch_results(report)
-            if not results:
-                jobs.append((report, []))
-                continue
-            for result in results:
-                jobs.append((report, [result]))
-
-        if not jobs:
+        aggregate = aggregate_batch_reports(reports)
+        if aggregate.total == 0:
             yield "\n没有可提交给模型的批量结果。\n"
             return
-
-        total_limit = max(1000, int(self.settings.max_output_chars))
-        per_vi_limit = max(700, min(5000, total_limit // max(1, len(jobs))))
-        emitted = 0
-        short_request = _trim_middle(user_request, 1800)
-        for index, (report, items) in enumerate(jobs, start=1):
-            if stop_event.is_set() or emitted >= total_limit:
-                break
-            vi_name = ""
-            if items:
-                vi_name = Path(str(items[0].get("vi_path", ""))).name
-            heading = "\n\n### VI {}/{}{}\n".format(
-                index,
-                len(jobs),
-                " · " + vi_name if vi_name else "",
-            )
-            emitted += len(heading)
-            yield heading
-            metadata = {
-                key: value
-                for key, value in report.items()
-                if key not in {"results"}
-                and not str(key).startswith("labview_dialog")
-            }
-            model_items = [
-                {
-                    key: value
-                    for key, value in item.items()
-                    if not str(key).startswith("labview_dialog")
-                }
-                for item in items
-            ]
-            prompt = (
-                "用户原始请求：\n{}\n\n"
-                "这是第 {}/{} 个 VI 的独立轮询。只处理当前一个 VI；"
-                "用不超过 500 个中文字符说明成功/降级/失败、关键逻辑和产物路径。"
-                "禁止输出完整生成源码、完整伪代码或重复用户请求；源码已保存在本地路径。\n\n"
-                "任务元数据：\n{}\n\n"
-                "当前 VI 结果：\n{}"
-            ).format(
-                short_request,
-                index,
-                len(jobs),
-                json.dumps(metadata, ensure_ascii=False, default=str),
-                _trim_middle(
-                    json.dumps(model_items, ensure_ascii=False, default=str),
-                    max(3000, self.settings.max_input_chars - 5000),
-                ),
-            )
-            turn = self._stream_turn(
-                [
-                    {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION},
-                    {"role": "user", "content": prompt},
-                ],
-                stop_event,
-                tools=None,
-                on_reasoning=on_reasoning,
-                output_char_limit=min(per_vi_limit, total_limit - emitted),
-                max_tokens=min(1000, int(self.settings.max_output_tokens)),
-                mark_length=False,
-            )
-            last_assistant: Dict[str, object] = {}
-            while True:
-                try:
-                    chunk = next(turn)
-                except StopIteration as exc:
-                    if isinstance(exc.value, dict):
-                        last_assistant = exc.value
-                    break
-                emitted += len(chunk)
-                yield chunk
-                if emitted >= total_limit:
-                    break
-            if last_assistant.get("finish_reason") == "length":
-                notice = "\n[当前 VI 的模型说明已压缩；完整结果请查看上述本地产物路径。]\n"
-                emitted += len(notice)
-                yield notice
-        if emitted >= total_limit:
-            yield _OUTPUT_TRUNCATED
+        context_limit = max(3000, int(self.settings.max_input_chars) - 5000)
+        aggregate_text = aggregate.model_text(max_chars=context_limit)
+        prompt = (
+            "用户原始请求：\n{}\n\n"
+            "桌面宿主已让独立任务处理每个 VI，并将完整数据保存在本地产物中。"
+            "请只基于下面的结构化汇总统一分析：逐项区分成功、降级、失败，说明关键逻辑和产物路径；"
+            "优先说明失败/降级项；禁止输出完整源码、完整伪代码或重复原始请求。\n\n{}"
+        ).format(
+            _trim_middle(user_request, 1800),
+            aggregate_text,
+        )
+        last_assistant = yield from self._stream_turn(
+            [
+                {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION},
+                {"role": "user", "content": prompt},
+            ],
+            stop_event,
+            tools=None,
+            on_reasoning=on_reasoning,
+            output_char_limit=max(1000, int(self.settings.max_output_chars)),
+            max_tokens=int(self.settings.max_output_tokens),
+            mark_length=False,
+        )
+        if last_assistant.get("finish_reason") == "length":
+            yield "\n[批量说明已达到长度上限；完整结果请查看本地报告。]\n"
 
     @staticmethod
     def _execute_tool(
@@ -1654,20 +1705,54 @@ class CompatibleChatClient:
 
 
 def load_conversations() -> List[Dict[str, object]]:
-    path = app_data_dir() / "conversations.json"
-    if not path.exists():
-        return []
+    root = app_data_dir()
+    primary = root / "conversations.json"
+    recovery = root / "conversations.recovery.json"
+
+    # A recovery file is only written when the background writer could not be
+    # joined during shutdown.  It must remain authoritative even when an older
+    # in-flight primary write finishes afterward and receives a newer mtime.
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, list) else []
+        value = json.loads(recovery.read_text(encoding="utf-8"))
+        if isinstance(value, list):
+            try:
+                recovery.replace(primary)
+            except OSError:
+                pass
+            return value
     except (OSError, ValueError, TypeError):
-        return []
+        pass
+
+    try:
+        value = json.loads(primary.read_text(encoding="utf-8"))
+        if isinstance(value, list):
+            return value
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
 
 
-def save_conversations(conversations: List[Dict[str, object]]) -> None:
-    path = app_data_dir() / "conversations.json"
+def _save_conversation_file(
+    conversations: List[Dict[str, object]],
+    filename: str,
+) -> None:
+    path = app_data_dir() / filename
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
         json.dumps(conversations, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    temporary.replace(path)
+
+
+def save_conversations(conversations: List[Dict[str, object]]) -> None:
+    _save_conversation_file(conversations, "conversations.json")
+
+
+def save_conversation_recovery(
+    conversations: List[Dict[str, object]],
+) -> None:
+    """Write a separate shutdown snapshot without racing the live writer temp."""
+
+    _save_conversation_file(conversations, "conversations.recovery.json")

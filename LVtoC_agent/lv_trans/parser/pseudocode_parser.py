@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast as py_ast
 import re
 from pathlib import Path
 
@@ -13,18 +14,34 @@ _SUBVI_RE = re.compile(
     re.I,
 )
 _BASE_PATH_RE = re.compile(r"#BASE_PATH:\s*([^\r\n]+)", re.I)
-_CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I)
+_CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I | re.S)
 _CTL_NAME_RE = re.compile(
-    r"(ctl_\w+)=panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
+    r"(ctl_\w+)\s*=\s*panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
     re.I,
 )
-_IS_IND_RE = re.compile(r"is_indicator=(True|False)", re.I)
-_LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
-_DTYPE_RE = re.compile(r'dtype="([^"]*)"', re.I)
-_ASSIGN_RE = re.compile(r"^([\w,\s]+)\s*=\s*(.+)$")
-_ARITH_RE = re.compile(r"^[\w.]+\s*[\+\-\*/]\s*[\w.]+$")
-_CMP_RE = re.compile(r"^[\w.]+\s*[<>=!]+\s*[\w.]+$")
-_CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\(([\w.]+)\)$")
+_IS_IND_RE = re.compile(r"is_indicator\s*=\s*(True|False)", re.I)
+_LABEL_RE = re.compile(r'label\s*=\s*"([^"]*)"', re.I)
+_DTYPE_RE = re.compile(r'dtype\s*=\s*"([^"]*)"', re.I)
+_ASSIGN_RE = re.compile(r"^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*=\s*(.+)$", re.S)
+_ARITH_RE = re.compile(r"^[\w.\[\]]+\s*[\+\-\*/]\s*[\w.\[\]]+$")
+_CMP_RE = re.compile(r"^[\w.\[\]]+\s*[<>=!]+\s*[\w.\[\]]+$")
+_CONNECT_TO_RE = re.compile(r"^(.+?)\.connectTo\((.+)\)\s*$", re.I | re.S)
+_TERMINAL_ASSIGN_RE = re.compile(
+    r"^(?P<target>[A-Za-z_]\w*\.(?:t|ti|tis\[\d+\]|tri|End))\s*=\s*(?P<source>.+)$",
+    re.I | re.S,
+)
+_STRUCT_DECL_RE = re.compile(
+    r"^(?P<id>\w+)\s*=\s*[\w.]+\.add(?P<type>ForLoop|WhileLoop|CaseStructure)\((?P<args>.*)\)\s*$",
+    re.I | re.S,
+)
+_NAMED_UNBUNDLE_RE = re.compile(
+    r"^(?P<targets>[\w,\s]+)=\s*vicluster\.NamedUnbundle\(\s*(?P<source>[^,]+),\s*\[(?P<fields>.*)\]\s*\)(?:\[(?P<index>[^\]]*)\])?\s*$",
+    re.I | re.S,
+)
+_NAMED_BUNDLE_RE = re.compile(
+    r"^(?P<targets>[\w,\s]+)=\s*vicluster\.NamedBundle\(\s*(?P<base>[^,]+),\s*\{(?P<fields>.*)\}\s*\)\s*$",
+    re.I | re.S,
+)
 
 
 def strip_diagram_footer(pseudo: str) -> str:
@@ -39,8 +56,120 @@ def strip_diagram_footer(pseudo: str) -> str:
     return "\n".join(lines)
 
 
+def _balanced_statement(text: str) -> bool:
+    """Return whether quotes/brackets are closed for one Advisor statement."""
+
+    stack: list[str] = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    in_string: str | None = None
+    escaped = False
+    in_comment = False
+    for ch in text:
+        if in_comment:
+            if ch == "\n":
+                in_comment = False
+            continue
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_string:
+                in_string = None
+            continue
+        if ch in ("'", '"'):
+            in_string = ch
+        elif ch == "#":
+            # Ignore the remainder of this physical line. Brackets in Advisor
+            # evidence comments must not force unrelated statements to merge.
+            in_comment = True
+        elif ch in "([{":
+            stack.append(ch)
+        elif ch in ")]}" and stack and stack[-1] == pairs[ch]:
+            stack.pop()
+    return in_string is None and not stack and not text.rstrip().endswith("\\")
+
+
+def _iter_statements(body: str):
+    """Yield ``(compact_source, indent)`` while preserving multiline calls."""
+
+    pending: list[str] = []
+    indent = 0
+    for raw_line in body.splitlines():
+        if not pending and (not raw_line.strip() or raw_line.lstrip().startswith("#")):
+            continue
+        if not pending:
+            expanded = raw_line.expandtabs(4)
+            indent = (len(expanded) - len(expanded.lstrip(" "))) // 4
+        pending.append(raw_line.strip())
+        joined = "\n".join(pending)
+        if _balanced_statement(joined):
+            yield " ".join(part.strip() for part in pending).strip(), indent
+            pending = []
+    if pending:
+        yield " ".join(part.strip() for part in pending).strip(), indent
+
+
+def _matching_paren(text: str, open_index: int) -> int | None:
+    depth = 0
+    in_string: str | None = None
+    escaped = False
+    for index in range(open_index, len(text)):
+        ch = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_string:
+                in_string = None
+            continue
+        if ch in ("'", '"'):
+            in_string = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _split_args(args: str) -> list[str]:
+    from ..lowering.rules.subvi import split_top_level_args
+
+    return split_top_level_args(args)
+
+
+def _parse_fields(fields_raw: str) -> list[str]:
+    try:
+        value = py_ast.literal_eval(f"[{fields_raw}]")
+        return [str(item) for item in value]
+    except (SyntaxError, ValueError):
+        return [item.strip().strip("\"'") for item in _split_args(fields_raw) if item.strip()]
+
+
+def _assigned_targets(line: str) -> list[str]:
+    match = _ASSIGN_RE.match(line)
+    if not match:
+        return []
+    return [item.strip() for item in match.group(1).split(",") if item.strip()]
+
+
+def _call_args(line: str, marker: str) -> tuple[list[str], str]:
+    start = line.find(marker)
+    if start < 0:
+        return [], ""
+    open_index = line.find("(", start)
+    close_index = _matching_paren(line, open_index)
+    if open_index < 0 or close_index is None:
+        return [], ""
+    raw = line[open_index + 1 : close_index].strip()
+    return _split_args(raw), line[close_index + 1 :].strip()
+
+
 class PseudocodeParser:
-    """Regex-based Parser (Phase 1); lexer/parser deferred to Phase 4."""
+    """Evidence-preserving Advisor parser with structured attrs for known syntax."""
 
     def parse(self, vi_path: str | Path, pseudo: str) -> VI_AST:
         vi_path = Path(vi_path)
@@ -63,20 +192,14 @@ class PseudocodeParser:
             )
             return ast
 
-        for line in body.splitlines():
-            s = line.strip()
-            if not s or s.startswith("#"):
+        for source, indent in _iter_statements(body):
+            if self._try_parse_control(source, ast):
                 continue
-            if self._try_parse_control(s, ast):
+            if self._try_parse_connector_pane(source, ast):
                 continue
-            if self._try_parse_connector_pane(s, ast):
-                continue
-            op = self._parse_operation(s, base_path=base_path)
+            op = self._parse_operation(source, base_path=base_path)
             if op is not None:
-                # 保留缩进层级（4空格=1级）：C 等花括号后端重建块结构必需，
-                # 经 _op_to_ir_node 透传到 IR（builder.py 路径已有同规则）
-                raw = line.expandtabs(4)
-                op.attrs["indent"] = (len(raw) - len(raw.lstrip(" "))) // 4
+                op.attrs["indent"] = indent
                 ast.operations.append(op)
 
         ast.subvi_dependencies = self._collect_subvi_deps(ast)
@@ -121,71 +244,177 @@ class PseudocodeParser:
         if not m:
             return False
         ast.connector_pane_order = [
-            x.strip().rstrip(",") for x in m.group(1).split(",") if x.strip()
+            item.strip().rstrip(",") for item in _split_args(m.group(1)) if item.strip()
         ]
         return True
 
     def _parse_operation(self, line: str, *, base_path: str = "") -> OpNode | None:
+        if re.match(r"^def\s+[A-Za-z_]\w*\s*\(", line):
+            return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
         if line.startswith("from viscriptpy") or line.startswith("VI=") or line.startswith("VI."):
             return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
         if "main_diagram=" in line or line.startswith("panel="):
             return OpNode(op_kind=OpKind.SCAFFOLD, source_line=line)
 
-        m = _CONNECT_TO_RE.match(line)
-        if m:
+        terminal_assignment = _TERMINAL_ASSIGN_RE.match(line)
+        if terminal_assignment:
+            source = terminal_assignment.group("source").strip()
+            target = terminal_assignment.group("target").strip()
             return OpNode(
                 op_kind=OpKind.CONNECT_TO,
                 source_line=line,
-                result_vars=[m.group(1)],
-                inputs=[m.group(2)],
+                result_vars=[source],
+                inputs=[target],
+                attrs={"source": source, "target": target, "connection_kind": "terminal_assign"},
+            )
+
+        m = _CONNECT_TO_RE.match(line)
+        if m:
+            source = m.group(1).strip()
+            target = m.group(2).strip()
+            return OpNode(
+                op_kind=OpKind.CONNECT_TO,
+                source_line=line,
+                result_vars=[source],
+                inputs=[target],
+                attrs={"source": source, "target": target, "connection_kind": "connect_to"},
             )
 
         if "vibridge.subvi" in line.lower():
-            lhs, _, rhs = line.partition("=")
-            targets = [t.strip() for t in lhs.split(",") if t.strip()] if "=" in line else []
+            lhs, separator, rhs = line.partition("=")
+            targets = [item.strip() for item in lhs.split(",") if item.strip()] if separator else []
             m = _SUBVI_RE.search(line)
             callee_path = ""
+            args = ""
+            index_suffix = ""
             if m:
                 callee_path = m.group("path")
                 if m.group("base") and base_path:
-                    separator = "\\" if re.match(r"^[A-Za-z]:", base_path) else "/"
-                    callee_path = base_path.rstrip("\\/") + separator + callee_path.lstrip("\\/")
+                    separator_path = "\\" if re.match(r"^[A-Za-z]:", base_path) else "/"
+                    callee_path = base_path.rstrip("\\/") + separator_path + callee_path.lstrip("\\/")
+                open_index = line.rfind("(", 0, m.start("path"))
+                close_index = _matching_paren(line, open_index)
+                if close_index is not None:
+                    args = line[m.end() : close_index].strip().lstrip(",").strip()
+                    suffix = line[close_index + 1 :].strip()
+                    if suffix.startswith("[") and suffix.endswith("]"):
+                        index_suffix = suffix[1:-1].strip()
+            inputs = _split_args(args)
             return OpNode(
                 op_kind=OpKind.SUBVI_CALL,
                 source_line=line,
                 result_vars=targets,
-                attrs={"callee_path": callee_path, "call_expr": rhs.strip()},
+                inputs=inputs,
+                attrs={
+                    "callee_path": callee_path,
+                    "call_expr": rhs.strip(),
+                    "args": args,
+                    "index_suffix": index_suffix,
+                },
             )
 
-        if "vicluster.NamedUnbundle" in line:
-            return OpNode(op_kind=OpKind.NAMED_UNBUNDLE, source_line=line)
-        if "vicluster.NamedBundle" in line:
-            return OpNode(op_kind=OpKind.NAMED_BUNDLE, source_line=line)
-        if "viarray.index_array" in line:
-            return OpNode(op_kind=OpKind.INDEX_ARRAY, source_line=line)
-        if "viarray.build_array" in line or "viarray.stack_array" in line:
-            return OpNode(op_kind=OpKind.BUILD_ARRAY, source_line=line)
-        if "vilogic.Select" in line:
-            return OpNode(op_kind=OpKind.SELECT, source_line=line)
+        m = _NAMED_UNBUNDLE_RE.match(line)
+        if m:
+            targets = [item.strip() for item in m.group("targets").split(",") if item.strip()]
+            source = m.group("source").strip()
+            fields = _parse_fields(m.group("fields"))
+            return OpNode(
+                op_kind=OpKind.NAMED_UNBUNDLE,
+                source_line=line,
+                result_vars=targets,
+                inputs=[source],
+                attrs={"source": source, "fields": fields, "index_suffix": (m.group("index") or "").strip()},
+            )
+
+        m = _NAMED_BUNDLE_RE.match(line)
+        if m:
+            from ..ir.bundle_parse import parse_bundle_fields
+
+            targets = [item.strip() for item in m.group("targets").split(",") if item.strip()]
+            base = m.group("base").strip()
+            fields = parse_bundle_fields(m.group("fields"))
+            return OpNode(
+                op_kind=OpKind.NAMED_BUNDLE,
+                source_line=line,
+                result_vars=targets,
+                inputs=[base, *fields.values()],
+                attrs={"base": base, "fields": fields},
+            )
+
+        structure = _STRUCT_DECL_RE.match(line)
+        if structure:
+            struct_type = structure.group("type").lower()
+            kind = {
+                "forloop": OpKind.FOR_LOOP,
+                "whileloop": OpKind.WHILE_LOOP,
+                "casestructure": OpKind.CASE,
+            }[struct_type]
+            target = structure.group("id")
+            args = structure.group("args").strip()
+            return OpNode(
+                op_kind=kind,
+                source_line=line,
+                result_vars=[target],
+                inputs=_split_args(args),
+                attrs={
+                    "structure_id": target,
+                    "structure_type": structure.group("type"),
+                    "args": args,
+                    "expr": line.partition("=")[2].strip(),
+                },
+            )
+
+        call_kinds = (
+            ("viarray.index_array", OpKind.INDEX_ARRAY),
+            ("viarray.build_array", OpKind.BUILD_ARRAY),
+            ("viarray.stack_array", OpKind.BUILD_ARRAY),
+            ("vilogic.Select", OpKind.SELECT),
+        )
+        for marker, kind in call_kinds:
+            if marker in line:
+                args, suffix = _call_args(line, marker)
+                return OpNode(
+                    op_kind=kind,
+                    source_line=line,
+                    result_vars=_assigned_targets(line),
+                    inputs=args,
+                    attrs={"args": args, "index_suffix": suffix.strip("[]")},
+                )
+
         if ".astype(" in line:
-            return OpNode(op_kind=OpKind.TYPE_CAST, source_line=line)
+            targets = _assigned_targets(line)
+            expression = line.partition("=")[2].strip() if "=" in line else line
+            return OpNode(
+                op_kind=OpKind.TYPE_CAST,
+                source_line=line,
+                result_vars=targets,
+                inputs=[expression.split(".astype(", 1)[0].strip()],
+                attrs={"expr": expression},
+            )
         if "Constant(" in line or "RingConstant(" in line:
-            return OpNode(op_kind=OpKind.CONSTANT, source_line=line)
-        if "addForLoop" in line:
-            return OpNode(op_kind=OpKind.FOR_LOOP, source_line=line)
-        if "addCaseStructure" in line:
-            return OpNode(op_kind=OpKind.CASE, source_line=line)
+            targets = _assigned_targets(line)
+            return OpNode(
+                op_kind=OpKind.CONSTANT,
+                source_line=line,
+                result_vars=targets,
+                attrs={"expr": line.partition("=")[2].strip() if "=" in line else line},
+            )
 
         m = _ASSIGN_RE.match(line)
         if m:
-            targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
+            targets = [item.strip() for item in m.group(1).split(",") if item.strip()]
             expr = m.group(2).strip()
             kind = OpKind.ASSIGN
             if _ARITH_RE.match(expr):
                 kind = OpKind.ARITHMETIC
             elif _CMP_RE.match(expr):
                 kind = OpKind.COMPARISON
-            return OpNode(op_kind=kind, source_line=line, result_vars=targets, attrs={"expr": expr})
+            return OpNode(
+                op_kind=kind,
+                source_line=line,
+                result_vars=targets,
+                attrs={"expr": expr},
+            )
 
         return OpNode(op_kind=OpKind.RAW, source_line=line)
 

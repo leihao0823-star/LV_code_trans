@@ -20,3 +20,6 @@ lv-agent-desktop = "lv_trans.desktop_app:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["lv_trans*"]
+
+[tool.setuptools.package-data]
+"lv_trans.extraction" = ["schemas/*.json"]

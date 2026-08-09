@@ -36,6 +36,7 @@ from ..conversion_config import ConversionConfig
 from ..conversion_record import ConversionRecordBook
 from ..lowering.mode import ConversionMode
 from ..lowering.report import save_lowering_report
+from ..pipeline.code_quality_gate import run_code_quality_gate
 from ..output_layout import (
     cache_dir,
     code_dir,
@@ -94,6 +95,9 @@ class BatchResult:
     skipped: int = 0  # 如 MANUAL_REVIEW
     converted: int = 0  # success+degraded+partial；不含 reused
     dialogs_dismissed: int = 0  # DialogGuard 自动关闭的 LabVIEW 报错弹窗数（无人值守可见性）
+    parse_failed: int = 0
+    parallelism: dict[str, object] = field(default_factory=dict)
+    agent_report_file: str = ""
     items: list[BatchItemResult] = field(default_factory=list)
     failure_reasons: dict[str, int] = field(default_factory=dict)
 
@@ -126,6 +130,9 @@ class BatchResult:
             "skipped": self.skipped,
             "converted": self.converted,
             "dialogs_dismissed": self.dialogs_dismissed,
+            "parse_failed": self.parse_failed,
+            "parallelism": self.parallelism,
+            "agent_report_file": self.agent_report_file,
             "failure_reasons": self.failure_reasons,
             "items": [item.__dict__ for item in self.items],
         }
@@ -281,6 +288,22 @@ class BatchConverter:
             plans[path_key] = build_vi_plan(path_key, extract["pseudo"], extract["subvi_info"])
             self.metrics.end_vi(t0)
 
+        parse_results, parse_aggregate, parse_report = self._run_parse_agents(
+            output_dir,
+            index,
+            pseudo_by_path,
+            subvi_by_path,
+        )
+        result.parse_failed = sum(
+            1
+            for value in parse_results
+            if value.status.value not in {"succeeded", "canceled"}
+        )
+        result.parallelism = dict(
+            parse_aggregate.usage.get("parallelism", {})
+        )
+        result.agent_report_file = str(parse_report)
+
         # 依赖图必须等全部 subvi_info 齐备后再建，否则边会缺失
         graph = build_dependency_graph_from_subvi(index, subvi_by_path)
         scc_groups = find_scc_groups(graph, index, pseudo_by_path)
@@ -345,6 +368,54 @@ class BatchConverter:
         self._write_capability_plans(plans, cache_dir(output_dir) / "capability_strategy.json")
         self._finalize(output_dir, result, batch_state, state_store, target, str(folder), registry)
         return result
+
+    def _run_parse_agents(
+        self,
+        output_dir: Path,
+        index,
+        pseudo_by_path: dict[str, str],
+        subvi_by_path: dict[str, str],
+    ):
+        """Parse extracted VIs in bounded workers before coordinator publication."""
+
+        from ..agents.coordinator import AgentCoordinator
+        from ..agents.contracts import AgentTaskContext, SubVIParseRequest
+
+        agent_root = ensure_reports_dir(output_dir) / "agents"
+        requests = []
+        for position, path_key in enumerate(sorted(pseudo_by_path), start=1):
+            vi_path = index.by_path.get(path_key, Path(path_key))
+            requests.append(
+                SubVIParseRequest(
+                    context=AgentTaskContext(
+                        run_id="batch-parse",
+                        task_id="{:05d}-{}".format(position, vi_path.stem),
+                        output_root=str(agent_root),
+                        execution_mode="auto",
+                    ),
+                    vi_path=str(vi_path),
+                    pseudo_code=pseudo_by_path[path_key],
+                    subvi_info=subvi_by_path.get(path_key, ""),
+                )
+            )
+        values, aggregate = AgentCoordinator(agent_root).parse_subvis(
+            requests,
+            execution_mode="auto",
+        )
+        report = ensure_reports_dir(output_dir) / "agent_parse_report.json"
+        report.write_text(
+            json.dumps(
+                {
+                    "aggregate": aggregate.to_dict(),
+                    "results": [value.to_dict() for value in values],
+                },
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+        return values, aggregate, report
 
     def _convert_one(self, vi_path, target, output_dir, registry, index,
                      pseudo, subvi_info, plan, scc_groups, scc_map, lang_dir) -> BatchItemResult:
@@ -448,7 +519,32 @@ class BatchConverter:
             max_attempts=self.max_retries,
             on_retry=lambda n, e: self._on_retry(n, e),
         )
+        quality_gate = run_code_quality_gate(
+            vi_name=vi_path.stem,
+            target=target.value,
+            source=source_content,
+            output_dir=output_dir,
+            interface={
+                "terminals": [
+                    {
+                        "name": terminal.name,
+                        "direction": terminal.direction.value,
+                        "type": terminal.lv_type.kind.value,
+                    }
+                    for terminal in module.terminals
+                ]
+            },
+            quality_report=quality_report or {},
+            lowering_report=lowering_report,
+            ai_client=self.ai_client,
+        )
+        source_content = quality_gate.source
         if quality_report:
+            quality_report["code_agents"] = {
+                "report_file": quality_gate.report_file,
+                "accepted_optimization": quality_gate.accepted_optimization,
+                "review": quality_gate.review.to_dict() if quality_gate.review else None,
+            }
             save_quality_report(
                 quality_report,
                 quality_dir(output_dir) / f"{vi_path.stem}.quality_report.json",
@@ -482,6 +578,13 @@ class BatchConverter:
                     f"unlowered ({n_unlowered}); strategy={plan.strategy.value} "
                     f"semantic={use_semantic}"
                 )
+        if quality_gate.blocked:
+            status = TaskStatus.FAILED.value
+            error_kind = "code_review"
+            message = "strict generated-code review failed; deterministic baseline retained"
+        elif quality_gate.degraded and status == TaskStatus.SUCCESS.value:
+            status = TaskStatus.DEGRADED.value
+            message = "generated-code review reported warnings; {}".format(message)
 
         if self.run_golden and status != TaskStatus.FAILED.value:
             try:
@@ -514,14 +617,15 @@ class BatchConverter:
         else:
             self.metrics.metrics.golden_skipped += 1
 
-        registry.register(
-            vi_path, source_file, header_file=header_file, signature=subvi_info,
-            pseudo_file=extract_record_path(output_dir, vi_path.stem),
-            ir_file=ir_path, ir_hash=ir_hash, interface_hash=interface_hash,
-            semantic_hash=semantic_hash, dep_hashes=dep_hashes,
-            scc_group=scc_map.get(path_key), scc_strategy=strategy,
-            vi_mode=module.mode, capability_strategy=plan.strategy.value,
-        )
+        if status != TaskStatus.FAILED.value:
+            registry.register(
+                vi_path, source_file, header_file=header_file, signature=subvi_info,
+                pseudo_file=extract_record_path(output_dir, vi_path.stem),
+                ir_file=ir_path, ir_hash=ir_hash, interface_hash=interface_hash,
+                semantic_hash=semantic_hash, dep_hashes=dep_hashes,
+                scc_group=scc_map.get(path_key), scc_strategy=strategy,
+                vi_mode=module.mode, capability_strategy=plan.strategy.value,
+            )
 
         return BatchItemResult(
             vi_path=str(vi_path),

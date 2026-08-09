@@ -1,9 +1,9 @@
 {
   "enabled": true,
-  "base_url": "https://open.bigmodel.cn/api/paas/v4",
-  "api_key": "884cdd6819d6477a9e33f1d7da7c2d18.hpkhDnUhTMhXWWa7",
-  "model": "glm-5.2",
+  "base_url": "https://api.deepseek.com",
+  "api_key": "sk-ca9d899a27da46558512e74d67f9e29c",
+  "model": "deepseek-v4-flash",
   "timeout_seconds": 300,
   "max_retries": 2,
-  "provider_hint": "glm"
+  "provider_hint": "deepseek"
 }

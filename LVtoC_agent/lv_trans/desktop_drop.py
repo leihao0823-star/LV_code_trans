@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Callable, List
 
@@ -62,6 +63,12 @@ def supported_attachment(path: Path, text_limit: int = 256 * 1024) -> bool:
         return False
 
 
+def normalized_path_key(path: Path) -> str:
+    """Return the Windows-aware identity key used by desktop path lists."""
+
+    return os.path.normcase(os.path.normpath(str(Path(path).resolve())))
+
+
 def merge_attachments(
     current: List[Path],
     incoming: List[Path],
@@ -73,7 +80,7 @@ def merge_attachments(
     seen = set()
     for raw in [*current, *incoming]:
         path = Path(raw).resolve()
-        key = os.path.normcase(os.path.normpath(str(path)))
+        key = normalized_path_key(path)
         if key in seen or not supported_attachment(path):
             continue
         seen.add(key)
@@ -92,5 +99,29 @@ def discover_vi_files(folder: Path, recursive: bool = True) -> List[Path]:
     iterator = root.rglob("*") if recursive else root.iterdir()
     return sorted(
         (path.resolve() for path in iterator if path.is_file() and path.suffix.lower() == ".vi"),
-        key=lambda path: os.path.normcase(str(path)),
+        key=normalized_path_key,
     )
+
+
+def count_vi_files(
+    folder: Path,
+    recursive: bool = True,
+    *,
+    cancel_event: object = None,
+) -> int:
+    """Count VI files without retaining a full path list and honor cancellation."""
+
+    root = Path(folder).resolve()
+    if not root.is_dir():
+        return 0
+    iterator = root.rglob("*") if recursive else root.iterdir()
+    count = 0
+    for path in iterator:
+        if (
+            cancel_event is not None
+            and getattr(cancel_event, "is_set", lambda: False)()
+        ):
+            raise CancelledError()
+        if path.is_file() and path.suffix.lower() == ".vi":
+            count += 1
+    return count

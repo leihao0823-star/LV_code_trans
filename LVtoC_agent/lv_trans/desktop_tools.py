@@ -8,10 +8,20 @@ import re
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from .agents import AgentCoordinator
+from .desktop.action_policy import (
+    ActionDecision,
+    AgentMode,
+    DesktopActionPolicy,
+    ToolApprovalRequest,
+)
+from .agents.contracts import AgentTaskContext, ArtifactRef, SubVIParseRequest
 from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
+from .concurrency import BrokeredAdvisorClient, ComExtractionBroker
 from .pipeline.single_vi import SingleVIPipeline
+from .pipeline.subvi_cache import register_subvi_from_info
 from .sdk import SDKLibrary
 
 
@@ -131,12 +141,23 @@ def _trim_text(value: str, limit: int = _MAX_TOOL_TEXT) -> str:
 class DesktopToolRegistry:
     """Tool registry with user-path authorization and deterministic execution."""
 
-    def __init__(self, output_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        output_root: Path | None = None,
+        *,
+        com_broker: ComExtractionBroker | None = None,
+        agent_mode: AgentMode | str = AgentMode.AUTO,
+        approval_callback: Optional[Callable[[ToolApprovalRequest], bool]] = None,
+    ) -> None:
         project_root = Path(__file__).resolve().parents[1]
         self.output_root = (output_root or project_root / "output" / "desktop_agent").resolve()
+        self._com_broker = com_broker or ComExtractionBroker()
+        self._owns_com_broker = com_broker is None
         self._allowed_vi_paths = set()
         self._allowed_vi_folders = set()
         self._allowed_conversion_target: str | None = None
+        self.action_policy = DesktopActionPolicy(agent_mode)
+        self._approval_callback = approval_callback
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
         self._stop_event = None
         self._progress_callback = None
@@ -254,7 +275,8 @@ class DesktopToolRegistry:
         """Expose conversion tools only for the latest explicit target request."""
 
         schemas = self.schemas()
-        if self._allowed_conversion_target is None:
+        conversion_target = self.effective_conversion_target()
+        if conversion_target is None:
             return [
                 schema
                 for schema in schemas
@@ -271,8 +293,8 @@ class DesktopToolRegistry:
                 .get("properties", {})
                 .get("target", {})
             )
-            target["enum"] = [self._allowed_conversion_target]
-            target["default"] = self._allowed_conversion_target
+            target["enum"] = [conversion_target]
+            target["default"] = conversion_target
         return values
 
     def authorize_from_messages(self, messages: Iterable[Dict[str, object]]) -> None:
@@ -296,12 +318,51 @@ class DesktopToolRegistry:
             latest_user_content
         )
 
+    @property
+    def agent_mode(self) -> AgentMode:
+        return self.action_policy.mode
+
+    def effective_conversion_target(self) -> str | None:
+        return self.action_policy.effective_conversion_target(
+            self._allowed_conversion_target
+        )
+
+    def _approve_action(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+    ) -> None:
+        decision = self.action_policy.decision_for(name)
+        if decision == ActionDecision.ALLOW:
+            return
+        if decision == ActionDecision.DENY:
+            if name in self.action_policy.WRITE_TOOLS:
+                raise PermissionError(
+                    "当前 Agent 模式禁止执行转换写入操作"
+                )
+            raise PermissionError("当前 Agent 模式禁止执行工具：{}".format(name))
+        if not callable(self._approval_callback):
+            raise PermissionError("转换操作需要用户确认")
+        request = ToolApprovalRequest.create(
+            name,
+            arguments,
+            str(self.output_root),
+        )
+        if not self._approval_callback(request):
+            raise PermissionError("用户未批准转换操作")
+
     def set_stop_event(self, stop_event: object) -> None:
         self._stop_event = stop_event
         with self._active_client_lock:
             client = self._active_client
         if client is not None:
-            client.set_cancel_event(stop_event)
+            setter = getattr(client, "set_cancel_event", None)
+            if callable(setter):
+                setter(stop_event)
+
+    def close(self) -> None:
+        if self._owns_com_broker:
+            self._com_broker.close(wait=True, cancel_pending=True)
 
     def _activate_client(self, client: object) -> None:
         setter = getattr(client, "set_cancel_event", None)
@@ -329,6 +390,8 @@ class DesktopToolRegistry:
             return False
         cancel = getattr(client, "force_cancel" if force else "request_cancel", None)
         if callable(cancel):
+            if client is self._com_broker:
+                return bool(cancel(self._stop_event))
             cancel()
         return True
 
@@ -341,6 +404,9 @@ class DesktopToolRegistry:
         current: int,
         total: int,
         vi_path: Path,
+        *,
+        stage: str = "run",
+        status: str = "running",
     ) -> None:
         if not callable(self._progress_callback):
             return
@@ -352,6 +418,8 @@ class DesktopToolRegistry:
                     "vi_path": str(vi_path),
                     "current": current,
                     "total": total,
+                    "stage": stage,
+                    "status": status,
                 },
             )
         except Exception:
@@ -366,7 +434,9 @@ class DesktopToolRegistry:
             "convert_vi_folder",
         }:
             raise ValueError("未知桌面工具：{}".format(name))
-        if name in {"convert_vi", "convert_vi_folder"}:
+
+        requested_target: str | None = None
+        if name in self.action_policy.WRITE_TOOLS:
             if self._allowed_conversion_target is None:
                 raise PermissionError(
                     "用户本轮只授权了解析/说明 VI；未明确指定 Python 或 C，禁止自动转换"
@@ -381,25 +451,37 @@ class DesktopToolRegistry:
                         requested_target,
                     )
                 )
+
         if name in {"inspect_vi_folder", "convert_vi_folder"}:
             folder = self._validated_vi_folder(arguments.get("folder_path"))
             recursive = bool(arguments.get("recursive", True))
+            authorized_arguments: Dict[str, Any] = {
+                "folder_path": str(folder),
+                "recursive": recursive,
+            }
+            if requested_target:
+                authorized_arguments["target"] = requested_target
+            self._approve_action(name, authorized_arguments)
             if name == "inspect_vi_folder":
                 result = self._inspect_vi_folder(folder, recursive)
             else:
                 result = self._convert_vi_folder(
                     folder,
-                    requested_target,
+                    str(requested_target),
                     recursive,
                 )
         else:
             vi_path = self._validated_vi_path(arguments.get("vi_path"))
+            authorized_arguments = {"vi_path": str(vi_path)}
+            if requested_target:
+                authorized_arguments["target"] = requested_target
+            self._approve_action(name, authorized_arguments)
             if name == "inspect_vi":
                 result = self._inspect_vi(vi_path)
             else:
                 result = self._convert_vi(
                     vi_path,
-                    requested_target,
+                    str(requested_target),
                 )
         return self._attach_dialog_summary(result, dialog_cursor)
 
@@ -489,37 +571,52 @@ class DesktopToolRegistry:
             and getattr(self._stop_event, "is_set", lambda: False)()
         )
 
+    def _extract_vi_payload(
+        self,
+        vi_path: Path,
+        *,
+        trim_source: bool,
+    ) -> Dict[str, Any]:
+        self._activate_client(self._com_broker)
+        try:
+            result = self._com_broker.extract(
+                ConversionTask(
+                    vi_path=vi_path,
+                    target=TargetLanguage.PYTHON,
+                    output_dir=self.output_root,
+                    need_pic=False,
+                ),
+                cancel_event=self._stop_event,
+            )
+        finally:
+            self._release_client(self._com_broker)
+        return {
+            "tool": "inspect_vi",
+            "vi_path": str(vi_path),
+            "ok": bool(result.pseudo_code),
+            "degraded": bool(result.pseudo_code and result.errors),
+            "subvi_info": (
+                _trim_text(result.subvi_info)
+                if trim_source
+                else result.subvi_info
+            ),
+            "pseudo_code": (
+                _trim_text(result.pseudo_code)
+                if trim_source
+                else result.pseudo_code
+            ),
+            "errors": list(result.errors),
+            "error_codes": list(result.error_codes),
+            "canceled": self._stopped(),
+        }
+
     def _inspect_vi(self, vi_path: Path) -> Dict[str, Any]:
         cache_key = (_path_key(vi_path), vi_path.stat().st_mtime_ns, vi_path.stat().st_size)
         cached = self._inspect_cache.get(cache_key)
         if cached is not None:
             return dict(cached)
 
-        agent = LvTransAgent()
-        self._activate_client(agent.client)
-        try:
-            result = agent.extract(
-                ConversionTask(
-                    vi_path=vi_path,
-                    target=TargetLanguage.PYTHON,
-                    output_dir=self.output_root,
-                    need_pic=False,
-                )
-            )
-        finally:
-            self._release_client(agent.client)
-            agent.client.close()
-        payload = {
-            "tool": "inspect_vi",
-            "vi_path": str(vi_path),
-            "ok": bool(result.pseudo_code),
-            "degraded": bool(result.pseudo_code and result.errors),
-            "subvi_info": _trim_text(result.subvi_info),
-            "pseudo_code": _trim_text(result.pseudo_code),
-            "errors": list(result.errors),
-            "error_codes": list(result.error_codes),
-            "canceled": self._stopped(),
-        }
+        payload = self._extract_vi_payload(vi_path, trim_source=True)
         self._inspect_cache[cache_key] = dict(payload)
         return payload
 
@@ -533,7 +630,7 @@ class DesktopToolRegistry:
         records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
         summaries: List[Dict[str, Any]] = []
-        succeeded = degraded = failed = 0
+        parse_requests: List[SubVIParseRequest] = []
         for index, vi_path in enumerate(vi_paths):
             if self._stopped():
                 break
@@ -542,6 +639,7 @@ class DesktopToolRegistry:
                 index + 1,
                 len(vi_paths),
                 vi_path,
+                stage="extract",
             )
             try:
                 result = self._inspect_vi(vi_path)
@@ -556,48 +654,130 @@ class DesktopToolRegistry:
                     "subvi_info": "",
                     "pseudo_code": "",
                 }
+            safe_stem = re.sub(
+                r"[^A-Za-z0-9_-]+",
+                "_",
+                vi_path.stem,
+            ).strip("_") or "vi"
             record_path = records_dir / "{:05d}_{}.json".format(
                 index + 1,
-                re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi",
+                safe_stem,
             )
             record_path.write_text(
                 json.dumps(result, ensure_ascii=False, indent=2, default=str),
                 encoding="utf-8",
             )
+            summary = {
+                "vi_path": str(vi_path),
+                "ok": bool(result.get("ok")),
+                "degraded": bool(result.get("degraded")),
+                "pseudo_chars": len(str(result.get("pseudo_code", ""))),
+                "subvi_info_chars": len(str(result.get("subvi_info", ""))),
+                "pseudo_preview": _trim_text(
+                    str(result.get("pseudo_code", "")),
+                    limit=1200,
+                ),
+                "errors": list(result.get("errors", [])),
+                "error_codes": list(result.get("error_codes", [])),
+                "record_file": str(record_path),
+            }
+            summaries.append(summary)
             if result.get("ok"):
-                succeeded += 1
-                if result.get("degraded"):
-                    degraded += 1
-            else:
-                failed += 1
-            summaries.append(
+                parse_requests.append(
+                    SubVIParseRequest(
+                        context=AgentTaskContext(
+                            run_id=stamp,
+                            task_id="{:05d}-{}".format(index + 1, safe_stem),
+                            output_root=str(batch_dir / "agents"),
+                            execution_mode="auto",
+                        ),
+                        vi_path=str(vi_path),
+                        extraction_artifact=ArtifactRef.from_path(
+                            record_path,
+                            schema="lv-trans.desktop.extract",
+                        ),
+                    )
+                )
+
+        coordinator = AgentCoordinator(batch_dir / "agents")
+        parse_results, aggregate = coordinator.parse_subvis(
+            parse_requests,
+            stop_event=self._stop_event,
+            execution_mode="auto",
+            on_progress=lambda current, total, value: self._progress(
+                "inspect_vi_folder",
+                current,
+                total,
+                Path(value.vi_path),
+                stage="parse",
+                status=value.status.value,
+            ),
+        )
+        parse_by_path = {
+            _path_key(Path(value.vi_path)): value for value in parse_results
+        }
+        for summary in summaries:
+            parsed = parse_by_path.get(_path_key(Path(summary["vi_path"])))
+            if parsed is None:
+                continue
+            summary["agent_parse"] = {
+                "status": parsed.status.value,
+                "ast_ops": parsed.ast_operations,
+                "dependencies": list(parsed.dependencies),
+                "ir_hash": parsed.ir_hash,
+                "ir_file": parsed.ir_artifact.path if parsed.ir_artifact else "",
+                "summary_file": (
+                    parsed.summary_artifact.path
+                    if parsed.summary_artifact
+                    else ""
+                ),
+                "diagnostics": [
+                    diagnostic.message for diagnostic in parsed.diagnostics[:3]
+                ],
+            }
+            if parsed.status.value != "succeeded":
+                summary["degraded"] = bool(summary.get("ok"))
+
+        parse_report_path = batch_dir / "agent_parse_report.json"
+        parse_report_path.write_text(
+            json.dumps(
                 {
-                    "vi_path": str(vi_path),
-                    "ok": bool(result.get("ok")),
-                    "degraded": bool(result.get("degraded")),
-                    "pseudo_chars": len(str(result.get("pseudo_code", ""))),
-                    "subvi_info_chars": len(str(result.get("subvi_info", ""))),
-                    "pseudo_preview": _trim_text(
-                        str(result.get("pseudo_code", "")),
-                        limit=1200,
-                    ),
-                    "errors": list(result.get("errors", [])),
-                    "error_codes": list(result.get("error_codes", [])),
-                    "record_file": str(record_path),
-                }
-            )
+                    "aggregate": aggregate.to_dict(),
+                    "results": [value.to_dict() for value in parse_results],
+                },
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+        succeeded = sum(1 for value in summaries if value.get("ok"))
+        failed = sum(1 for value in summaries if not value.get("ok"))
+        degraded = sum(
+            1
+            for value in summaries
+            if value.get("ok") and value.get("degraded")
+        )
+        parse_failed = sum(
+            1
+            for value in parse_results
+            if value.status.value not in {"succeeded", "canceled"}
+        )
         report = {
             "tool": "inspect_vi_folder",
             "folder_path": str(folder),
             "recursive": recursive,
-            "ok": failed == 0 and not self._stopped(),
-            "degraded": degraded > 0 or failed > 0,
-            "canceled": self._stopped(),
+            "ok": failed == 0 and parse_failed == 0 and not self._stopped(),
+            "degraded": degraded > 0 or failed > 0 or parse_failed > 0,
+            "canceled": self._stopped() or aggregate.canceled > 0,
             "total_files": len(vi_paths),
             "processed_files": len(summaries),
             "succeeded": succeeded,
             "degraded_files": degraded,
             "failed": failed,
+            "parse_failed": parse_failed,
+            "parallelism": aggregate.usage.get("parallelism", {}),
+            "agent_report_file": str(parse_report_path),
             "results": summaries,
             "batch_dir": str(batch_dir),
         }
@@ -612,7 +792,15 @@ class DesktopToolRegistry:
             report["omitted_from_response"] = len(summaries) - _MAX_BATCH_SUMMARIES
         return report
 
-    def _convert_vi(self, vi_path: Path, target: str) -> Dict[str, Any]:
+    def _convert_vi(
+        self,
+        vi_path: Path,
+        target: str,
+        *,
+        pseudo: str | None = None,
+        subvi_info: str | None = None,
+        sdk: SDKLibrary | None = None,
+    ) -> Dict[str, Any]:
         normalized_target = target.strip().lower()
         if normalized_target not in {"python", "c"}:
             raise ValueError("target 必须是 python 或 c")
@@ -620,23 +808,27 @@ class DesktopToolRegistry:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
         output_dir = self.output_root / "{}_{}".format(safe_stem, stamp)
+        advisor_client = BrokeredAdvisorClient(self._com_broker)
         pipeline = SingleVIPipeline(
             output_dir=output_dir,
-            sdk=SDKLibrary(),
+            sdk=sdk or SDKLibrary(),
+            agent=LvTransAgent(advisor_client),
             use_ai=False,
         )
-        self._activate_client(pipeline.agent.client)
+        self._activate_client(advisor_client)
         try:
             result = pipeline.run(
                 vi_path,
                 use_fixture=False,
+                pseudo=pseudo,
+                subvi_info=subvi_info,
                 run_exec=False,
                 export_ir=True,
                 emit_c=normalized_target == "c",
             )
         finally:
-            self._release_client(pipeline.agent.client)
-            pipeline.agent.client.close()
+            self._release_client(advisor_client)
+            advisor_client.close()
 
         generated_source = ""
         if result.source_file:
@@ -683,10 +875,12 @@ class DesktopToolRegistry:
             re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
             stamp,
         )
-        batch_dir.mkdir(parents=True, exist_ok=True)
+        records_dir = batch_dir / "extract"
+        records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
-        results: List[Dict[str, Any]] = []
-        succeeded = degraded = failed = 0
+        extracted: List[tuple[Path, Dict[str, Any], Path]] = []
+        parse_requests: List[SubVIParseRequest] = []
+
         for index, vi_path in enumerate(vi_paths):
             if self._stopped():
                 break
@@ -695,37 +889,174 @@ class DesktopToolRegistry:
                 index + 1,
                 len(vi_paths),
                 vi_path,
+                stage="extract",
             )
             try:
-                value = self._convert_vi(vi_path, normalized_target)
-                validation = value.get("validation", {})
-                summary = {
-                    "vi_path": str(vi_path),
-                    "ok": bool(value.get("ok")),
-                    "degraded": bool(value.get("degraded")),
-                    "ast_ops": value.get("ast_ops", 0),
-                    "source_file": value.get("source_file", ""),
-                    "output_dir": value.get("output_dir", ""),
-                    "syntax_ok": validation.get("syntax_ok"),
-                    "result_ok": validation.get("result_ok"),
-                    "lowering_status": validation.get("lowering_status"),
-                    "errors": list(value.get("errors", [])),
-                    "warnings": list(value.get("warnings", [])),
-                }
+                value = self._extract_vi_payload(vi_path, trim_source=False)
             except Exception as exc:
+                value = {
+                    "tool": "inspect_vi",
+                    "vi_path": str(vi_path),
+                    "ok": False,
+                    "degraded": False,
+                    "subvi_info": "",
+                    "pseudo_code": "",
+                    "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                    "error_codes": [],
+                }
+            safe_stem = re.sub(
+                r"[^A-Za-z0-9_-]+",
+                "_",
+                vi_path.stem,
+            ).strip("_") or "vi"
+            record_path = records_dir / "{:05d}_{}.json".format(
+                index + 1,
+                safe_stem,
+            )
+            record_path.write_text(
+                json.dumps(value, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+            extracted.append((vi_path, value, record_path))
+            if value.get("ok"):
+                parse_requests.append(
+                    SubVIParseRequest(
+                        context=AgentTaskContext(
+                            run_id=stamp,
+                            task_id="{:05d}-{}".format(index + 1, safe_stem),
+                            output_root=str(batch_dir / "agents"),
+                            execution_mode="auto",
+                        ),
+                        vi_path=str(vi_path),
+                        extraction_artifact=ArtifactRef.from_path(
+                            record_path,
+                            schema="lv-trans.desktop.extract",
+                        ),
+                    )
+                )
+
+        coordinator = AgentCoordinator(batch_dir / "agents")
+        parse_results, aggregate = coordinator.parse_subvis(
+            parse_requests,
+            stop_event=self._stop_event,
+            execution_mode="auto",
+            on_progress=lambda current, total, value: self._progress(
+                "convert_vi_folder",
+                current,
+                total,
+                Path(value.vi_path),
+                stage="parse",
+                status=value.status.value,
+            ),
+        )
+        parse_by_path = {
+            _path_key(Path(value.vi_path)): value for value in parse_results
+        }
+        parse_report_path = batch_dir / "agent_parse_report.json"
+        parse_report_path.write_text(
+            json.dumps(
+                {
+                    "aggregate": aggregate.to_dict(),
+                    "results": [value.to_dict() for value in parse_results],
+                },
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
+        shared_sdk = SDKLibrary()
+        for vi_path, value, _record_path in extracted:
+            if value.get("ok"):
+                register_subvi_from_info(
+                    shared_sdk,
+                    str(vi_path),
+                    str(value.get("subvi_info", "")),
+                )
+
+        results: List[Dict[str, Any]] = []
+        for index, (vi_path, extracted_value, record_path) in enumerate(extracted):
+            if self._stopped():
+                break
+            parsed = parse_by_path.get(_path_key(vi_path))
+            parse_status = parsed.status.value if parsed is not None else "skipped"
+            if not extracted_value.get("ok"):
                 summary = {
                     "vi_path": str(vi_path),
                     "ok": False,
                     "degraded": False,
-                    "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                    "record_file": str(record_path),
+                    "parse_status": parse_status,
+                    "errors": list(extracted_value.get("errors", [])),
+                    "warnings": [],
                 }
-            if summary.get("ok"):
-                succeeded += 1
-                if summary.get("degraded"):
-                    degraded += 1
+            elif parsed is None or parsed.status.value != "succeeded":
+                summary = {
+                    "vi_path": str(vi_path),
+                    "ok": False,
+                    "degraded": False,
+                    "record_file": str(record_path),
+                    "parse_status": parse_status,
+                    "errors": [
+                        diagnostic.message
+                        for diagnostic in (parsed.diagnostics if parsed else [])[:3]
+                    ] or ["pure-Python parse did not complete"],
+                    "warnings": [],
+                }
             else:
-                failed += 1
+                self._progress(
+                    "convert_vi_folder",
+                    index + 1,
+                    len(extracted),
+                    vi_path,
+                    stage="generate",
+                )
+                try:
+                    value = self._convert_vi(
+                        vi_path,
+                        normalized_target,
+                        pseudo=str(extracted_value.get("pseudo_code", "")),
+                        subvi_info=str(extracted_value.get("subvi_info", "")),
+                        sdk=shared_sdk,
+                    )
+                    validation = value.get("validation", {})
+                    summary = {
+                        "vi_path": str(vi_path),
+                        "ok": bool(value.get("ok")),
+                        "degraded": bool(value.get("degraded")),
+                        "ast_ops": value.get("ast_ops", 0),
+                        "source_file": value.get("source_file", ""),
+                        "output_dir": value.get("output_dir", ""),
+                        "record_file": str(record_path),
+                        "parse_status": parse_status,
+                        "ir_hash": parsed.ir_hash,
+                        "ir_file": parsed.ir_artifact.path if parsed.ir_artifact else "",
+                        "syntax_ok": validation.get("syntax_ok"),
+                        "result_ok": validation.get("result_ok"),
+                        "lowering_status": validation.get("lowering_status"),
+                        "errors": list(value.get("errors", [])),
+                        "warnings": list(value.get("warnings", [])),
+                    }
+                except Exception as exc:
+                    summary = {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "record_file": str(record_path),
+                        "parse_status": parse_status,
+                        "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                        "warnings": [],
+                    }
             results.append(summary)
+
+        succeeded = sum(1 for value in results if value.get("ok"))
+        degraded = sum(
+            1
+            for value in results
+            if value.get("ok") and value.get("degraded")
+        )
+        failed = sum(1 for value in results if not value.get("ok"))
         report = {
             "tool": "convert_vi_folder",
             "folder_path": str(folder),
@@ -733,12 +1064,14 @@ class DesktopToolRegistry:
             "recursive": recursive,
             "ok": failed == 0 and not self._stopped(),
             "degraded": degraded > 0 or failed > 0,
-            "canceled": self._stopped(),
+            "canceled": self._stopped() or aggregate.canceled > 0,
             "total_files": len(vi_paths),
             "processed_files": len(results),
             "succeeded": succeeded,
             "degraded_files": degraded,
             "failed": failed,
+            "parallelism": aggregate.usage.get("parallelism", {}),
+            "agent_report_file": str(parse_report_path),
             "results": results,
             "batch_dir": str(batch_dir),
         }

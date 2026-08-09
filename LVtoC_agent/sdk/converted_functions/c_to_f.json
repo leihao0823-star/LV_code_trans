@@ -1,0 +1,18 @@
+{
+  "vi_name": "C to F",
+  "function_name": "C_to_F",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\LVtoC_agent\\output\\ni_examples_sdk_build\\samples\\c-to-f-39bd8b5758\\vi_modules\\c_to_f.py",
+  "ops": 9,
+  "params": [
+    {
+      "name": "Celsius",
+      "type": "DBL"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Fahrenheit",
+      "type": "DBL"
+    }
+  ]
+}

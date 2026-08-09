@@ -10,6 +10,7 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
+from lv_trans.desktop import ConversationRuntime
 from lv_trans.desktop_app import LVAgentDesktop, SettingsDialog
 
 
@@ -25,6 +26,15 @@ def _hidden_root():
     return root
 
 
+def _button_texts(widget):
+    values = []
+    for child in widget.winfo_children():
+        if isinstance(child, tk.Button):
+            values.append(str(child.cget("text")))
+        values.extend(_button_texts(child))
+    return values
+
+
 def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
     with TemporaryDirectory() as folder, patch(
         "lv_trans.desktop_client.app_data_dir",
@@ -32,7 +42,7 @@ def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
     ):
         root = _hidden_root()
         app = LVAgentDesktop(root)
-        app.attachments = [
+        app.runtimes[app.active_id].attachments = [
             Path(folder) / ("very_long_labview_file_name_{:02d}.vi".format(index))
             for index in range(40)
         ]
@@ -42,8 +52,14 @@ def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
         assert app.attachment_host.winfo_reqheight() == 48
         assert app.attachment_bar.winfo_reqheight() < 48
         assert app.actions.winfo_manager() == "pack"
+        assert app.agent_controls.winfo_manager() == "pack"
         assert app.send_button.winfo_manager() == "pack"
-        root.destroy()
+        assert app.settings_button.winfo_manager() == "pack"
+        assert "📊" not in _button_texts(app.sidebar)
+        assert "分析 VI" not in _button_texts(app.main)
+        assert "Python" not in _button_texts(app.main)
+        assert "C" not in _button_texts(app.main)
+        app._close()
 
 
 def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
@@ -73,14 +89,48 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         dialog._provider_changed()
         assert dialog.model.get() == "deepseek-v4-flash"
         dialog.destroy()
-        root.destroy()
+        app._close()
+
+
+def test_send_preserves_conversation_text_without_language_prefixes():
+    class Scheduler:
+        submitted = False
+
+        def submit(self, callback, **_kwargs):
+            self.submitted = True
+            self.callback = callback
+            return object()
+
+        def close(self, **_kwargs):
+            pass
+
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        root = _hidden_root()
+        app = LVAgentDesktop(root)
+        app.settings.api_key = "session-only"
+        app.io_scheduler = Scheduler()
+        original = "请转换这个 VI，但先说明你需要什么信息"
+        app.input.insert("1.0", original)
+
+        app._send()
+
+        runtime = app.runtimes[app.active_id]
+        assert app.io_scheduler.submitted
+        assert runtime.pending_text == original
+        assert "【请转换为" not in runtime.pending_text
+        assert "【只读取分析" not in runtime.pending_text
+        runtime.finish("canceled")
+        app._close()
 
 
 def test_stop_signals_labview_registry_and_active_model_stream():
     class Registry:
         calls = 0
 
-        def cancel_current(self):
+        def cancel_current(self, *, force=False):
             self.calls += 1
             return True
 
@@ -103,17 +153,20 @@ def test_stop_signals_labview_registry_and_active_model_stream():
             self.scheduled.append((delay, callback))
 
     app = object.__new__(LVAgentDesktop)
-    app.busy = True
-    app.stop_event = threading.Event()
-    app.tool_registry = Registry()
-    app.request_client = Client()
+    runtime = ConversationRuntime("conversation-1")
+    runtime.status = "running"
+    runtime.tool_registry = Registry()
+    runtime.client = Client()
+    app.active_id = runtime.conversation_id
+    app.runtimes = {runtime.conversation_id: runtime}
     app.stop_button = Button()
     app.root = Root()
+    app._refresh_conversation_list = lambda: None
 
     app._stop()
 
-    assert app.stop_event.is_set()
-    assert app.tool_registry.calls == 1
-    assert app.request_client.calls == 1
+    assert runtime.stop_event.is_set()
+    assert runtime.tool_registry.calls == 1
+    assert runtime.client.calls == 1
     assert app.stop_button.config == {"text": "正在停止…", "state": "disabled"}
     assert app.root.scheduled[0][0] == 2500

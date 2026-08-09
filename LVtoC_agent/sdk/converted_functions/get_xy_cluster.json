@@ -1,0 +1,18 @@
+{
+  "vi_name": "Get XY Cluster",
+  "function_name": "Get_XY_Cluster",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\get-xy-cluster-0b3fd2b181\\vi_modules\\get_xy_cluster.py",
+  "ops": 10,
+  "params": [
+    {
+      "name": "Point.lvclass",
+      "type": "Cluster"
+    }
+  ],
+  "returns": [
+    {
+      "name": "XY Cluster",
+      "type": "Cluster"
+    }
+  ]
+}

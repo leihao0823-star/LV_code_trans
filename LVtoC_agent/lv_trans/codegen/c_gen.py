@@ -15,8 +15,8 @@ from dataclasses import replace as dc_replace
 from pathlib import Path
 
 from ..bridge.agent import TargetLanguage
-from ..ir.nodes import IrModule, IrNodeKind
-from ..ir.structure_pass import fold_structures
+from ..ir.control_flow_pass import shift_terminal_replacements
+from ..ir.nodes import IrModule, IrNodeKind, walk_ir_nodes
 from ..registry import ConvertedVI
 from ..types.naming import vi_to_function_name
 from ..types.type_system import _sanitize_name, resolve_type, terminal_to_c
@@ -359,7 +359,7 @@ class CGenerator(BaseGenerator):
         declared = {_sanitize_name(t.name) for t in module.terminals}
         declared.update(_sanitize_name(p) for p in (module.pseudo_params or []))
         body = self._lower_shift_registers(module.body)
-        return self._emit_seq(fold_structures(body), 1, declared)
+        return self._emit_seq(body, 1, declared)
 
     _SHIFT_INIT_RE = re.compile(
         r"^(reg_\w+)\s*=\s*\w+\.addShiftRegister\(\s*init\s*=\s*([^)]*?)\s*\)\s*$"
@@ -369,72 +369,137 @@ class CGenerator(BaseGenerator):
 
     @classmethod
     def _lower_shift_registers(cls, nodes):
-        """Turn advisor shift-register terminals into a scalar C accumulator.
+        """Lower canonical shift metadata recursively to scalar C assignments.
 
-        The advisor represents the right terminal as an alias (``reg.tri``),
-        reads as ``reg.tli`` and the final value as ``reg.tro``.  C needs one
-        variable initialized before the loop and assigned inside it.
+        Canonical structures declare the only terminals that may be rewritten.
+        Raw Advisor aliases remain a compatibility fallback for older IR, but a
+        ``.tri`` handle is never treated as a readable value.
         """
-        aliases: dict[str, str] = {}
 
         def text_of(node) -> str:
             if node.kind == IrNodeKind.ASSIGN:
                 return f"{node.attrs.get('target', '')}={node.attrs.get('value', '')}".strip()
             return str(node.attrs.get("text") or node.source_line or "").strip()
 
-        for node in nodes:
+        aliases: dict[str, str] = {}
+        replacements: dict[str, str] = {}
+        for node in walk_ir_nodes(nodes):
+            if node.attrs.get("role") == "structure":
+                replacements.update(shift_terminal_replacements(node))
+                for record in node.attrs.get("shift_registers") or []:
+                    if not isinstance(record, dict):
+                        continue
+                    register = str(record.get("register", "")).strip()
+                    for alias in record.get("write_aliases") or []:
+                        if register and alias:
+                            aliases[str(alias)] = register
             alias_m = cls._SHIFT_TRI_ALIAS_RE.match(text_of(node))
             if alias_m:
-                aliases[alias_m.group(1)] = alias_m.group(2)
-
-        lowered = []
-        terminal_re = re.compile(r"\b(reg_\w+)\.(?:tli|tro)\b")
-        for node in nodes:
-            original = text_of(node)
-            init_m = cls._SHIFT_INIT_RE.match(original)
+                aliases.setdefault(alias_m.group(1), alias_m.group(2))
+            init_m = cls._SHIFT_INIT_RE.match(text_of(node))
             if init_m:
-                attrs = dict(node.attrs)
-                attrs.update({"target": init_m.group(1), "value": init_m.group(2).strip() or "0"})
-                lowered.append(dc_replace(
-                    node,
-                    kind=IrNodeKind.ASSIGN,
-                    attrs=attrs,
-                    source_line=f"{init_m.group(1)} = {init_m.group(2).strip() or '0'}",
-                ))
-                continue
+                register = init_m.group(1)
+                replacements.setdefault(f"{register}.tli", register)
+                replacements.setdefault(f"{register}.tro", register)
 
-            alias_m = cls._SHIFT_TRI_ALIAS_RE.match(original)
-            if alias_m:
-                continue
+        def rewrite_text(text: str) -> str:
+            out = str(text)
+            for old, new in sorted(replacements.items(), key=lambda item: -len(item[0])):
+                out = out.replace(old, new)
+            return out
 
-            write_m = cls._SHIFT_WRITE_RE.match(original)
-            if write_m and write_m.group(2) in aliases:
-                source = terminal_re.sub(r"\1", write_m.group(1).strip())
-                reg = aliases[write_m.group(2)]
-                attrs = dict(node.attrs)
-                attrs.update({"target": reg, "value": source})
-                lowered.append(dc_replace(
-                    node,
-                    kind=IrNodeKind.ASSIGN,
-                    attrs=attrs,
-                    source_line=f"{reg} = {source}",
-                ))
-                continue
+        def rewrite_value(value):
+            if isinstance(value, str):
+                return rewrite_text(value)
+            if isinstance(value, list):
+                return [rewrite_value(item) for item in value]
+            if isinstance(value, tuple):
+                return tuple(rewrite_value(item) for item in value)
+            if isinstance(value, dict):
+                return {key: rewrite_value(item) for key, item in value.items()}
+            return value
 
-            # A write-terminal alias has no readable value; cosmetic copies
-            # and standalone terminal references must not become invalid C.
-            if node.kind == IrNodeKind.ASSIGN and str(node.attrs.get("value", "")).strip() in aliases:
-                continue
-            if re.fullmatch(r"reg_\w+\.(?:tli|tro)", original):
-                continue
+        def lower_list(current_nodes):
+            lowered = []
+            for node in current_nodes:
+                original = text_of(node)
+                children = lower_list(node.children)
 
-            attrs = {
-                key: terminal_re.sub(r"\1", value) if isinstance(value, str) else value
-                for key, value in node.attrs.items()
-            }
-            source_line = terminal_re.sub(r"\1", node.source_line) if node.source_line else None
-            lowered.append(dc_replace(node, attrs=attrs, source_line=source_line))
-        return lowered
+                init_m = cls._SHIFT_INIT_RE.match(original)
+                if init_m:
+                    register = init_m.group(1)
+                    initial = rewrite_text(init_m.group(2).strip() or "0")
+                    attrs = dict(node.attrs)
+                    attrs.update({"target": register, "value": initial})
+                    lowered.append(
+                        dc_replace(
+                            node,
+                            kind=IrNodeKind.ASSIGN,
+                            attrs=attrs,
+                            children=children,
+                            source_line=f"{register} = {initial}",
+                        )
+                    )
+                    continue
+
+                if node.attrs.get("control_flow_scaffold"):
+                    continue
+
+                if node.kind == IrNodeKind.SHIFT_REGISTER:
+                    register = str(node.attrs.get("register", "")).strip()
+                    value = rewrite_text(str(node.attrs.get("value", "")).strip())
+                    if node.attrs.get("phase") == "writeback" and register and value:
+                        attrs = dict(node.attrs)
+                        attrs.update({"target": register, "value": value})
+                        lowered.append(
+                            dc_replace(
+                                node,
+                                kind=IrNodeKind.ASSIGN,
+                                attrs=attrs,
+                                children=children,
+                                source_line=f"{register} = {value}",
+                            )
+                        )
+                    else:
+                        lowered.append(dc_replace(node, children=children))
+                    continue
+
+                alias_m = cls._SHIFT_TRI_ALIAS_RE.match(original)
+                if alias_m:
+                    continue
+
+                write_m = cls._SHIFT_WRITE_RE.match(original)
+                if write_m and write_m.group(2) in aliases:
+                    source = rewrite_text(write_m.group(1).strip())
+                    register = aliases[write_m.group(2)]
+                    attrs = dict(node.attrs)
+                    attrs.update({"target": register, "value": source})
+                    lowered.append(
+                        dc_replace(
+                            node,
+                            kind=IrNodeKind.ASSIGN,
+                            attrs=attrs,
+                            children=children,
+                            source_line=f"{register} = {source}",
+                        )
+                    )
+                    continue
+
+                # A write-terminal alias has no readable value; cosmetic copies
+                # and standalone terminal references must not become invalid C.
+                if node.kind == IrNodeKind.ASSIGN and str(node.attrs.get("value", "")).strip() in aliases:
+                    continue
+                if original in replacements:
+                    continue
+
+                attrs = rewrite_value(node.attrs)
+                source_line = rewrite_text(node.source_line) if node.source_line else None
+                lowered.append(
+                    dc_replace(node, attrs=attrs, children=children, source_line=source_line)
+                )
+            return lowered
+
+        return lower_list(nodes)
 
     def _emit_seq(self, nodes, depth: int, declared: set[str]) -> list[str]:
         """按序发射节点序列，用 indent 差维护 ``{}`` 嵌套。"""
@@ -586,7 +651,15 @@ class CGenerator(BaseGenerator):
                 if struct_type == "ForLoop":
                     head = f"{pad}for (int {var} = 0; {var} < (int)({self._expr(count)}); {var}++) {{"
                 else:
-                    head = f"{pad}while ({self._expr(condition)}) {{"
+                    # LabVIEW While Loops are post-tested: body always runs once,
+                    # then the conditional terminal is checked.  The canonical IR
+                    # condition is "continue while true", so use while(1) with a
+                    # break guard instead of a pre-tested while(condition).
+                    head = f"{pad}while (1) {{"
+                    inner = [
+                        *inner,
+                        f"{'    ' * (depth + 1)}if (!({self._expr(condition)})) break;",
+                    ]
             elif struct_type == "ForLoop":
                 head = f"{pad}{{ /* TODO: loop count unresolved (N=None): {struct_id} */"
             else:
@@ -801,10 +874,11 @@ class CGenerator(BaseGenerator):
         if node.kind == IrNodeKind.FOR:
             return [f"{pad}{self._for_header(node)}"]
         if node.kind == IrNodeKind.SHIFT_REGISTER:
-            return [
-                f"{pad}/* shift_register: {node.attrs.get('raw', '')} */",
-                f"{pad}/* → persisted in self->_state[] */",
-            ]
+            register = str(node.attrs.get("register", "")).strip()
+            value = str(node.attrs.get("value", "")).strip()
+            if node.attrs.get("phase") == "writeback" and register and value:
+                return [f"{pad}{register} = {self._expr(value)};"]
+            return [f"{pad}/* UNLOWERED shift_register: {node.source_line or ''} */"]
         if node.kind == IrNodeKind.FEEDBACK:
             return [f"{pad}/* feedback/delay: {node.attrs.get('raw', '')} */"]
         if node.kind == IrNodeKind.CALL:
