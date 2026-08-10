@@ -84,7 +84,7 @@ def merge_terminals(
 
     _ensure_connect_to_outputs(merged, pseudo)
     if ast.connector_pane_order:
-        merged = _order_by_connector_pane(merged, ast.connector_pane_order)
+        merged = _order_by_connector_pane(merged, ast.connector_pane_order, pseudo)
     return merged
 
 
@@ -405,8 +405,27 @@ def _ensure_connect_to_outputs(merged: list[Terminal], pseudo: str) -> None:
             )
 
 
-def _order_by_connector_pane(merged: list[Terminal], order: list[str]) -> list[Terminal]:
-    rank = {_normalize_key(c.replace(".t", "")): i for i, c in enumerate(order)}
+def _order_by_connector_pane(
+    merged: list[Terminal],
+    order: list[str],
+    pseudo: str = "",
+) -> list[Terminal]:
+    """
+    Order terminals by connector-pane rank while tolerating ``ctl_*`` names.
+
+    ``connectControls`` emits panel control ids (``ctl_n_delay__0_``), while
+    merged terminals are keyed by panel labels (``n delay (0)``).  Normalizing
+    each pane entry through the pseudo's ``ctl_* -> label`` mapping makes
+    numeric-suffix labels like ``n delay (0)`` match their control, so the
+    generated parameter order follows the real connector pane instead of
+    falling back to alphabetical order.
+    """
+    label_by_ctl = _label_by_ctl_from_pseudo(pseudo)
+    rank: dict[str, int] = {}
+    for index, entry in enumerate(order):
+        control = entry.strip().replace(".t", "")
+        label = label_by_ctl.get(control, control.replace("ctl_", ""))
+        rank[_normalize_key(label)] = index
 
     def sort_key(t: Terminal) -> tuple[int, int, str]:
         direction_rank = 0 if t.direction == TerminalDirection.INPUT else 1

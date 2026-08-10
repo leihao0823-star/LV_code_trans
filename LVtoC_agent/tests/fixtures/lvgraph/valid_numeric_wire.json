@@ -1,0 +1,178 @@
+{
+  "schema": "com.lvgraph.vi-graph",
+  "schema_version": "0.1.0",
+  "producer": {
+    "name": "lvgraph_sdk",
+    "version": "0.1.0",
+    "labview_version": "20.0",
+    "bitness": 32
+  },
+  "request": {
+    "vi_path": "C:\\fixtures\\Add Two.vi",
+    "options": {}
+  },
+  "ok": true,
+  "vi": {
+    "id": "vi:root",
+    "path": "C:\\fixtures\\Add Two.vi",
+    "name": "Add Two"
+  },
+  "connector_pane": [
+    {
+      "connector_index": 0,
+      "direction": "input",
+      "control_id": "control:x",
+      "terminal_id": "terminal:x",
+      "type_id": "type:dbl"
+    },
+    {
+      "connector_index": 1,
+      "direction": "output",
+      "control_id": "control:sum",
+      "terminal_id": "terminal:sum",
+      "type_id": "type:dbl"
+    }
+  ],
+  "controls": [
+    {
+      "id": "control:x",
+      "label": "x",
+      "is_indicator": false,
+      "control_type": "Numeric",
+      "terminal_ids": ["terminal:x"],
+      "type_id": "type:dbl"
+    },
+    {
+      "id": "control:sum",
+      "label": "sum",
+      "is_indicator": true,
+      "control_type": "Numeric",
+      "terminal_ids": ["terminal:sum"],
+      "type_id": "type:dbl"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "diagram:block",
+      "kind": "block_diagram"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "node:add",
+      "kind": "arithmetic",
+      "class": "Add",
+      "diagram_id": "diagram:block",
+      "terminal_ids": ["terminal:add-x", "terminal:add-y", "terminal:add-out"]
+    },
+    {
+      "id": "node:one",
+      "kind": "constant",
+      "diagram_id": "diagram:block",
+      "terminal_ids": ["terminal:one"]
+    }
+  ],
+  "terminals": [
+    {
+      "id": "terminal:x",
+      "direction": "output",
+      "owner_id": "control:x",
+      "index": 0,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:x-to-add"]
+    },
+    {
+      "id": "terminal:add-x",
+      "direction": "input",
+      "owner_id": "node:add",
+      "index": 0,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:x-to-add"]
+    },
+    {
+      "id": "terminal:one",
+      "direction": "output",
+      "owner_id": "node:one",
+      "index": 0,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:one-to-add"]
+    },
+    {
+      "id": "terminal:add-y",
+      "direction": "input",
+      "owner_id": "node:add",
+      "index": 1,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:one-to-add"]
+    },
+    {
+      "id": "terminal:add-out",
+      "direction": "output",
+      "owner_id": "node:add",
+      "index": 2,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:add-to-sum"]
+    },
+    {
+      "id": "terminal:sum",
+      "direction": "input",
+      "owner_id": "control:sum",
+      "index": 0,
+      "type_id": "type:dbl",
+      "wire_ids": ["wire:add-to-sum"]
+    }
+  ],
+  "wires": [
+    {
+      "id": "wire:x-to-add",
+      "source_terminal_id": "terminal:x",
+      "sink_terminal_ids": ["terminal:add-x"],
+      "diagram_id": "diagram:block",
+      "endpoint_complete": true
+    },
+    {
+      "id": "wire:one-to-add",
+      "source_terminal_id": "terminal:one",
+      "sink_terminal_ids": ["terminal:add-y"],
+      "diagram_id": "diagram:block",
+      "endpoint_complete": true
+    },
+    {
+      "id": "wire:add-to-sum",
+      "source_terminal_id": "terminal:add-out",
+      "sink_terminal_ids": ["terminal:sum"],
+      "diagram_id": "diagram:block",
+      "endpoint_complete": true
+    }
+  ],
+  "structures": [],
+  "frames": [],
+  "tunnels": [],
+  "shift_registers": [],
+  "subvis": [],
+  "types": [
+    {
+      "id": "type:dbl",
+      "kind": "dbl",
+      "name": "Double Precision Float"
+    }
+  ],
+  "assets": {},
+  "capabilities": {
+    "connector_pane": true,
+    "controls": true,
+    "nodes": true,
+    "terminals": true,
+    "wires": true,
+    "structures": false,
+    "shift_registers": false
+  },
+  "warnings": [],
+  "errors": [],
+  "stats": {
+    "controls": 2,
+    "nodes": 2,
+    "terminals": 6,
+    "wires": 3
+  }
+}

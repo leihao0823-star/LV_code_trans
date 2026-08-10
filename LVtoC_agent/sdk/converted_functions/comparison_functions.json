@@ -1,0 +1,90 @@
+{
+  "vi_name": "Comparison Functions",
+  "function_name": "Comparison_Functions",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\comparison-functions-03dbfb82e5\\vi_modules\\comparison_functions.py",
+  "ops": 83,
+  "params": [
+    {
+      "name": "Numeric 1",
+      "type": "I32"
+    },
+    {
+      "name": "Numeric 2",
+      "type": "I32"
+    },
+    {
+      "name": "String 1",
+      "type": "String"
+    },
+    {
+      "name": "String 2",
+      "type": "String"
+    },
+    {
+      "name": "Cluster 1",
+      "type": "Cluster"
+    },
+    {
+      "name": "Cluster 2",
+      "type": "Cluster"
+    },
+    {
+      "name": "Time Stamp",
+      "type": "Unknown"
+    },
+    {
+      "name": "Array to Array 1",
+      "type": "Array"
+    },
+    {
+      "name": "Array to Array 2",
+      "type": "Array"
+    },
+    {
+      "name": "Array",
+      "type": "Array"
+    },
+    {
+      "name": "Scalar",
+      "type": "DBL"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Numeric Result",
+      "type": "Unknown"
+    },
+    {
+      "name": "String Result",
+      "type": "String"
+    },
+    {
+      "name": "Path Result",
+      "type": "Unknown"
+    },
+    {
+      "name": "Cluster Result",
+      "type": "Cluster"
+    },
+    {
+      "name": "Refnum Result",
+      "type": "Unknown"
+    },
+    {
+      "name": "Numeric Refnum Value 1",
+      "type": "U32"
+    },
+    {
+      "name": "Numeric Refnum Value 2",
+      "type": "U32"
+    },
+    {
+      "name": "Array to Array Result",
+      "type": "Array"
+    },
+    {
+      "name": "Array to Scalar Result",
+      "type": "Array"
+    }
+  ]
+}

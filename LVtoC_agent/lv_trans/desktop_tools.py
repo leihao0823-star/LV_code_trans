@@ -10,13 +10,23 @@ import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
+from .agents import AgentCoordinator
+from .desktop.action_policy import (
+    ActionDecision,
+    AgentMode,
+    DesktopActionPolicy,
+    ToolApprovalRequest,
+)
+from .agents.contracts import AgentTaskContext, ArtifactRef, SubVIParseRequest
 from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from .common.logger import log_event
 from .common.polymorphic import instance_paths
+from .concurrency import BrokeredAdvisorClient, ComExtractionBroker
 from .parser.pseudocode_parser import PseudocodeParser
 from .pipeline.single_vi import SingleVIPipeline
+from .pipeline.subvi_cache import register_subvi_from_info
 from .sdk import SDKLibrary
 
 
@@ -258,19 +268,31 @@ def discover_existing_subvi_paths(vi_path: Path, pseudo_code: str) -> List[str]:
 class DesktopToolRegistry:
     """Tool registry with user-path authorization and deterministic execution."""
 
-    def __init__(self, output_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        output_root: Path | None = None,
+        *,
+        com_broker: ComExtractionBroker | None = None,
+        agent_mode: AgentMode | str = AgentMode.AUTO,
+        approval_callback: Optional[Callable[[ToolApprovalRequest], bool]] = None,
+    ) -> None:
         project_root = Path(__file__).resolve().parents[1]
         self.output_root = (output_root or project_root / "output" / "desktop_agent").resolve()
+        self._com_broker = com_broker or ComExtractionBroker()
+        self._owns_com_broker = com_broker is None
         self._allowed_vi_paths = set()
         self._allowed_vi_folders = set()
         self._approved_vi_paths = set()
         self._approved_vi_folders = set()
+        self._user_approvals_configured = False
         self._authorized_vi_path_values: List[str] = []
         self._authorized_vi_folder_values: List[str] = []
         self._allowed_conversion_target: str | None = None
         self._permission_mode = VI_PERMISSION_ASK
         self._auto_granted_log: List[str] = []
         self._path_resolution_log: List[str] = []
+        self.action_policy = DesktopActionPolicy(agent_mode)
+        self._approval_callback = approval_callback
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
         self._pseudo_source_cache: Dict[tuple, str] = {}
         self._subvi_info_cache: Dict[tuple, str] = {}
@@ -493,7 +515,8 @@ class DesktopToolRegistry:
 
         convert_tools = {"convert_vi", "convert_vi_folder", "convert_vi_batch"}
         schemas = self.schemas()
-        if self._allowed_conversion_target is None:
+        conversion_target = self.effective_conversion_target()
+        if conversion_target is None:
             return [
                 schema
                 for schema in schemas
@@ -509,8 +532,8 @@ class DesktopToolRegistry:
                 .get("properties", {})
                 .get("target", {})
             )
-            target["enum"] = [self._allowed_conversion_target]
-            target["default"] = self._allowed_conversion_target
+            target["enum"] = [conversion_target]
+            target["default"] = conversion_target
         return values
 
     def set_user_approved_paths(
@@ -520,6 +543,7 @@ class DesktopToolRegistry:
     ) -> None:
         """Set the current conversation's explicit local-access approvals."""
 
+        self._user_approvals_configured = True
         self._approved_vi_paths = {
             _path_key(Path(raw))
             for raw in vi_paths
@@ -570,12 +594,22 @@ class DesktopToolRegistry:
                             pass
             for raw in candidate_paths:
                 key = _path_key(Path(raw))
-                if key in self._approved_vi_paths and key not in allowed:
+                implicitly_approved = (
+                    role == "user" and not self._user_approvals_configured
+                )
+                if (
+                    key in self._approved_vi_paths or implicitly_approved
+                ) and key not in allowed:
                     allowed.add(key)
                     allowed_values.append(str(Path(raw).resolve()))
             for raw in candidate_folders:
                 key = _path_key(Path(raw))
-                if key in self._approved_vi_folders and key not in allowed_folders:
+                implicitly_approved = (
+                    role == "user" and not self._user_approvals_configured
+                )
+                if (
+                    key in self._approved_vi_folders or implicitly_approved
+                ) and key not in allowed_folders:
                     allowed_folders.add(key)
                     allowed_folder_values.append(str(Path(raw).resolve()))
         self._allowed_vi_paths = allowed
@@ -608,12 +642,51 @@ class DesktopToolRegistry:
 
         return list(self._authorized_vi_folder_values)
 
+    @property
+    def agent_mode(self) -> AgentMode:
+        return self.action_policy.mode
+
+    def effective_conversion_target(self) -> str | None:
+        return self.action_policy.effective_conversion_target(
+            self._allowed_conversion_target
+        )
+
+    def _approve_action(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+    ) -> None:
+        decision = self.action_policy.decision_for(name)
+        if decision == ActionDecision.ALLOW:
+            return
+        if decision == ActionDecision.DENY:
+            if name in self.action_policy.WRITE_TOOLS:
+                raise PermissionError(
+                    "当前 Agent 模式禁止执行转换写入操作"
+                )
+            raise PermissionError("当前 Agent 模式禁止执行工具：{}".format(name))
+        if not callable(self._approval_callback):
+            raise PermissionError("转换操作需要用户确认")
+        request = ToolApprovalRequest.create(
+            name,
+            arguments,
+            str(self.output_root),
+        )
+        if not self._approval_callback(request):
+            raise PermissionError("用户未批准转换操作")
+
     def set_stop_event(self, stop_event: object) -> None:
         self._stop_event = stop_event
         with self._active_client_lock:
             client = self._active_client
         if client is not None:
-            client.set_cancel_event(stop_event)
+            setter = getattr(client, "set_cancel_event", None)
+            if callable(setter):
+                setter(stop_event)
+
+    def close(self) -> None:
+        if self._owns_com_broker:
+            self._com_broker.close(wait=True, cancel_pending=True)
 
     def _activate_client(self, client: object) -> None:
         setter = getattr(client, "set_cancel_event", None)
@@ -641,6 +714,8 @@ class DesktopToolRegistry:
             return False
         cancel = getattr(client, "force_cancel" if force else "request_cancel", None)
         if callable(cancel):
+            if client is self._com_broker:
+                return bool(cancel(self._stop_event))
             cancel()
         return True
 
@@ -690,6 +765,9 @@ class DesktopToolRegistry:
         current: int,
         total: int,
         vi_path: Path,
+        *,
+        stage: str = "run",
+        status: str = "running",
     ) -> None:
         if not callable(self._progress_callback):
             return
@@ -701,6 +779,8 @@ class DesktopToolRegistry:
                     "vi_path": str(vi_path),
                     "current": current,
                     "total": total,
+                    "stage": stage,
+                    "status": status,
                 },
             )
         except Exception:
@@ -755,7 +835,9 @@ class DesktopToolRegistry:
             result = self._attach_dialog_summary(result, dialog_cursor)
             result = self._attach_auto_grant_summary(result, grant_cursor)
             return self._attach_path_resolution_summary(result, resolution_cursor)
-        if name in {"convert_vi", "convert_vi_folder", "convert_vi_batch"}:
+
+        requested_target: str | None = None
+        if name in self.action_policy.WRITE_TOOLS:
             if self._allowed_conversion_target is None:
                 raise PermissionError(
                     "用户本轮只授权了解析/说明 VI；未明确指定 Python 或 C，禁止自动转换"
@@ -775,6 +857,10 @@ class DesktopToolRegistry:
             if not isinstance(raw_paths, list) or not raw_paths:
                 raise ValueError("vi_paths 必须是非空 .vi 路径列表")
             path_values = [str(item) for item in raw_paths]
+            authorized_arguments: Dict[str, Any] = {"vi_paths": path_values}
+            if requested_target:
+                authorized_arguments["target"] = requested_target
+            self._approve_action(name, authorized_arguments)
             if name == "inspect_vi_batch":
                 result = self._inspect_vi_batch(path_values)
             else:
@@ -782,22 +868,33 @@ class DesktopToolRegistry:
         elif name in {"inspect_vi_folder", "convert_vi_folder"}:
             folder = self._validated_vi_folder(arguments.get("folder_path"))
             recursive = bool(arguments.get("recursive", True))
+            authorized_arguments: Dict[str, Any] = {
+                "folder_path": str(folder),
+                "recursive": recursive,
+            }
+            if requested_target:
+                authorized_arguments["target"] = requested_target
+            self._approve_action(name, authorized_arguments)
             if name == "inspect_vi_folder":
                 result = self._inspect_vi_folder(folder, recursive)
             else:
                 result = self._convert_vi_folder(
                     folder,
-                    requested_target,
+                    str(requested_target),
                     recursive,
                 )
         else:
             vi_path = self._validated_vi_path(arguments.get("vi_path"))
+            authorized_arguments = {"vi_path": str(vi_path)}
+            if requested_target:
+                authorized_arguments["target"] = requested_target
+            self._approve_action(name, authorized_arguments)
             if name == "inspect_vi":
                 result = self._inspect_vi(vi_path)
             else:
                 result = self._convert_vi(
                     vi_path,
-                    requested_target,
+                    str(requested_target),
                 )
         result = self._attach_dialog_summary(result, dialog_cursor)
         result = self._attach_auto_grant_summary(result, grant_cursor)
@@ -1302,6 +1399,45 @@ class DesktopToolRegistry:
         self._record_inspection(vi_path, payload)
         return payload
 
+    def _extract_vi_payload(
+        self,
+        vi_path: Path,
+        *,
+        trim_source: bool,
+    ) -> Dict[str, Any]:
+        self._activate_client(self._com_broker)
+        try:
+            result = self._com_broker.extract(
+                ConversionTask(
+                    vi_path=vi_path,
+                    target=TargetLanguage.PYTHON,
+                    output_dir=self.output_root,
+                    need_pic=False,
+                ),
+                cancel_event=self._stop_event,
+            )
+        finally:
+            self._release_client(self._com_broker)
+        return {
+            "tool": "inspect_vi",
+            "vi_path": str(vi_path),
+            "ok": bool(result.pseudo_code),
+            "degraded": bool(result.pseudo_code and result.errors),
+            "subvi_info": (
+                _trim_text(result.subvi_info)
+                if trim_source
+                else result.subvi_info
+            ),
+            "pseudo_code": (
+                _trim_text(result.pseudo_code)
+                if trim_source
+                else result.pseudo_code
+            ),
+            "errors": list(result.errors),
+            "error_codes": list(result.error_codes),
+            "canceled": self._stopped(),
+        }
+
     def _full_pseudo_for(self, vi_path: Path) -> str:
         """inspect 缓存里的全文伪代码；缓存未命中或失败时返回空串。"""
 
@@ -1336,16 +1472,16 @@ class DesktopToolRegistry:
         return record_path
 
     def _restart_shared_agent(self, agent: LvTransAgent, reason: str) -> bool:
-        """重启共享 agent 的 LabVIEW 会话；成功且会话有效返回 True。
-
-        批循环内某个 VI 毒化会话后调用，为后续 VI 提供干净环境。``restart_labview`` 已封装
-        taskkill + 重新 dispatch + DialogGuard 暂停；失败返回 False 让上层停止续跑。
-        """
+        """Restart a shared LabVIEW session and verify that it reconnects."""
 
         try:
             agent.client.restart_labview(reason)
-            return bool(agent.client.session_valid)
-        except Exception as exc:  # noqa: BLE001 - 重启失败不应整批崩溃
+            session_valid = getattr(agent.client, "session_valid", None)
+            if session_valid is not None:
+                return bool(session_valid)
+            connect = getattr(agent.client, "connect", None)
+            return bool(connect()) if callable(connect) else True
+        except Exception as exc:  # noqa: BLE001 - restart failure must not crash the batch
             log_event(
                 "batch restart failed: {}: {}".format(type(exc).__name__, exc),
                 level="ERROR",
@@ -1359,6 +1495,7 @@ class DesktopToolRegistry:
         *,
         records_dir: Path,
         progress_tool: str = "inspect_vi_batch",
+        progress_stage: str = "extract",
     ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
         """对显式 VI 路径列表跑 inspect：共享热会话 + 重启续跑 + 全文落盘 + 大纲。
 
@@ -1378,7 +1515,13 @@ class DesktopToolRegistry:
             if self._stopped():
                 break
             vi_path = vi_paths[index]
-            self._progress(progress_tool, index + 1, total, vi_path)
+            self._progress(
+                progress_tool,
+                index + 1,
+                total,
+                vi_path,
+                stage=progress_stage,
+            )
             retried = False
             # 内层循环：COM 超时/阻塞属于会话性故障（文件本身没问题）→ 重启会话后重试本 VI 一次；
             # 再不稳或重启预算耗尽才放弃本 VI。避免把真实文件误判为永久不可读。
@@ -1472,6 +1615,75 @@ class DesktopToolRegistry:
                 failed += 1
         return summaries, succeeded, degraded, failed, labview_unstable
 
+    def _parse_extract_records(
+        self,
+        summaries: List[Dict[str, Any]],
+        *,
+        batch_dir: Path,
+        run_id: str,
+        progress_tool: str,
+    ) -> tuple[List[Any], Any, Path]:
+        """Parse all successful extraction artifacts before publication."""
+
+        parse_requests: List[SubVIParseRequest] = []
+        for index, summary in enumerate(summaries):
+            record_file = str(summary.get("record_file") or "")
+            if not summary.get("ok") or not record_file:
+                continue
+            vi_path = Path(str(summary["vi_path"]))
+            safe_stem = (
+                re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_")
+                or "vi"
+            )
+            parse_requests.append(
+                SubVIParseRequest(
+                    context=AgentTaskContext(
+                        run_id=run_id,
+                        task_id="{:05d}-{}".format(index + 1, safe_stem),
+                        output_root=str(batch_dir / "agents"),
+                        execution_mode="auto",
+                    ),
+                    vi_path=str(vi_path),
+                    extraction_artifact=ArtifactRef.from_path(
+                        Path(record_file),
+                        schema="lv-trans.desktop.extract",
+                    ),
+                )
+            )
+
+        coordinator = AgentCoordinator(batch_dir / "agents")
+        # The desktop LabVIEW host runs under Windows with Tk/COM threads already
+        # live; spawning a process pool afterwards can trigger a native 0x80000003
+        # during interpreter GC. WorkerPoolConfig keeps "auto" mode synchronous on
+        # Windows for exactly this reason, so the desktop path never pools.
+        parse_results, aggregate = coordinator.parse_subvis(
+            parse_requests,
+            stop_event=self._stop_event,
+            execution_mode="auto",
+            on_progress=lambda current, total, value: self._progress(
+                progress_tool,
+                current,
+                total,
+                Path(value.vi_path),
+                stage="parse",
+                status=value.status.value,
+            ),
+        )
+        parse_report_path = batch_dir / "agent_parse_report.json"
+        parse_report_path.write_text(
+            json.dumps(
+                {
+                    "aggregate": aggregate.to_dict(),
+                    "results": [value.to_dict() for value in parse_results],
+                },
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+        return parse_results, aggregate, parse_report_path
+
     def _inspect_vi_folder(self, folder: Path, recursive: bool) -> Dict[str, Any]:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         batch_dir = self.output_root / "folder_{}_{}".format(
@@ -1481,40 +1693,79 @@ class DesktopToolRegistry:
         records_dir = batch_dir / "extract"
         records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
-        # 整批共享一个热 COM 会话：降低 dispatch/CoInitialize 抖动，遇崩在批引擎内重启续跑。
         agent = LvTransAgent()
         self._activate_client(agent.client)
         try:
-            summaries, succeeded, degraded, failed, labview_unstable = (
+            summaries, succeeded, _degraded, failed, labview_unstable = (
                 self._inspect_vi_paths(
                     vi_paths,
                     agent,
                     records_dir=records_dir,
                     progress_tool="inspect_vi_folder",
+                    progress_stage="extract",
                 )
             )
         finally:
             self._release_client(agent.client)
             agent.client.close()
+
+        parse_results, aggregate, parse_report_path = self._parse_extract_records(
+            summaries,
+            batch_dir=batch_dir,
+            run_id=stamp,
+            progress_tool="inspect_vi_folder",
+        )
+        parse_by_path = {
+            _path_key(Path(value.vi_path)): value for value in parse_results
+        }
+        for summary in summaries:
+            parsed = parse_by_path.get(_path_key(Path(summary["vi_path"])))
+            if parsed is None:
+                continue
+            summary["agent_parse"] = {
+                "status": parsed.status.value,
+                "ast_ops": parsed.ast_operations,
+                "dependencies": list(parsed.dependencies),
+                "ir_hash": parsed.ir_hash,
+                "ir_file": parsed.ir_artifact.path if parsed.ir_artifact else "",
+                "summary_file": (
+                    parsed.summary_artifact.path if parsed.summary_artifact else ""
+                ),
+                "diagnostics": [
+                    diagnostic.message for diagnostic in parsed.diagnostics[:3]
+                ],
+            }
+            if parsed.status.value != "succeeded":
+                summary["degraded"] = bool(summary.get("ok"))
+
+        degraded = sum(
+            1 for value in summaries if value.get("ok") and value.get("degraded")
+        )
+        parse_failed = sum(
+            1
+            for value in parse_results
+            if value.status.value not in {"succeeded", "canceled"}
+        )
         report = {
             "tool": "inspect_vi_folder",
             "folder_path": str(folder),
             "recursive": recursive,
-            "ok": failed == 0 and not self._stopped(),
-            "degraded": degraded > 0 or failed > 0,
-            "canceled": self._stopped(),
+            "ok": failed == 0 and parse_failed == 0 and not self._stopped(),
+            "degraded": degraded > 0 or failed > 0 or parse_failed > 0,
+            "canceled": self._stopped() or aggregate.canceled > 0,
             "total_files": len(vi_paths),
             "processed_files": len(summaries),
             "succeeded": succeeded,
             "degraded_files": degraded,
             "failed": failed,
+            "parse_failed": parse_failed,
+            "parallelism": aggregate.usage.get("parallelism", {}),
+            "agent_report_file": str(parse_report_path),
             "results": summaries,
             "batch_dir": str(batch_dir),
             "labview_circuit_open": labview_unstable,
         }
         if labview_unstable:
-            # 顶层暴露不稳定信号，让 desktop_client.execute_turn_tool 的断路器在后续
-            # 工具调用上跳过（labview_instability_reason 只读顶层 error_codes/errors）。
             report["error_codes"] = ["COM_TIMEOUT"]
             report["errors"] = [
                 "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
@@ -1760,6 +2011,10 @@ class DesktopToolRegistry:
         vi_path: Path,
         target: str,
         agent: LvTransAgent | None = None,
+        *,
+        pseudo: str | None = None,
+        subvi_info: str | None = None,
+        sdk: SDKLibrary | None = None,
     ) -> Dict[str, Any]:
         normalized_target = target.strip().lower()
         if normalized_target not in {"python", "c"}:
@@ -1772,7 +2027,7 @@ class DesktopToolRegistry:
         owns_agent = agent is None
         pipeline = SingleVIPipeline(
             output_dir=output_dir,
-            sdk=self._sdk,          # 共享 SDK：复用本会话/缓存里已转换 VI 的签名
+            sdk=sdk or self._sdk,
             agent=agent,
             use_ai=None,            # 跟随 ai_config.json（而非强制关闭）
             use_llm_codegen=True,   # AI 启用时优先用 LLM 生成可读代码
@@ -1786,11 +2041,13 @@ class DesktopToolRegistry:
         try:
             run_kwargs: Dict[str, Any] = dict(
                 use_fixture=False,
+                pseudo=pseudo,
+                subvi_info=subvi_info,
                 run_exec=False,
                 export_ir=True,
                 emit_c=normalized_target == "c",
             )
-            if cached_extract is not None:
+            if cached_extract is not None and pseudo is None:
                 run_kwargs["pseudo"], run_kwargs["subvi_info"] = cached_extract
             result = pipeline.run(vi_path, **run_kwargs)
         finally:
@@ -1839,6 +2096,12 @@ class DesktopToolRegistry:
         target: str,
         *,
         progress_tool: str = "convert_vi_batch",
+        progress_stage: str = "generate",
+        prepared_payloads: Optional[Dict[str, Dict[str, Any]]] = None,
+        shared_sdk: SDKLibrary | None = None,
+        parse_by_path: Optional[Dict[str, Any]] = None,
+        record_by_path: Optional[Dict[str, str]] = None,
+        restart_limit: int | None = None,
     ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
         """对显式 VI 路径列表跑 convert：共享热会话 + 重启续跑。
 
@@ -1850,7 +2113,11 @@ class DesktopToolRegistry:
         results: List[Dict[str, Any]] = []
         succeeded = degraded = failed = 0
         restarts_used = 0
-        max_restarts = _batch_max_restarts()
+        max_restarts = (
+            _batch_max_restarts()
+            if restart_limit is None
+            else max(0, int(restart_limit))
+        )
         labview_unstable = False
         total = len(vi_paths)
         index = 0
@@ -1858,12 +2125,33 @@ class DesktopToolRegistry:
             if self._stopped():
                 break
             vi_path = vi_paths[index]
-            self._progress(progress_tool, index + 1, total, vi_path)
+            self._progress(
+                progress_tool,
+                index + 1,
+                total,
+                vi_path,
+                stage=progress_stage,
+            )
             retried = False
             # 内层循环：COM 超时/阻塞属于会话性故障 → 重启会话后重试本 VI 一次再放弃。
             while True:
                 try:
-                    value = self._convert_vi(vi_path, target, agent=agent)
+                    path_key = _path_key(vi_path)
+                    convert_kwargs: Dict[str, Any] = {}
+                    if prepared_payloads is not None:
+                        prepared = prepared_payloads.get(path_key, {})
+                        convert_kwargs.update(
+                            pseudo=str(prepared.get("pseudo_code", "")),
+                            subvi_info=str(prepared.get("subvi_info", "")),
+                        )
+                    if shared_sdk is not None:
+                        convert_kwargs["sdk"] = shared_sdk
+                    value = self._convert_vi(
+                        vi_path,
+                        target,
+                        agent=agent,
+                        **convert_kwargs,
+                    )
                     validation = value.get("validation", {})
                     summary = {
                         "vi_path": str(vi_path),
@@ -1879,6 +2167,23 @@ class DesktopToolRegistry:
                         "error_codes": list(value.get("error_codes", [])),
                         "warnings": list(value.get("warnings", [])),
                     }
+                    if record_by_path is not None:
+                        summary["record_file"] = record_by_path.get(path_key, "")
+                    parsed = (
+                        parse_by_path.get(path_key)
+                        if parse_by_path is not None
+                        else None
+                    )
+                    if parsed is not None:
+                        summary.update(
+                            parse_status=parsed.status.value,
+                            ir_hash=parsed.ir_hash,
+                            ir_file=(
+                                parsed.ir_artifact.path
+                                if parsed.ir_artifact
+                                else ""
+                            ),
+                        )
                 except Exception as exc:
                     summary = {
                         "vi_path": str(vi_path),
@@ -1933,6 +2238,141 @@ class DesktopToolRegistry:
                 failed += 1
         return results, succeeded, degraded, failed, labview_unstable
 
+    def _preextract_conversion_paths(
+        self,
+        vi_paths: List[Path],
+        *,
+        records_dir: Path,
+        progress_tool: str,
+    ) -> tuple[
+        List[Dict[str, Any]],
+        Dict[str, Dict[str, Any]],
+        Dict[str, str],
+        bool,
+        int,
+    ]:
+        """Extract every folder VI before parsing or publishing generated code."""
+
+        summaries: List[Dict[str, Any]] = []
+        payload_by_path: Dict[str, Dict[str, Any]] = {}
+        record_by_path: Dict[str, str] = {}
+        restarts_used = 0
+        max_restarts = _batch_max_restarts()
+        labview_unstable = False
+        broker_agent = LvTransAgent(BrokeredAdvisorClient(self._com_broker))
+        total = len(vi_paths)
+        index = 0
+        while index < total:
+            if self._stopped():
+                break
+            vi_path = vi_paths[index]
+            self._progress(
+                progress_tool,
+                index + 1,
+                total,
+                vi_path,
+                stage="extract",
+            )
+            retried = False
+            while True:
+                try:
+                    payload = self._extract_vi_payload(
+                        vi_path,
+                        trim_source=False,
+                    )
+                except Exception as exc:  # noqa: BLE001 - one VI must not abort the folder
+                    payload = {
+                        "tool": "inspect_vi",
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "subvi_info": "",
+                        "pseudo_code": "",
+                        "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                        "error_codes": [],
+                    }
+                if payload.get("ok") or not _labview_instability_in_result(payload):
+                    break
+                if retried:
+                    break
+                if restarts_used >= max_restarts:
+                    labview_unstable = True
+                    break
+                reason = "folder preextract instability: {}".format(
+                    ",".join(payload.get("error_codes", [])) or "COM_TIMEOUT"
+                )
+                if not self._restart_shared_agent(broker_agent, reason):
+                    labview_unstable = True
+                    break
+                restarts_used += 1
+                retried = True
+
+            safe_stem = (
+                re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_")
+                or "vi"
+            )
+            record_path = records_dir / "{:05d}_{}.json".format(
+                index + 1,
+                safe_stem,
+            )
+            record_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+            path_key = _path_key(vi_path)
+            payload_by_path[path_key] = payload
+            record_by_path[path_key] = str(record_path)
+            summaries.append(
+                {
+                    "vi_path": str(vi_path),
+                    "ok": bool(payload.get("ok")),
+                    "degraded": bool(payload.get("degraded")),
+                    "pseudo_chars": len(str(payload.get("pseudo_code", ""))),
+                    "subvi_info_chars": len(str(payload.get("subvi_info", ""))),
+                    "pseudo_preview": _trim_text(
+                        str(payload.get("pseudo_code", "")),
+                        limit=1200,
+                    ),
+                    "errors": list(payload.get("errors", [])),
+                    "error_codes": list(payload.get("error_codes", [])),
+                    "transient": (
+                        not payload.get("ok")
+                        and _labview_instability_in_result(payload)
+                    ),
+                    "record_file": str(record_path),
+                }
+            )
+            index += 1
+            if labview_unstable:
+                break
+
+        if labview_unstable:
+            for vi_path in vi_paths[index:]:
+                summaries.append(
+                    {
+                        "vi_path": str(vi_path),
+                        "ok": False,
+                        "degraded": False,
+                        "pseudo_chars": 0,
+                        "subvi_info_chars": 0,
+                        "pseudo_preview": "",
+                        "errors": [
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
+                        ],
+                        "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "transient": True,
+                        "record_file": "",
+                        "skipped_due_to_labview_instability": True,
+                    }
+                )
+        return (
+            summaries,
+            payload_by_path,
+            record_by_path,
+            labview_unstable,
+            restarts_used,
+        )
+
     def _convert_vi_folder(
         self,
         folder: Path,
@@ -1947,23 +2387,124 @@ class DesktopToolRegistry:
             re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
             stamp,
         )
-        batch_dir.mkdir(parents=True, exist_ok=True)
+        records_dir = batch_dir / "extract"
+        records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
-        # 整批共享一个热 COM 会话；遇崩在批引擎内重启续跑。
-        agent = LvTransAgent()
-        self._activate_client(agent.client)
-        try:
-            results, succeeded, degraded, failed, labview_unstable = (
-                self._convert_vi_paths(
-                    vi_paths,
-                    agent,
-                    normalized_target,
-                    progress_tool="convert_vi_folder",
-                )
+        (
+            extraction_summaries,
+            payload_by_path,
+            record_by_path,
+            extraction_unstable,
+            extraction_restarts,
+        ) = self._preextract_conversion_paths(
+            vi_paths,
+            records_dir=records_dir,
+            progress_tool="convert_vi_folder",
+        )
+        parse_results, aggregate, parse_report_path = self._parse_extract_records(
+            extraction_summaries,
+            batch_dir=batch_dir,
+            run_id=stamp,
+            progress_tool="convert_vi_folder",
+        )
+        parse_by_path = {
+            _path_key(Path(value.vi_path)): value for value in parse_results
+        }
+
+        shared_sdk = self._sdk
+        for path_key, payload in payload_by_path.items():
+            if not payload.get("ok"):
+                continue
+            register_subvi_from_info(
+                shared_sdk,
+                str(Path(str(payload.get("vi_path") or path_key))),
+                str(payload.get("subvi_info", "")),
             )
-        finally:
-            self._release_client(agent.client)
-            agent.client.close()
+
+        terminal_by_path: Dict[str, Dict[str, Any]] = {}
+        generation_paths: List[Path] = []
+        for summary in extraction_summaries:
+            vi_path = Path(str(summary["vi_path"]))
+            path_key = _path_key(vi_path)
+            parsed = parse_by_path.get(path_key)
+            parse_status = parsed.status.value if parsed is not None else "skipped"
+            if not summary.get("ok"):
+                terminal_by_path[path_key] = {
+                    "vi_path": str(vi_path),
+                    "ok": False,
+                    "degraded": False,
+                    "record_file": str(summary.get("record_file", "")),
+                    "parse_status": parse_status,
+                    "errors": list(summary.get("errors", [])),
+                    "error_codes": list(summary.get("error_codes", [])),
+                    "warnings": [],
+                    "transient": bool(summary.get("transient")),
+                }
+            elif parsed is None or parsed.status.value != "succeeded":
+                terminal_by_path[path_key] = {
+                    "vi_path": str(vi_path),
+                    "ok": False,
+                    "degraded": False,
+                    "record_file": str(summary.get("record_file", "")),
+                    "parse_status": parse_status,
+                    "errors": [
+                        diagnostic.message
+                        for diagnostic in (parsed.diagnostics if parsed else [])[:3]
+                    ]
+                    or ["pure-Python parse did not complete"],
+                    "error_codes": [],
+                    "warnings": [],
+                    "transient": False,
+                }
+            else:
+                generation_paths.append(vi_path)
+
+        generation_unstable = False
+        if generation_paths:
+            broker_client = BrokeredAdvisorClient(self._com_broker)
+            agent = LvTransAgent(broker_client)
+            remaining_restarts = max(
+                0,
+                _batch_max_restarts() - extraction_restarts,
+            )
+            self._activate_client(broker_client)
+            try:
+                generated, _succeeded, _degraded, _failed, generation_unstable = (
+                    self._convert_vi_paths(
+                        generation_paths,
+                        agent,
+                        normalized_target,
+                        progress_tool="convert_vi_folder",
+                        progress_stage="generate",
+                        prepared_payloads=payload_by_path,
+                        shared_sdk=shared_sdk,
+                        parse_by_path=parse_by_path,
+                        record_by_path=record_by_path,
+                        restart_limit=remaining_restarts,
+                    )
+                )
+            finally:
+                self._release_client(broker_client)
+                broker_client.close()
+            for summary in generated:
+                terminal_by_path[_path_key(Path(summary["vi_path"]))] = summary
+
+        results = [
+            terminal_by_path[_path_key(vi_path)]
+            for vi_path in vi_paths
+            if _path_key(vi_path) in terminal_by_path
+        ]
+        succeeded = sum(1 for value in results if value.get("ok"))
+        degraded = sum(
+            1 for value in results if value.get("ok") and value.get("degraded")
+        )
+        failed = sum(1 for value in results if not value.get("ok"))
+        parse_failed = sum(
+            1
+            for value in parse_results
+            if value.status.value not in {"succeeded", "canceled"}
+        )
+        labview_unstable = extraction_unstable or generation_unstable
         report = {
             "tool": "convert_vi_folder",
             "folder_path": str(folder),
@@ -1971,12 +2512,15 @@ class DesktopToolRegistry:
             "recursive": recursive,
             "ok": failed == 0 and not self._stopped(),
             "degraded": degraded > 0 or failed > 0,
-            "canceled": self._stopped(),
+            "canceled": self._stopped() or aggregate.canceled > 0,
             "total_files": len(vi_paths),
             "processed_files": len(results),
             "succeeded": succeeded,
             "degraded_files": degraded,
             "failed": failed,
+            "parse_failed": parse_failed,
+            "parallelism": aggregate.usage.get("parallelism", {}),
+            "agent_report_file": str(parse_report_path),
             "results": results,
             "batch_dir": str(batch_dir),
             "labview_circuit_open": labview_unstable,

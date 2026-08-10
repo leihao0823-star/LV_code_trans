@@ -1,0 +1,38 @@
+{
+  "vi_name": "Concatenate Strings",
+  "function_name": "Concatenate_Strings",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\concatenate-strings-ffc8d5105d\\vi_modules\\concatenate_strings.py",
+  "ops": 22,
+  "params": [
+    {
+      "name": "String 1",
+      "type": "String"
+    },
+    {
+      "name": "String 2",
+      "type": "String"
+    },
+    {
+      "name": "String 3",
+      "type": "String"
+    },
+    {
+      "name": "Array",
+      "type": "Array"
+    },
+    {
+      "name": "String",
+      "type": "String"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Concatenated String",
+      "type": "String"
+    },
+    {
+      "name": "Concatenated Array",
+      "type": "String"
+    }
+  ]
+}

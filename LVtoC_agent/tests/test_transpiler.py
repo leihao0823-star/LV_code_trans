@@ -1173,7 +1173,11 @@ def test_while_end_terminal_emits_real_c_condition():
         "        value = 1\n"
     )
     assert "TODO: while-loop stop condition unresolved" not in src
-    assert "while (!(stop)) {" in src
+    # LabVIEW While Loops are post-tested: the body always runs at least once,
+    # then the conditional terminal is evaluated. Lower to while(1) with a
+    # break guard instead of a pre-tested while(condition).
+    assert "while (1) {" in src
+    assert "if (!(!(stop))) break;" in src
     assert "WhileLoop_2.End" not in src
 
 
@@ -2780,7 +2784,11 @@ def ExplicitWhile(keep_going):
 """,
         name="ExplicitWhile",
     )
-    assert "while keep_going:" in explicit
+    # LabVIEW While Loops are post-tested, so an explicit condition lowers to
+    # while True + a break guard rather than a pre-tested while condition:.
+    assert "while True:" in explicit
+    assert "if not (keep_going):" in explicit
+    assert "break" in explicit
 
     unresolved = _generate(
         """\
@@ -2816,7 +2824,12 @@ def StopAfterOne(stop):
         name="StopAfterOne",
     )
 
-    assert "while not (stop):" in source
+    # Post-tested lowering: while True + break guard. The End terminal carries
+    # a stop condition already normalized to "continue while true", so the guard
+    # is the double-negation of that continuation expression.
+    assert "while True:" in source
+    assert "if not (not (stop)):" in source
+    assert "break" in source
     assert "reg_3 = next_value" in source
     assert "cosmetic_copy" not in source
     assert not any(line.strip() == "reg_3" for line in source.splitlines())

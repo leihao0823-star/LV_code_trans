@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
-from .raw_parser import AdvisorSource, RawAdvisorOutput
+from .raw_parser import RawAdvisorOutput
 
 
 @dataclass
@@ -20,7 +19,7 @@ class InternalFormat:
     source: str = "unknown"  # AdvisorSource value — for debug / version forks
     diagram_image: str | None = None
     terminal_image: str | None = None
-    compat_version: int = 1  # bump when normalizer semantics change
+    compat_version: int = 2  # connector parsing and evidence-preserving pseudo cleanup
 
 
 def normalize_advisor_output(raw: RawAdvisorOutput) -> InternalFormat:
@@ -40,30 +39,35 @@ def normalize_advisor_output(raw: RawAdvisorOutput) -> InternalFormat:
 
 
 def _normalize_pseudo(text: str) -> str:
-    text = text.replace("\r\n", "\n")
-    text = re.sub(r"^\s*#.*$", "", text, flags=re.MULTILINE)
-    return text.strip()
+    """Normalize newlines without discarding Advisor provenance/directives.
+
+    Parser and lowering stages already ignore comment-only lines.  Keeping them
+    here preserves standalone ``#BASE_PATH`` directives and extraction evidence
+    for later compatibility routing and regression fixtures.
+    """
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    return "\n".join(line.rstrip() for line in lines).strip()
 
 
 def _normalize_subvi_info(text: str) -> str:
-    text = text.replace("\r\n", "\n")
-    text = re.sub(r"InputOutput", "Input/Output", text, flags=re.IGNORECASE)
-    return text.strip()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # parse_interface accepts both spellings; canonicalize the legacy compact form
+    # so persisted compatibility artifacts remain human-readable.
+    return text.replace("InputOutput", "Input/Output").strip()
 
 
 def _extract_connector_pane(subvi_info: str) -> list[dict]:
-    pane: list[dict] = []
-    for line in subvi_info.splitlines():
-        m = re.match(
-            r"^(Input|Output|Input/Output|In|Out|IO)\s*[:：]?\s*"
-            r"([A-Za-z0-9_\s]+?)(?:\s*[\(\[]\s*([A-Za-z0-9_\s]+)\s*[\)\]])?",
-            line.strip(),
-            re.IGNORECASE,
-        )
-        if m:
-            pane.append({
-                "direction": m.group(1).lower(),
-                "name": m.group(2).strip(),
-                "type": (m.group(3) or "Unknown").strip(),
-            })
-    return pane
+    """Project the shared interface parser back to the compat dict contract."""
+
+    # Local import avoids a package-initialization cycle through semantic.document.
+    from ..graph.interface_parser import parse_interface
+
+    return [
+        {
+            "direction": terminal.direction.value,
+            "name": terminal.name,
+            "type": terminal.lv_type.kind.value,
+        }
+        for terminal in parse_interface(subvi_info).terminals
+    ]

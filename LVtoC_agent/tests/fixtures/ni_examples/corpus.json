@@ -1,0 +1,220 @@
+{
+  "version": 1,
+  "description": "Curated NI LabVIEW 2020 examples for serial Advisor validation.",
+  "samples": [
+    {
+      "relative_path": "Controls and Indicators/XControls/Dual Mode Thermometer/C to F.vi",
+      "name": "C to F.vi",
+      "tier": 0,
+      "category": "numeric",
+      "expected_capability": "convert_and_compare",
+      "behavior": {
+        "function": "C_to_F",
+        "outputs": ["Fahrenheit"],
+        "timeout_seconds": 30.0,
+        "rel_tol": 0.0,
+        "abs_tol": 1e-12,
+        "cases": [
+          {"Celsius": -40.0},
+          {"Celsius": 0.0},
+          {"Celsius": 37.0},
+          {"Celsius": 100.0}
+        ]
+      }
+    },
+    {
+      "relative_path": "Numerics/Numeric Functions.vi",
+      "name": "Numeric Functions.vi",
+      "tier": 0,
+      "category": "numeric",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Arrays/Build Array.vi",
+      "name": "Build Array.vi",
+      "tier": 0,
+      "category": "array",
+      "expected_capability": "convert"
+    },
+    {
+      "relative_path": "Arrays/Replace Array Elements.vi",
+      "name": "Replace Array Elements.vi",
+      "tier": 0,
+      "category": "array",
+      "expected_capability": "convert_and_compare",
+      "behavior": {
+        "function": "Replace_Array_Elements",
+        "outputs": [
+          "Case 1 - Replace One Element in 1D Array",
+          "Case 2 - Replace One Element in 2D Array",
+          "Case 3 - Replace One Row in 2D Array",
+          "Case 4 - Replace One Column in 2D Array"
+        ],
+        "timeout_seconds": 30.0,
+        "rel_tol": 0.0,
+        "abs_tol": 1e-12,
+        "cases": [
+          {
+            "Original 1D Array": [100.0, 101.0, 102.0, 103.0],
+            "Original 2D Array": [
+              [0.0, 1.0, 2.0, 3.0],
+              [4.0, 5.0, 6.0, 7.0],
+              [8.0, 9.0, 10.0, 11.0],
+              [12.0, 13.0, 14.0, 15.0]
+            ],
+            "New Element": 9.99,
+            "Element Index": 1,
+            "Row Index": 2,
+            "Column Index": 3
+          }
+        ]
+      }
+    },
+    {
+      "relative_path": "Booleans/Boolean Functions.vi",
+      "name": "Boolean Functions.vi",
+      "tier": 0,
+      "category": "boolean",
+      "expected_capability": "convert"
+    },
+    {
+      "relative_path": "Comparison/Comparison Functions.vi",
+      "name": "Comparison Functions.vi",
+      "tier": 0,
+      "category": "comparison",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Arrays/Array to Spreadsheet String.vi",
+      "name": "Array to Spreadsheet String.vi",
+      "tier": 0,
+      "category": "string_path",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Strings/String Length.vi",
+      "name": "String Length.vi",
+      "tier": 0,
+      "category": "string_path",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Object-Oriented Programming/Graphics/Point/Get XY Cluster.vi",
+      "name": "Get XY Cluster.vi",
+      "tier": 0,
+      "category": "cluster",
+      "expected_capability": "convert"
+    },
+    {
+      "relative_path": "Waveform/Waveform - Get Time Array.vi",
+      "name": "Waveform - Get Time Array.vi",
+      "tier": 0,
+      "category": "file_io_waveform",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Waveform/Waveform - Create.vi",
+      "name": "Waveform - Create.vi",
+      "tier": 0,
+      "category": "file_io_waveform",
+      "expected_capability": "convert"
+    },
+    {
+      "relative_path": "Structures/Case Structure/Case Structure - Selector Data Types.vi",
+      "name": "Case Structure - Selector Data Types.vi",
+      "tier": 1,
+      "category": "control_flow",
+      "expected_capability": "convert"
+    },
+    {
+      "relative_path": "Structures/Parallel For Loop/Parallel For Loop Reduction.vi",
+      "name": "Parallel For Loop Reduction.vi",
+      "tier": 1,
+      "category": "control_flow",
+      "expected_capability": "convert_and_compare",
+      "behavior": {
+        "function": "Parallel_For_Loop_Reduction",
+        "outputs": ["Sums Match"],
+        "timeout_seconds": 30.0,
+        "rel_tol": 0.0,
+        "abs_tol": 1e-12,
+        "cases": [
+          {
+            "Array": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "Tolerance": 1e-06
+          }
+        ]
+      }
+    },
+    {
+      "relative_path": "Structures/Shift Registers and Tunnels/Running Average with Shift Registers.vi",
+      "name": "Running Average with Shift Registers.vi",
+      "tier": 1,
+      "category": "state",
+      "expected_capability": "shift_register_or_honest_degrade"
+    },
+    {
+      "relative_path": "control/PID/subVIs/Shift Register Delay.vi",
+      "name": "Shift Register Delay.vi",
+      "tier": 1,
+      "category": "state",
+      "expected_capability": "shift_register_or_honest_degrade"
+    },
+    {
+      "relative_path": "Application Control/VI Scripting/Structures/VI Scripting with Structures - For Loop.vi",
+      "name": "VI Scripting with Structures - For Loop.vi",
+      "tier": 2,
+      "category": "application_control_scripting",
+      "expected_capability": "honest_degrade"
+    },
+    {
+      "relative_path": "Strings/Concatenate Strings.vi",
+      "name": "Concatenate Strings.vi",
+      "tier": 0,
+      "category": "string_path",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Arrays/Separate Array Values.vi",
+      "name": "Separate Array Values.vi",
+      "tier": 0,
+      "category": "array",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Arrays/Array to Cluster.vi",
+      "name": "Array to Cluster.vi",
+      "tier": 0,
+      "category": "cluster",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Collections/Map Collection - Word Counting.vi",
+      "name": "Map Collection - Word Counting.vi",
+      "tier": 1,
+      "category": "collections",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Collections/Set Collection - Word Counting.vi",
+      "name": "Set Collection - Word Counting.vi",
+      "tier": 1,
+      "category": "collections",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Application Control/VI Scripting/Structures/VI Scripting with Structures - While Loop.vi",
+      "name": "VI Scripting with Structures - While Loop.vi",
+      "tier": 1,
+      "category": "control_flow",
+      "expected_capability": "convert_or_honest_degrade"
+    },
+    {
+      "relative_path": "Application Control/VI Scripting/Selected Objects and the Clipboard/Using the VI Activation Event for VI Scripting.vi",
+      "name": "Using the VI Activation Event for VI Scripting.vi",
+      "tier": 2,
+      "category": "application_control_scripting",
+      "expected_capability": "honest_degrade"
+    }
+  ]
+}

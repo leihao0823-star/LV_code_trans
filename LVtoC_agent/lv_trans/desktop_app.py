@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import queue
 import threading
 import time
 import uuid
+from concurrent.futures import CancelledError
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -13,12 +16,26 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from .concurrency import ComExtractionBroker
+from .desktop import (
+    BUSY_STATUSES,
+    AgentMode,
+    ConversationPersistenceWriter,
+    ConversationRuntime,
+    DesktopEvent,
+    DesktopRequestScheduler,
+    ToolApprovalRequest,
+    prepare_message_text_cancellable,
+)
+from .desktop.ui_components import AgentControlBar
 from .desktop_client import (
     CompatibleChatClient,
     MODEL_PROVIDER_PRESETS,
     ModelSettings,
     approval_candidate_vi_paths,
+    apply_known_model,
     canonical_provider_base_url,
+    display_model_name,
     load_conversations,
     model_provider_preset,
     normalize_model_provider,
@@ -29,7 +46,12 @@ from .desktop_client import (
     upsert_persisted_tool_memory,
 )
 from .common.logger import log_event, set_log_file
-from .desktop_drop import TkFileDrop, discover_vi_files, merge_attachments
+from .desktop_drop import (
+    TkFileDrop,
+    count_vi_files,
+    merge_attachments,
+    normalized_path_key,
+)
 from .desktop_runtime import desktop_runtime_problem
 from .desktop_tools import DesktopToolRegistry, extract_vi_paths
 
@@ -262,6 +284,13 @@ class ViPermissionDialog(tk.Toplevel):
         return self.result or (False, self.initial_mode)
 
 
+def _nonnegative_int(value: object) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 class SettingsDialog(tk.Toplevel):
     def __init__(
         self,
@@ -296,6 +325,8 @@ class SettingsDialog(tk.Toplevel):
         self.max_input_chars = tk.StringVar(value=str(settings.max_input_chars))
         self.thinking_enabled = tk.BooleanVar(value=settings.thinking_enabled)
         self.show_thinking = tk.BooleanVar(value=settings.show_thinking)
+        self._agent_mode = settings.agent_mode
+        self._reasoning_effort = settings.reasoning_effort
         self._existing_api_key = settings.api_key
 
         head = tk.Frame(self, bg=WHITE)
@@ -523,8 +554,14 @@ class SettingsDialog(tk.Toplevel):
             max_input_chars=max_input_chars,
             thinking_enabled=bool(self.thinking_enabled.get()),
             show_thinking=bool(self.show_thinking.get()),
+            agent_mode=self._agent_mode,
+            reasoning_effort=self._reasoning_effort,
             system_prompt=self.prompt.get("1.0", "end-1c").strip(),
         )
+        try:
+            apply_known_model(settings, settings.model)
+        except ValueError:
+            pass
         try:
             settings.save_local()
         except (OSError, RuntimeError) as exc:
@@ -650,29 +687,40 @@ class LVAgentDesktop:
         self.root.minsize(940, 640)
 
         self.settings = ModelSettings.load()
-        self.tool_registry = DesktopToolRegistry()
+        self.conversation_lock = threading.RLock()
+        self.com_broker = ComExtractionBroker()
+        self.request_scheduler = DesktopRequestScheduler(max_concurrent=3)
+        self.io_scheduler = DesktopRequestScheduler(max_concurrent=2)
+        self._closing = False
         # No console in the packaged app: without a file sink, access grants and
-        # the last event before a hang are both lost.
+        # the last event before a hang are both lost. Borrow the shared registry's
+        # output_root purely to locate the log directory.
+        log_output_root = DesktopToolRegistry().output_root
         set_log_file(
-            self.tool_registry.output_root
+            log_output_root
             / "logs"
             / "lv_agent_{}.log".format(time.strftime("%Y%m%d"))
         )
         log_event("LV Agent 启动，模型={}".format(self.settings.model))
         self.conversations: List[Dict[str, object]] = load_conversations()
+        self.runtimes: Dict[str, ConversationRuntime] = {}
         self.active_id: Optional[str] = None
-        self.attachments: List[Path] = []
-        self.vi_folders: List[Dict[str, object]] = []
-        self.events: "queue.Queue[tuple]" = queue.Queue()
-        self.stop_event = threading.Event()
-        self.busy = False
-        self.stream_buffer = ""
-        self.reasoning_buffer = ""
-        self.thinking_activity_notified = False
-        self.sending_conversation_id: Optional[str] = None
+        self.events: "queue.Queue[object]" = queue.Queue()
         self.file_drop: Optional[TkFileDrop] = None
-        self.request_client: Optional[CompatibleChatClient] = None
-        # 侧边栏当前生成行的脉冲指示（与全局 busy 生命周期一致）
+        self._recover_interrupted_conversations()
+        for conversation in self.conversations:
+            conversation_id = str(conversation.get("id", ""))
+            if conversation_id:
+                runtime = ConversationRuntime(conversation_id)
+                self._load_persisted_draft(runtime, conversation)
+                self.runtimes[conversation_id] = runtime
+        self.persistence_writer = ConversationPersistenceWriter(
+            save_conversations,
+            debounce_seconds=0.25,
+            on_error=self._queue_persistence_error,
+            snapshot_lock=self.conversation_lock,
+        )
+        # 侧边栏当前生成行的脉冲指示（与 busy 生命周期一致）
         self._pulse_after_id: Optional[str] = None
         self._pulse_phase = 0
         self._pulse_glyphs = ("●  ", "◉  ", "○  ")
@@ -692,8 +740,12 @@ class LVAgentDesktop:
             self.active_id = str(self.conversations[0]["id"])
             self._refresh_conversation_list()
             self._render_active()
+            self._render_attachments()
+            self._set_busy_ui(False)
+            self._restore_active_draft()
+        self._resume_pending_folder_scans()
         self._update_model_status()
-        self.root.after(80, self._poll_events)
+        self.root.after(25, self._poll_events)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         if not self.settings.api_key:
             self.root.after(250, self._open_settings)
@@ -787,6 +839,7 @@ class LVAgentDesktop:
             activebackground="#234151",
             relief="flat",
             width=3,
+            padx=2,
         )
         self.settings_button.pack(side="right")
         # 模型思考期（工具完成后到首字前的静默期）的 loading 指示；默认隐藏，按需 pack。
@@ -889,18 +942,55 @@ class LVAgentDesktop:
         )
         self.input.pack(fill="x")
         self.input.bind("<Return>", self._on_enter)
+
         self.actions = tk.Frame(composer, bg=WHITE)
-        self.actions.pack(fill="x", padx=10, pady=(0, 9))
+        self.actions.pack(fill="x", padx=10, pady=(5, 9))
         actions = self.actions
+
+        self.right_actions = tk.Frame(actions, bg=WHITE)
+        self.right_actions.pack(side="right")
+        self.agent_controls = AgentControlBar(
+            self.right_actions,
+            on_mode_change=self._on_agent_mode_changed,
+            on_model_change=self._on_agent_model_changed,
+            on_effort_change=self._on_agent_effort_changed,
+            on_thinking_change=self._on_agent_thinking_changed,
+            on_open_settings=self._open_settings,
+            bg=WHITE,
+        )
+        self.agent_controls.pack(side="left", padx=(0, 8))
+        self.send_button = tk.Button(
+            self.right_actions,
+            text="发送 ↑",
+            command=self._send,
+            bg=CYAN,
+            fg=NAVY,
+            activebackground="#3ac8d7",
+            relief="flat",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=17,
+            pady=7,
+        )
+        self.send_button.pack(side="left")
+        self.stop_button = tk.Button(
+            self.right_actions,
+            text="停止 ■",
+            command=self._stop,
+            bg=CORAL,
+            fg=NAVY,
+            relief="flat",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=17,
+            pady=7,
+        )
+
         self.attach_button = tk.Button(actions, text="＋ 添加文件", command=self._attach_files, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
         self.attach_button.pack(side="left")
         self.folder_button = tk.Button(actions, text="▣ 选择文件夹", command=self._select_vi_folder, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
         self.folder_button.pack(side="left", padx=(4, 0))
-        self.drop_hint = tk.Label(actions, text="", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8))
-        self.drop_hint.pack(side="left", padx=12)
+        self.drop_hint = tk.Label(actions, text="", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8), anchor="w")
+        self.drop_hint.pack(side="left", fill="x", expand=True, padx=12)
         tk.Label(actions, text="Enter 发送 · Shift + Enter 换行", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8)).pack(side="left")
-        self.send_button = tk.Button(actions, text="发送 ↑", command=self._send, bg=CYAN, fg=NAVY, activebackground="#3ac8d7", relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
-        self.send_button.pack(side="right")
         self.permission_button = tk.Button(
             actions,
             text="",
@@ -918,15 +1008,193 @@ class LVAgentDesktop:
         )
         self.permission_button.pack(side="right", padx=(0, 8))
         self.stop_button = tk.Button(actions, text="停止 ■", command=self._stop, bg=CORAL, fg=NAVY, relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
+        self.stop_button.pack(side="right")
+        self.send_button = tk.Button(actions, text="发送 ↑", command=self._send, bg=CYAN, fg=NAVY, activebackground="#3ac8d7", relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
+        self.send_button.pack(side="right")
+
+    def _recover_interrupted_conversations(self) -> None:
+        recovered: List[Dict[str, object]] = []
+        seen_ids: set[str] = set()
+        for conversation in self.conversations:
+            if not isinstance(conversation, dict) or not conversation.get("id"):
+                continue
+            conversation_id = str(conversation["id"])
+            if conversation_id in seen_ids:
+                conversation_id = uuid.uuid4().hex
+                conversation["id"] = conversation_id
+            seen_ids.add(conversation_id)
+            recovered.append(conversation)
+        self.conversations = recovered
+        for conversation in self.conversations:
+            conversation["schema_version"] = 2
+            messages = conversation.get("messages", [])
+            if not isinstance(messages, list):
+                messages = []
+                conversation["messages"] = messages
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                if str(message.get("status", "")) in BUSY_STATUSES:
+                    message["status"] = "interrupted"
+                    if message.get("role") == "assistant" and not message.get("content"):
+                        message["content"] = "上次请求在应用退出前未完成。"
+
+    def _load_persisted_draft(
+        self,
+        runtime: ConversationRuntime,
+        conversation: Dict[str, object],
+    ) -> None:
+        draft = conversation.get("draft")
+        if not isinstance(draft, dict):
+            return
+        runtime.draft_text = str(draft.get("text", ""))
+        attachments = draft.get("attachments", [])
+        if isinstance(attachments, list):
+            runtime.attachments = [
+                Path(str(path)) for path in attachments if str(path)
+            ]
+        folders = draft.get("vi_folders", [])
+        if isinstance(folders, list):
+            for raw in folders:
+                if not isinstance(raw, dict) or not raw.get("path"):
+                    continue
+                count = _nonnegative_int(raw.get("count", 0))
+                item: Dict[str, object] = {
+                    "path": Path(str(raw["path"])),
+                    "count": count,
+                    # Older snapshots did not persist the pending flag.  A
+                    # completed empty folder is removed, so count zero means
+                    # the interrupted scan must be resumed.
+                    "pending": bool(raw.get("pending")) or count == 0,
+                }
+                if raw.get("needs_confirmation"):
+                    item["needs_confirmation"] = True
+                runtime.vi_folders.append(item)
+        runtime.composer_notice = str(draft.get("notice", ""))
+
+    def _conversation_guard(self) -> object:
+        return getattr(self, "conversation_lock", None) or nullcontext()
+
+    def _conversation_snapshot(self) -> List[Dict[str, object]]:
+        with self._conversation_guard():
+            return copy.deepcopy(self.conversations)
+
+    def _store_runtime_draft(self, runtime: ConversationRuntime) -> None:
+        conversation = self._conversation_for(runtime.conversation_id)
+        if conversation is None:
+            return
+        preparing = runtime.status in {"preparing", "stopping"} and bool(
+            runtime.pending_text
+            or runtime.pending_attachments
+            or runtime.pending_vi_folders
+        )
+        text = runtime.pending_text if preparing else runtime.draft_text
+        attachments = (
+            runtime.pending_attachments if preparing else runtime.attachments
+        )
+        folders = (
+            runtime.pending_vi_folders if preparing else runtime.vi_folders
+        )
+        serialized_folders = []
+        for raw in folders:
+            if not isinstance(raw, dict) or not raw.get("path"):
+                continue
+            item: Dict[str, object] = {
+                "path": str(raw["path"]),
+                "count": _nonnegative_int(raw.get("count", 0)),
+            }
+            if raw.get("pending"):
+                item["pending"] = True
+            if raw.get("needs_confirmation"):
+                item["needs_confirmation"] = True
+            serialized_folders.append(item)
+        with self._conversation_guard():
+            if text or attachments or serialized_folders or runtime.composer_notice:
+                conversation["draft"] = {
+                    "text": text,
+                    "attachments": [str(path) for path in attachments],
+                    "vi_folders": serialized_folders,
+                    "notice": runtime.composer_notice,
+                }
+            else:
+                conversation.pop("draft", None)
+
+    def _conversation_for(self, conversation_id: str) -> Optional[Dict[str, object]]:
+        return next(
+            (
+                item
+                for item in self.conversations
+                if str(item.get("id")) == str(conversation_id)
+            ),
+            None,
+        )
+
+    def _runtime_for(
+        self,
+        conversation_id: Optional[str] = None,
+        *,
+        create: bool = True,
+    ) -> Optional[ConversationRuntime]:
+        selected = str(conversation_id or self.active_id or "")
+        if not selected:
+            return None
+        runtime = self.runtimes.get(selected)
+        if runtime is None and create:
+            runtime = ConversationRuntime(selected)
+            self.runtimes[selected] = runtime
+        return runtime
 
     def _active(self) -> Optional[Dict[str, object]]:
-        return next((item for item in self.conversations if str(item.get("id")) == self.active_id), None)
+        return self._conversation_for(str(self.active_id or ""))
+
+    def _default_composer_hint(self) -> str:
+        file_drop = getattr(self, "file_drop", None)
+        return (
+            "可将 VI/文本文件直接拖入窗口"
+            if file_drop is not None and bool(file_drop.enabled)
+            else "点击左侧按钮选择 VI/文本文件"
+        )
+
+    def _runtime_hint(self, runtime: ConversationRuntime) -> str:
+        if not runtime.busy:
+            return runtime.composer_notice or self._default_composer_hint()
+        return {
+            "preparing": "正在后台读取附件…",
+            "queued": "模型请求正在排队",
+            "running": "模型正在响应",
+            "awaiting_approval": "等待确认转换操作",
+            "parsing": "正在解析 VI",
+            "optimizing": "正在优化生成代码",
+            "reviewing": "正在审查生成代码",
+            "stopping": "正在停止当前请求…",
+        }.get(runtime.status, "模型正在响应")
+
+    def _capture_active_draft(self) -> None:
+        runtime = self._runtime_for(create=False)
+        input_widget = getattr(self, "input", None)
+        if runtime is None or input_widget is None or runtime.busy:
+            return
+        runtime.draft_text = input_widget.get("1.0", "end-1c")
+        self._store_runtime_draft(runtime)
+
+    def _restore_active_draft(self) -> None:
+        runtime = self._runtime_for(create=False)
+        input_widget = getattr(self, "input", None)
+        if runtime is None or input_widget is None:
+            return
+        input_widget.configure(state="normal")
+        input_widget.delete("1.0", "end")
+        input_widget.insert("1.0", runtime.draft_text)
+        if runtime.busy:
+            input_widget.configure(state="disabled")
+        if hasattr(self, "drop_hint"):
+            self.drop_hint.configure(text=self._runtime_hint(runtime))
 
     def _new_conversation(self) -> None:
-        if self.busy:
-            return
+        self._capture_active_draft()
         conversation: Dict[str, object] = {
             "id": uuid.uuid4().hex,
+            "schema_version": 2,
             "title": "新对话",
             "updated_at": time.time(),
             "messages": [],
@@ -934,27 +1202,61 @@ class LVAgentDesktop:
             "approved_vi_folders": [],
             "vi_permission_mode": DEFAULT_VI_PERMISSION_MODE,
         }
-        self.conversations.insert(0, conversation)
+        with self._conversation_guard():
+            self.conversations.insert(0, conversation)
         self.active_id = str(conversation["id"])
+        self.runtimes[self.active_id] = ConversationRuntime(self.active_id)
         self._persist()
         self._refresh_conversation_list()
         self._render_active()
+        self._render_attachments()
+        self._set_busy_ui(False)
+        self._restore_active_draft()
         self.input.focus_set()
 
     def _delete_conversation(self) -> None:
-        if self.busy or not self.active_id:
+        if not self.active_id:
             return
-        self.conversations = [item for item in self.conversations if str(item.get("id")) != self.active_id]
+        deleted_id = self.active_id
+        runtime = self._runtime_for(deleted_id, create=False)
+        if runtime is not None:
+            self._cancel_folder_scans(runtime)
+        if runtime is not None and runtime.busy:
+            request_id = runtime.current_request_id
+            runtime.deleted = True
+            self._cancel_runtime(runtime, request_id=request_id)
+            self.root.after(
+                2500,
+                lambda selected=runtime, expected=request_id: self._force_stop_if_needed(
+                    selected,
+                    expected,
+                ),
+            )
+        else:
+            self.runtimes.pop(deleted_id, None)
+        with self._conversation_guard():
+            self.conversations = [
+                item
+                for item in self.conversations
+                if str(item.get("id")) != deleted_id
+            ]
         if not self.conversations:
+            self.active_id = None
             self._new_conversation()
             return
         self.active_id = str(self.conversations[0]["id"])
         self._persist()
         self._refresh_conversation_list()
         self._render_active()
+        self._render_attachments()
+        runtime = self._runtime_for()
+        self._set_busy_ui(bool(runtime and runtime.busy))
+        self._restore_active_draft()
+        self._confirm_large_vi_folders(runtime)
 
     def _rename_conversation(self, _event: object = None) -> None:
-        if self.busy:
+        runtime = self._runtime_for(create=False)
+        if runtime is not None and runtime.busy:
             return
         conversation = self._active()
         if conversation is None:
@@ -975,31 +1277,65 @@ class LVAgentDesktop:
     def _refresh_conversation_list(self) -> None:
         self.conversation_list.delete(0, "end")
         selected = 0
+        status_labels = {
+            "preparing": "准备中",
+            "queued": "排队中",
+            "running": "运行中",
+            "parsing": "解析中",
+            "optimizing": "优化中",
+            "reviewing": "审查中",
+            "stopping": "停止中",
+            "completed": "已完成",
+            "failed": "失败",
+            "canceled": "已取消",
+        }
         for index, conversation in enumerate(self.conversations):
-            self.conversation_list.insert("end", "  " + str(conversation.get("title", "新对话")))
-            if str(conversation.get("id")) == self.active_id:
+            conversation_id = str(conversation.get("id", ""))
+            runtime = self._runtime_for(conversation_id, create=False)
+            status = status_labels.get(runtime.status if runtime else "", "")
+            suffix = "  · {}".format(status) if status else ""
+            self.conversation_list.insert(
+                "end",
+                "  " + str(conversation.get("title", "新对话")) + suffix,
+            )
+            if conversation_id == self.active_id:
                 selected = index
         if self.conversations:
             self.conversation_list.selection_set(selected)
             self.conversation_list.activate(selected)
 
     def _select_conversation(self, _event: object = None) -> None:
-        if self.busy:
-            return
         selection = self.conversation_list.curselection()
         if selection:
-            self.active_id = str(self.conversations[selection[0]]["id"])
+            selected_id = str(self.conversations[selection[0]]["id"])
+            if selected_id == self.active_id:
+                return
+            self._capture_active_draft()
+            self._persist()
+            self.active_id = selected_id
             self._render_active()
+            self._render_attachments()
+            runtime = self._runtime_for()
+            self._set_busy_ui(bool(runtime and runtime.busy))
+            self._restore_active_draft()
+            self._confirm_large_vi_folders(runtime)
 
     def _open_conversation_menu(self, event: tk.Event) -> str:
-        if self.busy or self.conversation_list.size() == 0:
+        if self.conversation_list.size() == 0:
             return "break"
         index = self.conversation_list.nearest(event.y)
         self.conversation_list.selection_clear(0, "end")
         self.conversation_list.selection_set(index)
         self.conversation_list.activate(index)
+        self._capture_active_draft()
+        self._persist()
         self.active_id = str(self.conversations[index]["id"])
         self._render_active()
+        self._render_attachments()
+        runtime = self._runtime_for()
+        self._set_busy_ui(bool(runtime and runtime.busy))
+        self._restore_active_draft()
+        self._confirm_large_vi_folders(runtime)
         try:
             self.conversation_menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -1022,6 +1358,7 @@ class LVAgentDesktop:
 
     def _render_active(self) -> None:
         conversation = self._active()
+        runtime = self._runtime_for()
         self.chat.configure(state="normal")
         self.chat.delete("1.0", "end")
         if not conversation:
@@ -1031,22 +1368,72 @@ class LVAgentDesktop:
         self.title_label.configure(text=str(conversation.get("title", "新对话")))
         self._update_permission_button()
         messages = conversation.get("messages", [])
-        if not isinstance(messages, list) or not messages:
-            self.chat.insert("end", "把复杂的 VI，变成清晰的代码\n", "empty_title")
-            self.chat.insert("end", "默认连接 GLM，也可切换到其他兼容模型。\n输入或添加本地 VI，Agent 会调用真实提取与转换工具。", "empty_body")
-        else:
+        visible_messages = []
+        if isinstance(messages, list):
             for message in messages:
                 if not isinstance(message, dict):
                     continue
                 if message.get("hidden") or message.get("kind") == "tool_memory":
                     continue
+                if (
+                    runtime is not None
+                    and runtime.busy
+                    and message.get("role") == "assistant"
+                    and str(message.get("request_id", ""))
+                    == runtime.current_request_id
+                ):
+                    continue
+                visible_messages.append(message)
+        if not visible_messages and not (runtime and runtime.busy):
+            self.chat.insert("end", "把复杂的 VI，变成清晰的代码\n", "empty_title")
+            self.chat.insert("end", "默认连接 GLM，也可切换到其他兼容模型。\n输入或添加本地 VI，Agent 会调用真实提取与转换工具。", "empty_body")
+        else:
+            for message in visible_messages:
                 role = message.get("role")
-                self.chat.insert("end", "你\n" if role == "user" else "LV Agent\n", "user_head" if role == "user" else "assistant_head")
+                model = str(message.get("model", ""))
+                heading = (
+                    "你\n"
+                    if role == "user"
+                    else "LV Agent{}\n".format(
+                        " · " + model if model else ""
+                    )
+                )
+                self.chat.insert(
+                    "end",
+                    heading,
+                    "user_head" if role == "user" else "assistant_head",
+                )
+                tool_activity = str(message.get("tool_activity", ""))
+                if role == "assistant" and tool_activity:
+                    self.chat.insert("end", tool_activity, "tool")
                 reasoning = str(message.get("reasoning", ""))
                 if role == "assistant" and self.settings.show_thinking and reasoning:
                     self.chat.insert("end", "Think\n", "thinking_head")
                     self.chat.insert("end", reasoning + "\n", "thinking")
-                self._insert_content(str(message.get("content", "")), bool(message.get("error")))
+                self._insert_content(
+                    str(message.get("content", "")),
+                    bool(message.get("error")),
+                )
+        if runtime is not None and runtime.busy:
+            runtime.stream_render_start = self.chat.index("end-1c")
+            snapshot = runtime.settings_snapshot or self.settings
+            self.chat.insert(
+                "end",
+                "LV Agent · {}\n".format(snapshot.model),
+                "assistant_head",
+            )
+            if snapshot.show_thinking and runtime.reasoning_buffer:
+                self.chat.insert("end", "Think\n", "thinking_head")
+                self.chat.insert(
+                    "end",
+                    runtime.reasoning_buffer + "\n",
+                    "thinking",
+                )
+            if runtime.tool_buffer:
+                self.chat.insert("end", runtime.tool_buffer, "tool")
+            if runtime.stream_buffer:
+                self.chat.insert("end", runtime.stream_buffer, "body")
+            runtime.frame_stream.clear()
         self.chat.configure(state="disabled")
         self.chat.see("end")
 
@@ -1063,7 +1450,8 @@ class LVAgentDesktop:
         self._add_attachments([Path(raw) for raw in paths])
 
     def _handle_dropped_files(self, paths: List[Path]) -> None:
-        if self.busy:
+        runtime = self._runtime_for()
+        if runtime is None or runtime.busy:
             return
         folders = [path for path in paths if path.is_dir()]
         files = [path for path in paths if not path.is_dir()]
@@ -1082,52 +1470,178 @@ class LVAgentDesktop:
             self._add_vi_folder(Path(raw))
 
     def _add_vi_folder(self, folder: Path) -> None:
-        resolved = folder.resolve()
-        vi_files = discover_vi_files(resolved, recursive=True)
-        if not vi_files:
-            messagebox.showinfo(
-                "未发现 VI",
-                "所选文件夹及其子文件夹中没有 .vi 文件。",
-                parent=self.root,
-            )
+        runtime = self._runtime_for()
+        if runtime is None or runtime.busy:
             return
-        if len(vi_files) > 50 and not messagebox.askyesno(
-            "确认批量解析",
-            "递归发现 {} 个 VI。真实解析可能耗时较长，是否仍添加整个文件夹？".format(
-                len(vi_files)
-            ),
-            parent=self.root,
+        resolved = folder.resolve()
+        key = normalized_path_key(resolved)
+        if any(
+            normalized_path_key(Path(str(item.get("path", "")))) == key
+            for item in runtime.vi_folders
         ):
             return
-        key = str(resolved).lower()
-        if any(str(item.get("path", "")).lower() == key for item in self.vi_folders):
-            return
-        self.vi_folders.append(
-            {
-                "path": resolved,
-                "count": len(vi_files),
-            }
-        )
+        entry: Dict[str, object] = {
+            "path": resolved,
+            "count": 0,
+            "pending": True,
+        }
+        runtime.vi_folders.append(entry)
+        self._store_runtime_draft(runtime)
         self._render_attachments()
+        self._schedule_vi_folder_scan(runtime, entry)
+
+    def _resume_pending_folder_scans(self) -> None:
+        for runtime in self.runtimes.values():
+            for entry in list(runtime.vi_folders):
+                if bool(entry.get("pending")):
+                    self._schedule_vi_folder_scan(runtime, entry)
+
+    def _schedule_vi_folder_scan(
+        self,
+        runtime: ConversationRuntime,
+        entry: Dict[str, object],
+    ) -> None:
+        folder = Path(str(entry.get("path", ""))).resolve()
+        scan_id = uuid.uuid4().hex
+        cancel_event = threading.Event()
+        entry["path"] = folder
+        entry["count"] = 0
+        entry["pending"] = True
+        entry["scan_id"] = scan_id
+        runtime.folder_scan_cancel_events[scan_id] = cancel_event
+        try:
+            scheduler = getattr(self, "io_scheduler", None)
+            if scheduler is None:
+                worker = threading.Thread(
+                    target=self._scan_vi_folder_worker,
+                    args=(folder, runtime.conversation_id, scan_id, cancel_event),
+                    daemon=True,
+                )
+                worker.start()
+                runtime.folder_scan_futures[scan_id] = worker
+            else:
+                runtime.folder_scan_futures[scan_id] = scheduler.submit(
+                    lambda: self._scan_vi_folder_worker(
+                        folder,
+                        runtime.conversation_id,
+                        scan_id,
+                        cancel_event,
+                    ),
+                    cancel_event=cancel_event,
+                    thread_name="lvagent-folder-scan",
+                )
+        except Exception as exc:
+            runtime.folder_scan_cancel_events.pop(scan_id, None)
+            runtime.folder_scan_futures.pop(scan_id, None)
+            if entry in runtime.vi_folders:
+                runtime.vi_folders.remove(entry)
+            runtime.composer_notice = "文件夹扫描启动失败：{}".format(exc)
+            self._store_runtime_draft(runtime)
+            self._persist()
+            if runtime.conversation_id == self.active_id:
+                self._render_attachments()
+                self.drop_hint.configure(text=runtime.composer_notice)
+
+    def _scan_vi_folder_worker(
+        self,
+        folder: Path,
+        conversation_id: str,
+        scan_id: str,
+        cancel_event: threading.Event,
+    ) -> None:
+        runtime = self._runtime_for(conversation_id, create=False)
+        if runtime is None:
+            return
+        try:
+            count = count_vi_files(
+                folder,
+                recursive=True,
+                cancel_event=cancel_event,
+            )
+            self._queue_event(
+                runtime,
+                "folder_scanned",
+                {"path": str(folder), "count": count, "scan_id": scan_id},
+                request_id="",
+            )
+        except CancelledError:
+            return
+        except Exception as exc:
+            self._queue_event(
+                runtime,
+                "folder_scanned",
+                {
+                    "path": str(folder),
+                    "count": 0,
+                    "scan_id": scan_id,
+                    "error": "{}: {}".format(type(exc).__name__, exc),
+                },
+                request_id="",
+            )
 
     def _add_attachments(self, paths: List[Path]) -> None:
-        self.attachments = merge_attachments(self.attachments, paths)
+        runtime = self._runtime_for()
+        if runtime is None or runtime.busy:
+            return
+        runtime.attachments = merge_attachments(runtime.attachments, paths)
+        self._store_runtime_draft(runtime)
         self._render_attachments()
 
     def _remove_attachment(self, path: Path) -> None:
-        self.attachments = [item for item in self.attachments if item != path]
+        runtime = self._runtime_for()
+        if runtime is None or runtime.busy:
+            return
+        runtime.attachments = [
+            item for item in runtime.attachments if item != path
+        ]
+        self._store_runtime_draft(runtime)
         self._render_attachments()
 
+    def _cancel_folder_scans(self, runtime: ConversationRuntime) -> None:
+        for cancel_event in list(runtime.folder_scan_cancel_events.values()):
+            cancel_event.set()
+        for future in list(runtime.folder_scan_futures.values()):
+            cancel = getattr(future, "cancel", None)
+            if callable(cancel):
+                try:
+                    cancel()
+                except Exception:
+                    pass
+        runtime.folder_scan_cancel_events.clear()
+        runtime.folder_scan_futures.clear()
+
     def _remove_vi_folder(self, folder: Path) -> None:
-        self.vi_folders = [
-            item for item in self.vi_folders if Path(str(item.get("path"))) != folder
+        runtime = self._runtime_for()
+        if runtime is None or runtime.busy:
+            return
+        removed = [
+            item
+            for item in runtime.vi_folders
+            if normalized_path_key(Path(str(item.get("path"))))
+            == normalized_path_key(folder)
         ]
+        for item in removed:
+            scan_id = str(item.get("scan_id", ""))
+            cancel_event = runtime.folder_scan_cancel_events.pop(scan_id, None)
+            if cancel_event is not None:
+                cancel_event.set()
+            future = runtime.folder_scan_futures.pop(scan_id, None)
+            cancel = getattr(future, "cancel", None)
+            if callable(cancel):
+                cancel()
+        runtime.vi_folders = [
+            item for item in runtime.vi_folders if item not in removed
+        ]
+        self._store_runtime_draft(runtime)
         self._render_attachments()
 
     def _render_attachments(self) -> None:
+        runtime = self._runtime_for()
+        attachments = runtime.attachments if runtime is not None else []
+        vi_folders = runtime.vi_folders if runtime is not None else []
         for child in self.attachment_bar.winfo_children():
             child.destroy()
-        for path in self.attachments:
+        for path in attachments:
             chip = tk.Frame(
                 self.attachment_bar,
                 bg="#dcecef",
@@ -1157,9 +1671,11 @@ class LVAgentDesktop:
                 padx=5,
                 pady=2,
             ).pack(side="left")
-        for item in self.vi_folders:
+        for item in vi_folders:
             folder = Path(str(item.get("path")))
             count = int(item.get("count", 0))
+            pending = bool(item.get("pending"))
+            needs_confirmation = bool(item.get("needs_confirmation"))
             chip = tk.Frame(
                 self.attachment_bar,
                 bg="#e7e1f3",
@@ -1169,7 +1685,15 @@ class LVAgentDesktop:
             chip.pack(side="left", padx=(0, 7), pady=(0, 4))
             tk.Label(
                 chip,
-                text="📁 {}（{} 个 VI）".format(folder.name, count),
+                text=(
+                    "📁 {}（扫描中…）".format(folder.name)
+                    if pending
+                    else (
+                        "📁 {}（{} 个 VI，待确认）".format(folder.name, count)
+                        if needs_confirmation
+                        else "📁 {}（{} 个 VI）".format(folder.name, count)
+                    )
+                ),
                 bg="#e7e1f3",
                 fg=INK,
                 font=("Microsoft YaHei UI", 8),
@@ -1194,7 +1718,7 @@ class LVAgentDesktop:
             scrollregion=self.attachment_canvas.bbox("all"),
         )
         self.attachment_canvas.xview_moveto(
-            1.0 if (self.attachments or self.vi_folders) else 0.0
+            1.0 if (attachments or vi_folders) else 0.0
         )
 
     def _on_enter(self, event: tk.Event) -> Optional[str]:
@@ -1315,7 +1839,8 @@ class LVAgentDesktop:
         return dialog.show()
 
     def _open_vi_permission_settings(self) -> None:
-        if self.busy:
+        runtime = self._runtime_for(create=False)
+        if runtime is not None and runtime.busy:
             return
         conversation = self._active()
         if not conversation:
@@ -1341,6 +1866,7 @@ class LVAgentDesktop:
         if button is None:
             return
         conversation = self._active()
+        runtime = self._runtime_for(create=False)
         mode = normalize_vi_permission_mode(
             conversation.get("vi_permission_mode") if conversation else None
         )
@@ -1348,173 +1874,453 @@ class LVAgentDesktop:
         button.configure(
             text="{}  {}  ▾".format(icon, title),
             fg=CORAL if mode == VI_PERMISSION_FULL else MUTED,
-            state="normal" if conversation and not self.busy else "disabled",
+            state="normal" if conversation and not (runtime and runtime.busy) else "disabled",
         )
 
     def _send(self) -> None:
-        if self.busy:
-            return
+        runtime = self._runtime_for()
         conversation = self._active()
-        if not conversation:
+        if runtime is None or runtime.busy or not conversation:
             return
-        text = self.input.get("1.0", "end-1c").strip()
-        selected_vi_paths = [
-            path.resolve()
-            for path in self.attachments
-            if path.suffix.lower() == ".vi"
-        ]
-        selected_vi_folders = [
-            Path(str(item.get("path"))).resolve()
-            for item in self.vi_folders
-        ]
-        denied_paths = self._prepare_vi_access_approvals(
-            conversation, text, selected_vi_paths, selected_vi_folders
-        )
-        file_blocks = []
-        text_file_count = sum(
-            1 for path in self.attachments if path.suffix.lower() != ".vi"
-        )
-        file_char_limit = max(
-            2000,
-            min(
-                12000,
-                int(self.settings.max_input_chars) // max(2, text_file_count + 1),
-            ),
-        )
-        for path in self.attachments:
-            if path.suffix.lower() == ".vi":
-                file_blocks.append(
-                    "\n\n本地 VI 路径：`{}`\n请使用本地工具读取该 VI。".format(path.resolve())
-                )
-                continue
-            try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if len(content) > file_char_limit:
-                marker = (
-                    "\n...[附件中间内容已压缩；原文件仍保留在本地路径]...\n"
-                )
-                remaining = max(200, file_char_limit - len(marker))
-                head = remaining // 2
-                content = (
-                    content[:head]
-                    + marker
-                    + content[-(remaining - head):]
-                )
-            file_blocks.append("\n\n文件：{}\n```\n{}\n```".format(path.name, content))
-        for item in self.vi_folders:
-            folder = Path(str(item.get("path"))).resolve()
-            count = int(item.get("count", 0))
-            file_blocks.append(
-                "\n\n本地 VI 文件夹：`{}`\n"
-                "递归发现 {} 个 VI。请使用本地批量工具解析该文件夹中的全部 VI。".format(
-                    folder,
-                    count,
-                )
-            )
-        text += "".join(file_blocks)
-        if denied_paths:
-            text += (
-                "\n\n[本地访问审批结果：用户未授权桌面宿主读取以下路径：\n{}\n"
-                "不得调用本地工具或声称已读取这些文件。]"
-            ).format("\n".join(denied_paths))
-        if not text:
+        if any(bool(item.get("pending")) for item in runtime.vi_folders):
+            self.drop_hint.configure(text="文件夹仍在后台扫描，请稍候发送")
+            return
+        if any(
+            bool(item.get("needs_confirmation"))
+            for item in runtime.vi_folders
+        ):
+            self._confirm_large_vi_folders(runtime)
+            return
+        raw_text = self.input.get("1.0", "end-1c").strip()
+        attachments = list(runtime.attachments)
+        vi_folders = [dict(item) for item in runtime.vi_folders]
+        if not raw_text and not attachments and not vi_folders:
             return
         if not self.settings.api_key:
             self._open_settings()
             return
 
-        messages = conversation.setdefault("messages", [])
-        assert isinstance(messages, list)
-        messages.append({"role": "user", "content": text})
-        if str(conversation.get("title")) == "新对话" and not conversation.get("renamed"):
-            conversation["title"] = text.replace("\n", " ")[:24]
-        conversation["updated_at"] = time.time()
+        settings_snapshot = copy.deepcopy(self.settings)
+        request_id = uuid.uuid4().hex
+        runtime.begin(request_id, settings_snapshot)
+        runtime.pending_text = raw_text
+        runtime.pending_attachments = attachments
+        runtime.pending_vi_folders = vi_folders
+        runtime.composer_notice = ""
+        self._store_runtime_draft(runtime)
+        self._persist()
+        try:
+            scheduler = getattr(self, "io_scheduler", None)
+            if scheduler is None:
+                worker = threading.Thread(
+                    target=self._prepare_message_worker,
+                    args=(
+                        runtime,
+                        request_id,
+                        raw_text,
+                        attachments,
+                        vi_folders,
+                        int(settings_snapshot.max_input_chars),
+                    ),
+                    daemon=True,
+                )
+                worker.start()
+                runtime.worker = worker
+            else:
+                runtime.worker = scheduler.submit(
+                    lambda: self._prepare_message_worker(
+                        runtime,
+                        request_id,
+                        raw_text,
+                        attachments,
+                        vi_folders,
+                        int(settings_snapshot.max_input_chars),
+                    ),
+                    cancel_event=runtime.stop_event,
+                    thread_name="lvagent-message-prep",
+                )
+        except Exception as exc:
+            runtime.finish("failed", str(exc))
+            runtime.draft_text = raw_text
+            runtime.attachments = attachments
+            runtime.vi_folders = vi_folders
+            runtime.composer_notice = "附件读取任务启动失败：{}".format(exc)
+            self._store_runtime_draft(runtime)
+            self._persist()
+            self._restore_active_draft()
+            self._render_attachments()
+            self._runtime_ui_changed(runtime, runtime.composer_notice)
+            return
+        runtime.draft_text = ""
         self.input.delete("1.0", "end")
-        self.attachments = []
-        self.vi_folders = []
+        self._set_busy_ui(True)
+        self.drop_hint.configure(text="正在后台读取附件…")
+        runtime.attachments = []
+        runtime.vi_folders = []
         self._render_attachments()
+        self._refresh_conversation_list()
+
+    def _prepare_message_worker(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+        raw_text: str,
+        attachments: List[Path],
+        vi_folders: List[Dict[str, object]],
+        max_input_chars: int,
+    ) -> None:
+        try:
+            text = prepare_message_text_cancellable(
+                raw_text,
+                attachments,
+                vi_folders,
+                max_input_chars=max_input_chars,
+                stop_event=runtime.stop_event,
+            )
+            self._queue_event(
+                runtime,
+                "message_ready",
+                text,
+                request_id=request_id,
+            )
+        except Exception as exc:
+            self._queue_event(
+                runtime,
+                "message_error",
+                "{}: {}".format(type(exc).__name__, exc),
+                request_id=request_id,
+            )
+
+    def _restore_pending_draft(self, runtime: ConversationRuntime) -> None:
+        runtime.draft_text = runtime.pending_text
+        runtime.attachments = list(runtime.pending_attachments)
+        runtime.vi_folders = [
+            dict(item) for item in runtime.pending_vi_folders
+        ]
+        self._store_runtime_draft(runtime)
+        if runtime.conversation_id == self.active_id:
+            self._restore_active_draft()
+            self._render_attachments()
+
+    def _start_request(
+        self,
+        runtime: ConversationRuntime,
+        text: str,
+    ) -> None:
+        if runtime.stop_event.is_set():
+            self._restore_pending_draft(runtime)
+            runtime.composer_notice = "已停止发送"
+            runtime.finish("canceled")
+            self._store_runtime_draft(runtime)
+            if runtime.deleted:
+                self.runtimes.pop(runtime.conversation_id, None)
+            elif runtime.conversation_id == self.active_id:
+                self._render_active()
+            self._persist()
+            self._runtime_ui_changed(runtime, runtime.composer_notice)
+            return
+        conversation = self._conversation_for(runtime.conversation_id)
+        if conversation is None or not text:
+            self._restore_pending_draft(runtime)
+            runtime.composer_notice = "附件读取后没有可发送内容"
+            runtime.finish("failed", runtime.composer_notice)
+            self._store_runtime_draft(runtime)
+            if runtime.conversation_id == self.active_id:
+                self._render_active()
+            self._persist()
+            self._runtime_ui_changed(runtime, runtime.composer_notice)
+            return
+
+        with self._conversation_guard():
+            messages = conversation.setdefault("messages", [])
+            assert isinstance(messages, list)
+            request_metadata = {
+                "request_id": runtime.current_request_id,
+                "status": "running",
+                "model": runtime.settings_snapshot.model,
+                "provider": runtime.settings_snapshot.provider,
+                "agent_mode": runtime.settings_snapshot.agent_mode,
+                "reasoning_effort": runtime.settings_snapshot.reasoning_effort,
+            }
+            messages.append(
+                dict(
+                    request_metadata,
+                    role="user",
+                    content=text,
+                )
+            )
+            messages.append(
+                dict(
+                    request_metadata,
+                    role="assistant",
+                    content="",
+                    reasoning="",
+                    error=False,
+                )
+            )
+            if str(conversation.get("title")) == "新对话":
+                conversation["title"] = text.replace("\n", " ")[:24]
+            conversation["schema_version"] = 2
+            conversation["updated_at"] = time.time()
+            conversation.pop("draft", None)
+
+            history = []
+            for item in messages:
+                if not isinstance(item, dict):
+                    continue
+                if (
+                    item.get("role") == "assistant"
+                    and str(item.get("request_id", ""))
+                    == runtime.current_request_id
+                ):
+                    continue
+                record = {
+                    "role": str(item.get("role")),
+                    "content": str(item.get("content", "")),
+                }
+                if item.get("kind") == "tool_memory":
+                    for key in (
+                        "kind",
+                        "memory_key",
+                        "tool_name",
+                        "local_path",
+                        "target",
+                        "ok",
+                        "degraded",
+                    ):
+                        record[key] = item.get(key)
+                history.append(record)
+        runtime.pending_text = ""
+        runtime.pending_attachments = []
+        runtime.pending_vi_folders = []
+        request_id = runtime.current_request_id
+        runtime.tool_registry = DesktopToolRegistry(
+            com_broker=self.com_broker,
+            agent_mode=getattr(
+                runtime.settings_snapshot,
+                "agent_mode",
+                AgentMode.AUTO.value,
+            ),
+            approval_callback=lambda request: self._request_tool_approval(
+                runtime,
+                request_id,
+                request,
+            ),
+        )
+        runtime.status = "queued"
         self._persist()
         self._refresh_conversation_list()
-        self._render_active()
-        self.tool_registry.set_user_approved_paths(
-            conversation.get("approved_vi_paths", []),
-            conversation.get("approved_vi_folders", []),
-        )
-        self.tool_registry.set_permission_mode(
-            normalize_vi_permission_mode(conversation.get("vi_permission_mode"))
-        )
+        if runtime.conversation_id == self.active_id:
+            self._render_active()
+            self._set_busy_ui(True)
+            self.drop_hint.configure(text="模型请求正在排队")
 
-        self.busy = True
-        self.stream_buffer = ""
-        self.reasoning_buffer = ""
-        self.thinking_activity_notified = False
-        self.sending_conversation_id = self.active_id
-        self.stop_event = threading.Event()
-        self._set_busy_ui(True)
-        self.chat.configure(state="normal")
-        self.chat.insert("end", "LV Agent · {}\n".format(self.settings.model), "assistant_head")
-        self.chat.configure(state="disabled")
-        self.chat.see("end")
-        history = []
-        for item in messages:
-            if not isinstance(item, dict):
-                continue
-            record = {
-                "role": str(item.get("role")),
-                "content": str(item.get("content", "")),
-            }
-            if item.get("kind") == "tool_memory":
-                for key in (
-                    "kind",
-                    "memory_key",
-                    "tool_name",
-                    "local_path",
-                    "target",
-                    "ok",
-                    "subvi_paths",
-                    "degraded",
-                ):
-                    record[key] = item.get(key)
-            history.append(record)
-        threading.Thread(target=self._request_worker, args=(history,), daemon=True).start()
+        request_id = runtime.current_request_id
+        stop_event = runtime.stop_event
+        settings_snapshot = runtime.settings_snapshot
+        tool_registry = runtime.tool_registry
+        runtime.worker = self.request_scheduler.submit(
+            lambda: self._request_worker(
+                runtime,
+                request_id,
+                history,
+                stop_event,
+                settings_snapshot,
+                tool_registry,
+            ),
+            cancel_event=stop_event,
+            on_started=lambda: self._queue_event(
+                runtime,
+                "request_status",
+                "running",
+                request_id=request_id,
+            ),
+            thread_name="lvagent-{}".format(runtime.conversation_id[:8]),
+        )
         # 进入第一轮模型调用前先亮起思考指示，避免到首字之间的静默被误认为死机。
-        self.events.put(("model_thinking", True))
+        self._queue_event(runtime, "model_thinking", True, request_id=request_id)
 
-    def _request_worker(self, history: List[Dict[str, object]]) -> None:
+    def _request_tool_approval(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+        request: ToolApprovalRequest,
+    ) -> bool:
+        if (
+            getattr(self, "_closing", False)
+            or runtime.stop_event.is_set()
+            or request_id != runtime.current_request_id
+        ):
+            return False
+        self._queue_event(
+            runtime,
+            "approval_required",
+            request,
+            request_id=request_id,
+        )
+        while not request.resolved.wait(0.05):
+            if (
+                getattr(self, "_closing", False)
+                or runtime.stop_event.is_set()
+                or request_id != runtime.current_request_id
+            ):
+                return False
+        return request.approved
+
+    def _queue_event(
+        self,
+        runtime: ConversationRuntime,
+        kind: str,
+        payload: object = None,
+        *,
+        request_id: Optional[str] = None,
+    ) -> None:
+        selected_request_id = (
+            runtime.current_request_id if request_id is None else str(request_id)
+        )
+        normalized_kind = str(kind)
+        if getattr(self, "_closing", False) and normalized_kind in {
+            "chunk",
+            "thinking",
+            "tool",
+        }:
+            return
+        with runtime.event_lock:
+            if normalized_kind in {"chunk", "thinking", "tool"}:
+                text = str(payload or "")
+                if not text:
+                    return
+                runtime.pending_text_events.setdefault(
+                    selected_request_id,
+                    [],
+                ).append((normalized_kind, text))
+                if selected_request_id in runtime.queued_text_batches:
+                    return
+                runtime.queued_text_batches.add(selected_request_id)
+                normalized_kind = "text_batch"
+                payload = None
+            runtime.event_sequence += 1
+            self.events.put(
+                DesktopEvent.create(
+                    normalized_kind,
+                    payload,
+                    conversation_id=runtime.conversation_id,
+                    request_id=selected_request_id,
+                    sequence=runtime.event_sequence,
+                )
+            )
+
+    def _take_text_batch(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+    ) -> List[tuple[str, str]]:
+        with runtime.event_lock:
+            values = runtime.pending_text_events.pop(request_id, [])
+            runtime.queued_text_batches.discard(request_id)
+            return values
+
+    def _queue_persistence_error(self, exc: BaseException) -> None:
+        self.events.put(
+            DesktopEvent.create(
+                "persistence_error",
+                "{}: {}".format(type(exc).__name__, exc),
+            )
+        )
+
+    def _request_worker(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+        history: List[Dict[str, object]],
+        stop_event: threading.Event,
+        settings_snapshot: ModelSettings,
+        tool_registry: DesktopToolRegistry,
+    ) -> None:
         client: Optional[CompatibleChatClient] = None
         try:
-            client = CompatibleChatClient(self.settings)
-            self.request_client = client
+            if stop_event.is_set():
+                self._queue_event(
+                    runtime,
+                    "done",
+                    {"canceled": True},
+                    request_id=request_id,
+                )
+                return
+            client = CompatibleChatClient(settings_snapshot)
+            if runtime.current_request_id == request_id:
+                runtime.client = client
             for chunk in client.agent_stream(
                 history,
-                self.stop_event,
-                self.tool_registry,
-                on_tool=self._queue_tool_event,
-                on_reasoning=self._queue_reasoning_event,
+                stop_event,
+                tool_registry,
+                on_tool=lambda phase, name, value: self._queue_tool_event(
+                    runtime,
+                    request_id,
+                    phase,
+                    name,
+                    value,
+                ),
+                on_reasoning=lambda text: self._queue_reasoning_event(
+                    runtime,
+                    request_id,
+                    settings_snapshot,
+                    text,
+                ),
             ):
-                self.events.put(("chunk", chunk))
-            self.events.put(("done", None))
-        except Exception as exc:  # UI boundary: show a concise provider error.
-            self.events.put(
-                ("done", None)
-                if self.stop_event.is_set()
-                else ("error", str(exc))
+                self._queue_event(
+                    runtime,
+                    "chunk",
+                    chunk,
+                    request_id=request_id,
+                )
+            self._queue_event(
+                runtime,
+                "done",
+                {"canceled": stop_event.is_set()},
+                request_id=request_id,
             )
+        except Exception as exc:  # UI boundary: show a concise provider error.
+            if stop_event.is_set():
+                self._queue_event(
+                    runtime,
+                    "done",
+                    {"canceled": True},
+                    request_id=request_id,
+                )
+            else:
+                self._queue_event(
+                    runtime,
+                    "error",
+                    str(exc),
+                    request_id=request_id,
+                )
         finally:
-            if self.request_client is client:
-                self.request_client = None
+            if runtime.current_request_id == request_id and runtime.client is client:
+                runtime.client = None
 
     def _queue_tool_event(
         self,
-        phase: str,
-        name: str,
-        value: Dict[str, object],
+        runtime: ConversationRuntime | str,
+        request_id: str,
+        phase: str | Dict[str, object],
+        name: Optional[str] = None,
+        value: Optional[Dict[str, object]] = None,
     ) -> None:
+        legacy_call = not isinstance(runtime, ConversationRuntime)
+        if legacy_call:
+            legacy_value = phase if isinstance(phase, dict) else {}
+            phase, name, value = str(runtime), request_id, legacy_value
+        else:
+            phase, name, value = str(phase), str(name or ""), value or {}
+
         if name == "read_vi_section":
             return
-        local_path = str(value.get("vi_path") or value.get("folder_path") or "")
+        local_path = str(
+            value.get("vi_path")
+            or value.get("folder_path")
+            or ""
+        )
         display_name = Path(local_path).name if local_path else ""
         labels = {
             "inspect_vi": "读取 VI",
@@ -1525,7 +2331,10 @@ class LVAgentDesktop:
         }
         label = labels.get(name, "执行本地工具")
         if phase == "start":
-            text = "🔧 正在{}{}…\n".format(label, "：" + display_name if display_name else "")
+            text = "🔧 正在{}{}…\n".format(
+                label,
+                "：" + display_name if display_name else "",
+            )
         elif phase == "progress":
             text = "  ↳ {}/{}：{}\n".format(
                 value.get("current", "?"),
@@ -1538,111 +2347,644 @@ class LVAgentDesktop:
                 "：" + display_name if display_name else "",
             )
         elif value.get("ok"):
-            state = "已完成（有降级项）" if value.get("degraded") else "已完成"
-            text = "✓ {}{}{}\n".format(state, label, "：" + display_name if display_name else "")
+            state = (
+                "已完成（有降级项）"
+                if value.get("degraded")
+                else "已完成"
+            )
+            text = "✓ {}{}{}\n".format(
+                state,
+                label,
+                "：" + display_name if display_name else "",
+            )
         else:
-            text = "⚠ {}未成功：{}\n".format(label, value.get("error", "请查看最终说明"))
-        self.events.put(("tool", text))
+            text = "⚠ {}未成功：{}\n".format(
+                label,
+                value.get("error", "请查看最终说明"),
+            )
+
+        if legacy_call:
+            self.events.put(("tool", text))
+            if phase == "done":
+                self.events.put(
+                    (
+                        "tool_memory",
+                        persisted_tool_memory(name, value),
+                    )
+                )
+                self.events.put(("model_thinking", True))
+            return
+
+        stage = str(value.get("stage", "")).lower()
+        status = {
+            "parse": "parsing",
+            "parsing": "parsing",
+            "optimize": "optimizing",
+            "optimizing": "optimizing",
+            "review": "reviewing",
+            "reviewing": "reviewing",
+        }.get(stage)
+        if status:
+            self._queue_event(
+                runtime,
+                "request_status",
+                status,
+                request_id=request_id,
+            )
+        self._queue_event(
+            runtime,
+            "tool",
+            text,
+            request_id=request_id,
+        )
         if phase == "done":
-            self.events.put(
-                ("tool_memory", persisted_tool_memory(name, value))
+            self._queue_event(
+                runtime,
+                "tool_memory",
+                persisted_tool_memory(name, value),
+                request_id=request_id,
+            )
+            self._queue_event(
+                runtime,
+                "request_status",
+                "running",
+                request_id=request_id,
             )
             # 工具完成后会进入下一轮模型调用；重新亮起思考指示直到下一个首字。
-            self.events.put(("model_thinking", True))
+            self._queue_event(
+                runtime,
+                "model_thinking",
+                True,
+                request_id=request_id,
+            )
 
-    def _queue_reasoning_event(self, text: str) -> None:
-        if not text:
+    def _queue_reasoning_event(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+        settings_snapshot: ModelSettings,
+        text: str,
+    ) -> None:
+        if not text or runtime.current_request_id != request_id:
             return
-        if self.settings.show_thinking:
-            self.events.put(("thinking", text))
-        elif not self.thinking_activity_notified:
-            self.thinking_activity_notified = True
-            self.events.put(("tool", "🧠 模型正在思考（Think 已隐藏）…\n"))
+        if settings_snapshot.show_thinking:
+            self._queue_event(
+                runtime,
+                "thinking",
+                text,
+                request_id=request_id,
+            )
+        elif not runtime.thinking_activity_notified:
+            runtime.thinking_activity_notified = True
+            self._queue_event(
+                runtime,
+                "tool",
+                "🧠 模型正在思考（Think 已隐藏）…\n",
+                request_id=request_id,
+            )
 
     def _poll_events(self) -> None:
-        try:
-            while True:
-                kind, value = self.events.get_nowait()
-                if kind == "tool":
-                    self.chat.configure(state="normal")
-                    self.chat.insert("end", str(value), "tool")
-                    self.chat.configure(state="disabled")
-                    self.chat.see("end")
-                elif kind == "tool_memory" and isinstance(value, dict):
-                    conversation = next(
-                        (
-                            item
-                            for item in self.conversations
-                            if str(item.get("id")) == self.sending_conversation_id
-                        ),
-                        None,
+        started = time.monotonic()
+        processed = 0
+        while processed < 256 and time.monotonic() - started < 0.012:
+            try:
+                event = DesktopEvent.coerce(self.events.get_nowait())
+            except queue.Empty:
+                break
+            except (TypeError, ValueError):
+                continue
+            processed += 1
+            if event.kind == "persistence_error":
+                runtime = self._runtime_for(create=False)
+                if runtime is not None:
+                    runtime.composer_notice = "对话保存失败：{}".format(
+                        event.payload
                     )
-                    if conversation:
-                        messages = conversation.setdefault("messages", [])
-                        if isinstance(messages, list):
-                            upsert_persisted_tool_memory(messages, value)
-                            conversation["updated_at"] = time.time()
-                            self._persist()
-                elif kind == "model_thinking":
-                    self._set_thinking(True)
-                elif kind == "thinking":
-                    # 推理已开始 → 模型正在响应，关闭静默期的 loading 指示。
-                    if self._thinking_active:
-                        self._set_thinking(False)
-                    self.chat.configure(state="normal")
-                    if not self.reasoning_buffer:
-                        self.chat.insert("end", "Think\n", "thinking_head")
-                    self.reasoning_buffer += str(value)
-                    self.chat.insert("end", str(value), "thinking")
-                    self.chat.configure(state="disabled")
-                    self.chat.see("end")
-                elif kind == "chunk":
-                    # 首字到达 → 关闭 loading（一次性，后续 chunk 不再触发）。
-                    if self._thinking_active:
-                        self._set_thinking(False)
-                    self.stream_buffer += str(value)
-                    self.chat.configure(state="normal")
-                    self.chat.insert("end", str(value), "body")
-                    self.chat.configure(state="disabled")
-                    self.chat.see("end")
-                elif kind == "done":
-                    self._finish_stream(self.stream_buffer or ("已停止生成。" if self.stop_event.is_set() else "模型没有返回内容。"), False)
-                elif kind == "error":
-                    partial = self.stream_buffer
-                    content = (
-                        partial + "\n\n[后续处理失败：{}]".format(value)
-                        if partial
-                        else str(value)
-                    )
-                    self._finish_stream(content, True)
-        except queue.Empty:
-            pass
-        self.root.after(80, self._poll_events)
+                    if runtime.conversation_id == self.active_id:
+                        self.drop_hint.configure(text=runtime.composer_notice)
+                continue
+            runtime = self._runtime_for(
+                event.conversation_id or self.active_id,
+                create=False,
+            )
+            if runtime is None:
+                if event.kind == "approval_required" and isinstance(
+                    event.payload,
+                    ToolApprovalRequest,
+                ):
+                    event.payload.resolve(False)
+                continue
+            if event.kind == "text_batch":
+                event = DesktopEvent(
+                    kind=event.kind,
+                    payload=self._take_text_batch(runtime, event.request_id),
+                    conversation_id=event.conversation_id,
+                    request_id=event.request_id,
+                    sequence=event.sequence,
+                    timestamp=event.timestamp,
+                )
+            if not self._event_is_current(runtime, event):
+                continue
+            try:
+                self._handle_desktop_event(runtime, event)
+            except Exception as exc:
+                if runtime.busy:
+                    try:
+                        partial = runtime.stream_buffer
+                        content = (
+                            partial
+                            + "\n\n[桌面事件处理失败：{}]".format(exc)
+                            if partial
+                            else "桌面事件处理失败：{}".format(exc)
+                        )
+                        self._finish_stream(runtime, content, True)
+                    except Exception:
+                        runtime.finish("failed", str(exc))
+                        self._runtime_ui_changed(runtime, "请求失败")
+                continue
+        runtime = self._runtime_for(create=False)
+        if runtime is not None:
+            self._flush_frame_stream(runtime)
+        if not getattr(self, "_closing", False):
+            self.root.after(25, self._poll_events)
 
-    def _finish_stream(self, content: str, error: bool) -> None:
-        # 兜底关闭思考指示，避免空响应/出错时进度条一直转。
-        if self._thinking_active:
-            self._set_thinking(False)
-        conversation = next(
-            (item for item in self.conversations if str(item.get("id")) == self.sending_conversation_id),
+    def _event_is_current(
+        self,
+        runtime: ConversationRuntime,
+        event: DesktopEvent,
+    ) -> bool:
+        if event.request_id and event.request_id != runtime.current_request_id:
+            return False
+        if event.sequence:
+            if event.sequence <= runtime.last_event_sequence:
+                return False
+            runtime.last_event_sequence = event.sequence
+        return True
+
+    def _sync_partial_message(self, runtime: ConversationRuntime) -> None:
+        conversation = self._conversation_for(runtime.conversation_id)
+        if conversation is None:
+            return
+        should_persist = False
+        with self._conversation_guard():
+            messages = conversation.get("messages", [])
+            if not isinstance(messages, list):
+                return
+            for message in reversed(messages):
+                if not isinstance(message, dict):
+                    continue
+                if (
+                    message.get("role") == "assistant"
+                    and str(message.get("request_id", ""))
+                    == runtime.current_request_id
+                ):
+                    message["content"] = runtime.stream_buffer
+                    message["reasoning"] = runtime.reasoning_buffer
+                    break
+            total_chars = len(runtime.stream_buffer) + len(runtime.reasoning_buffer)
+            now = time.monotonic()
+            if (
+                total_chars > runtime.last_persisted_chars
+                and (
+                    total_chars - runtime.last_persisted_chars >= 8192
+                    or now - runtime.last_persisted_at >= 1.0
+                )
+            ):
+                runtime.last_persisted_chars = total_chars
+                runtime.last_persisted_at = now
+                conversation["updated_at"] = time.time()
+                should_persist = True
+        if should_persist:
+            self._persist()
+
+    def _apply_text_event(
+        self,
+        runtime: ConversationRuntime,
+        kind: str,
+        text: str,
+        *,
+        active: bool,
+    ) -> None:
+        if not text:
+            return
+        if kind == "tool":
+            runtime.tool_buffer += text
+            if active:
+                runtime.frame_stream.append("tool", text)
+        elif kind == "thinking":
+            first = not runtime.reasoning_buffer
+            runtime.reasoning_buffer += text
+            self._sync_partial_message(runtime)
+            if active:
+                if first:
+                    runtime.frame_stream.append("thinking_head", "Think\n")
+                runtime.frame_stream.append("thinking", text)
+        elif kind == "chunk":
+            runtime.stream_buffer += text
+            self._sync_partial_message(runtime)
+            if active:
+                runtime.frame_stream.append("chunk", text)
+
+    def _handle_desktop_event(
+        self,
+        runtime: ConversationRuntime,
+        event: DesktopEvent,
+    ) -> None:
+        kind = event.kind
+        value = event.payload
+        active = runtime.conversation_id == self.active_id
+        if kind == "text_batch" and isinstance(value, list):
+            runs: List[tuple[str, List[str]]] = []
+            for raw in value:
+                if not isinstance(raw, tuple) or len(raw) != 2:
+                    continue
+                item_kind, item_text = str(raw[0]), str(raw[1])
+                if runs and runs[-1][0] == item_kind:
+                    runs[-1][1].append(item_text)
+                else:
+                    runs.append((item_kind, [item_text]))
+            for item_kind, parts in runs:
+                self._apply_text_event(
+                    runtime,
+                    item_kind,
+                    "".join(parts),
+                    active=active,
+                )
+        elif kind == "folder_scanned" and isinstance(value, dict):
+            self._finish_folder_scan(runtime, value)
+        elif kind == "message_ready":
+            self._start_request(runtime, str(value or ""))
+        elif kind == "message_error":
+            canceled = runtime.stop_event.is_set()
+            self._restore_pending_draft(runtime)
+            runtime.composer_notice = (
+                "已停止发送"
+                if canceled
+                else "附件读取失败：{}".format(value)
+            )
+            runtime.finish(
+                "canceled" if canceled else "failed",
+                "" if canceled else str(value),
+            )
+            self._store_runtime_draft(runtime)
+            if runtime.deleted:
+                self.runtimes.pop(runtime.conversation_id, None)
+            elif active and hasattr(self, "title_label"):
+                self._render_active()
+            self._persist()
+            self._runtime_ui_changed(runtime, runtime.composer_notice)
+        elif kind == "request_status":
+            if runtime.busy and not runtime.stop_event.is_set():
+                selected_status = str(value or "running")
+                runtime.status = (
+                    selected_status
+                    if selected_status in BUSY_STATUSES
+                    else "running"
+                )
+                self._refresh_conversation_list()
+                if active:
+                    self.drop_hint.configure(text=self._runtime_hint(runtime))
+        elif kind == "approval_required" and isinstance(
+            value,
+            ToolApprovalRequest,
+        ):
+            runtime.status = "awaiting_approval"
+            self._refresh_conversation_list()
+            if active:
+                self.drop_hint.configure(text=self._runtime_hint(runtime))
+            arguments = value.arguments
+            selected_path = str(
+                arguments.get("vi_path")
+                or arguments.get("folder_path")
+                or ""
+            )
+            target = str(arguments.get("target") or "").upper()
+            accepted = messagebox.askyesno(
+                "确认转换操作",
+                (
+                    "Manual 模式要求在写入前确认。\n\n"
+                    "操作：{}\n目标：{}\n路径：{}\n输出目录：{}\n\n是否允许执行？"
+                ).format(
+                    value.tool_name,
+                    target or "-",
+                    selected_path or "-",
+                    value.output_root,
+                ),
+                parent=self.root,
+            )
+            value.resolve(accepted)
+            if runtime.busy and not runtime.stop_event.is_set():
+                runtime.status = "running"
+            runtime.composer_notice = (
+                "已批准转换操作" if accepted else "已拒绝转换操作"
+            )
+            self._refresh_conversation_list()
+            if active:
+                self.drop_hint.configure(text=self._runtime_hint(runtime))
+        elif kind == "tool":
+            self._apply_text_event(
+                runtime,
+                "tool",
+                str(value or ""),
+                active=active,
+            )
+        elif kind == "tool_memory" and isinstance(value, dict):
+            conversation = self._conversation_for(runtime.conversation_id)
+            if conversation:
+                with self._conversation_guard():
+                    messages = conversation.setdefault("messages", [])
+                    if isinstance(messages, list):
+                        upsert_persisted_tool_memory(messages, value)
+                        conversation["updated_at"] = time.time()
+                self._persist()
+        elif kind == "model_thinking":
+            # 工具完成→下一轮首字之间的静默期：亮起 loading 指示（仅当前对话）。
+            if active:
+                self._set_thinking(True)
+        elif kind == "thinking":
+            # 推理已开始 → 模型正在响应，关闭静默期的 loading 指示。
+            if active and getattr(self, "_thinking_active", False):
+                self._set_thinking(False)
+            self._apply_text_event(
+                runtime,
+                "thinking",
+                str(value or ""),
+                active=active,
+            )
+        elif kind == "chunk":
+            # 首字到达 → 关闭 loading（一次性，后续 chunk 不再触发）。
+            if active and getattr(self, "_thinking_active", False):
+                self._set_thinking(False)
+            self._apply_text_event(
+                runtime,
+                "chunk",
+                str(value or ""),
+                active=active,
+            )
+        elif kind == "done":
+            canceled = (
+                bool(value.get("canceled"))
+                if isinstance(value, dict)
+                else runtime.stop_event.is_set()
+            )
+            if active:
+                self._flush_frame_stream(runtime, drain_all=True)
+            self._finish_stream(
+                runtime,
+                runtime.stream_buffer
+                or (
+                    "已停止生成。"
+                    if canceled
+                    else "模型没有返回内容。"
+                ),
+                False,
+                canceled=canceled,
+            )
+        elif kind == "error":
+            if active:
+                self._flush_frame_stream(runtime, drain_all=True)
+            partial = runtime.stream_buffer
+            content = (
+                partial + "\n\n[后续处理失败：{}]".format(value)
+                if partial
+                else str(value)
+            )
+            self._finish_stream(runtime, content, True)
+
+    def _flush_frame_stream(
+        self,
+        runtime: ConversationRuntime,
+        *,
+        drain_all: bool = False,
+    ) -> None:
+        if runtime.conversation_id != self.active_id:
+            runtime.frame_stream.clear()
+            return
+        if not runtime.frame_stream.pending_segments:
+            return
+        self.chat.configure(state="normal")
+        try:
+            while runtime.frame_stream.pending_segments:
+                segments = runtime.frame_stream.drain(
+                    max_segments=256 if drain_all else 64,
+                    max_chars=262144 if drain_all else 32768,
+                )
+                if not segments:
+                    break
+                for segment in segments:
+                    tag = {
+                        "chunk": "body",
+                        "thinking": "thinking",
+                        "thinking_head": "thinking_head",
+                        "tool": "tool",
+                        "error": "error",
+                    }.get(segment.kind, "body")
+                    self.chat.insert("end", segment.text, tag)
+                if not drain_all:
+                    break
+        finally:
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+
+    def _finish_folder_scan(
+        self,
+        runtime: ConversationRuntime,
+        value: Dict[str, object],
+    ) -> None:
+        if runtime.deleted:
+            return
+        path = Path(str(value.get("path", ""))).resolve()
+        scan_id = str(value.get("scan_id", ""))
+        if scan_id:
+            runtime.folder_scan_cancel_events.pop(scan_id, None)
+            runtime.folder_scan_futures.pop(scan_id, None)
+        target = next(
+            (
+                item
+                for item in runtime.vi_folders
+                if Path(str(item.get("path"))).resolve() == path
+                and (
+                    not scan_id
+                    or str(item.get("scan_id", "")) == scan_id
+                )
+            ),
             None,
         )
-        if conversation:
-            messages = conversation.setdefault("messages", [])
-            if isinstance(messages, list):
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": content,
-                        "reasoning": self.reasoning_buffer,
-                        "error": error,
-                    }
-                )
-            conversation["updated_at"] = time.time()
-        self.busy = False
-        self._set_busy_ui(False)
+        if target is None:
+            return
+        count = _nonnegative_int(value.get("count", 0))
+        error = str(value.get("error", ""))
+        if error or count <= 0:
+            runtime.vi_folders.remove(target)
+            runtime.composer_notice = (
+                "文件夹扫描失败：{}".format(error)
+                if error
+                else "所选文件夹中未发现 VI"
+            )
+            self._store_runtime_draft(runtime)
+            self._persist()
+            if runtime.conversation_id == self.active_id:
+                self.drop_hint.configure(text=runtime.composer_notice)
+                self._render_attachments()
+            return
+        target["count"] = count
+        target["pending"] = False
+        if count > 50:
+            target["needs_confirmation"] = True
+        self._store_runtime_draft(runtime)
         self._persist()
-        self._render_active()
+        if count > 50:
+            if runtime.conversation_id != self.active_id:
+                return
+            self._confirm_large_vi_folders(runtime)
+            return
+        if runtime.conversation_id == self.active_id:
+            self.drop_hint.configure(text="已发现 {} 个 VI".format(count))
+            self._render_attachments()
+
+    def _confirm_large_vi_folders(
+        self,
+        runtime: Optional[ConversationRuntime],
+    ) -> None:
+        if runtime is None or runtime.conversation_id != self.active_id:
+            return
+        target = next(
+            (
+                item
+                for item in runtime.vi_folders
+                if bool(item.get("needs_confirmation"))
+            ),
+            None,
+        )
+        if target is None:
+            return
+        count = int(target.get("count", 0))
+        folder = Path(str(target.get("path", "")))
+        conversation = self._conversation_for(runtime.conversation_id) or {}
+        accepted = messagebox.askyesno(
+            "确认批量解析",
+            "对话“{}”中的文件夹 {} 递归发现 {} 个 VI。真实解析可能耗时较长，是否仍添加？".format(
+                conversation.get("title", "新对话"),
+                folder.name,
+                count,
+            ),
+            parent=self.root,
+        )
+        if accepted:
+            target.pop("needs_confirmation", None)
+            self.drop_hint.configure(text="已发现 {} 个 VI".format(count))
+        else:
+            runtime.vi_folders.remove(target)
+            self.drop_hint.configure(text="已取消大型 VI 文件夹")
+        self._store_runtime_draft(runtime)
+        self._persist()
+        self._render_attachments()
+
+    def _finish_stream(
+        self,
+        runtime: ConversationRuntime,
+        content: str,
+        error: bool,
+        *,
+        canceled: Optional[bool] = None,
+    ) -> None:
+        request_id = runtime.current_request_id
+        render_start = runtime.stream_render_start
+        snapshot = runtime.settings_snapshot or self.settings
+        reasoning = runtime.reasoning_buffer
+        tool_activity = runtime.tool_buffer
+        registry = runtime.tool_registry
+        if canceled is None:
+            canceled = runtime.stop_event.is_set()
+        # 兜底关闭思考指示，避免空响应/出错时进度条一直转（仅当前对话）。
+        if runtime.conversation_id == self.active_id and getattr(
+            self,
+            "_thinking_active",
+            False,
+        ):
+            self._set_thinking(False)
+        final_status = "failed" if error else ("canceled" if canceled else "completed")
+        conversation = self._conversation_for(runtime.conversation_id)
+        if conversation:
+            with self._conversation_guard():
+                messages = conversation.setdefault("messages", [])
+                if isinstance(messages, list):
+                    assistant_found = False
+                    for message in messages:
+                        if not isinstance(message, dict):
+                            continue
+                        if str(message.get("request_id", "")) != request_id:
+                            continue
+                        message["status"] = final_status
+                        if message.get("role") == "assistant":
+                            message["content"] = content
+                            message["reasoning"] = reasoning
+                            message["tool_activity"] = tool_activity
+                            message["error"] = error
+                            assistant_found = True
+                    if not assistant_found:
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": content,
+                                "reasoning": reasoning,
+                                "tool_activity": tool_activity,
+                                "error": error,
+                                "request_id": request_id,
+                                "status": final_status,
+                                "model": snapshot.model,
+                                "provider": snapshot.provider,
+                            }
+                        )
+                conversation["updated_at"] = time.time()
+        if registry is not None:
+            try:
+                registry.close()
+            except Exception:
+                pass
+        runtime.finish(final_status, content if error else "")
+        if runtime.deleted:
+            self.runtimes.pop(runtime.conversation_id, None)
+            self._persist()
+            return
+        if runtime.conversation_id == self.active_id and render_start:
+            self.chat.configure(state="normal")
+            self.chat.delete(render_start, "end")
+            self.chat.insert(
+                "end",
+                "LV Agent · {}\n".format(snapshot.model),
+                "assistant_head",
+            )
+            if snapshot.show_thinking and reasoning:
+                self.chat.insert("end", "Think\n", "thinking_head")
+                self.chat.insert(
+                    "end",
+                    reasoning + "\n",
+                    "thinking",
+                )
+            if tool_activity:
+                self.chat.insert("end", tool_activity, "tool")
+            self._insert_content(content, error)
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        elif runtime.conversation_id == self.active_id:
+            self._render_active()
+        self._runtime_ui_changed(
+            runtime,
+            "请求失败" if error else ("已停止生成" if canceled else "请求已完成"),
+        )
+        self._persist()
+
+    def _runtime_ui_changed(
+        self,
+        runtime: ConversationRuntime,
+        hint: str = "",
+    ) -> None:
+        self._refresh_conversation_list()
+        if runtime.conversation_id != self.active_id:
+            return
+        self._set_busy_ui(runtime.busy)
+        self.drop_hint.configure(text=hint or self._runtime_hint(runtime))
 
     def _set_thinking(self, busy: bool) -> None:
         """模型思考期（工具完成→首字之间的静默）的 loading 指示。
@@ -1671,17 +3013,34 @@ class LVAgentDesktop:
         except tk.TclError:
             pass
 
+    def _cancel_pulse_schedule(self) -> None:
+        pulse_after_id = getattr(self, "_pulse_after_id", None)
+        if pulse_after_id is not None:
+            after_cancel = getattr(self.root, "after_cancel", None)
+            if callable(after_cancel):
+                try:
+                    after_cancel(pulse_after_id)
+                except tk.TclError:
+                    pass
+        self._pulse_after_id = None
+
     def _start_pulse(self) -> None:
         """开始当前生成行的脉冲指示；幂等。"""
-        if self._pulse_after_id is not None:
-            self.root.after_cancel(self._pulse_after_id)
+        self._cancel_pulse_schedule()
         self._pulse_phase = 0
         self._pulse_after_id = self.root.after(350, self._pulse_tick)
 
     def _pulse_tick(self) -> None:
         self._pulse_after_id = None
         try:
-            target_id = self.sending_conversation_id or self.active_id
+            # phase0 架构下没有全局 sending_conversation_id：优先脉冲正在生成的对话，
+            # 其次是当前激活对话。
+            target_id = ""
+            for candidate in self.runtimes.values():
+                if candidate.busy:
+                    target_id = candidate.conversation_id
+                    break
+            target_id = target_id or self.active_id
             index = None
             title = ""
             for offset, conversation in enumerate(self.conversations):
@@ -1706,26 +3065,34 @@ class LVAgentDesktop:
 
     def _stop_pulse(self) -> None:
         """停止脉冲并还原纯标题列表。"""
-        if self._pulse_after_id is not None:
+        self._cancel_pulse_schedule()
+        if hasattr(self, "conversation_list"):
             try:
-                self.root.after_cancel(self._pulse_after_id)
+                self._refresh_conversation_list()
             except tk.TclError:
                 pass
-            self._pulse_after_id = None
-        try:
-            self._refresh_conversation_list()
-        except tk.TclError:
-            pass
 
     def _set_busy_ui(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        self.new_button.configure(state=state)
-        self.conversation_list.configure(state=state)
+        self.new_button.configure(state="normal")
+        self.conversation_list.configure(state="normal")
         self.attach_button.configure(state=state)
         self.folder_button.configure(state=state)
-        self.permission_button.configure(state=state)
+        permission_button = getattr(self, "permission_button", None)
+        if permission_button is not None:
+            permission_button.configure(state=state)
+        self.input.configure(state=state)
         self.send_button.configure(state=state)
+        controls = getattr(self, "agent_controls", None)
+        if controls is not None:
+            controls.set_enabled(not busy)
         if busy:
+            runtime = self._runtime_for(create=False)
+            stopping = bool(runtime and runtime.status == "stopping")
+            self.stop_button.configure(
+                text="正在停止…" if stopping else "停止 ■",
+                state="disabled" if stopping else "normal",
+            )
             self.send_button.pack_forget()
             self.stop_button.pack(side="right")
             self._start_pulse()
@@ -1735,24 +3102,100 @@ class LVAgentDesktop:
             self.send_button.pack(side="right")
             self._stop_pulse()
 
+    def _cancel_runtime(
+        self,
+        runtime: ConversationRuntime,
+        *,
+        force: bool = False,
+        request_id: str = "",
+        refresh_ui: bool = True,
+    ) -> bool:
+        expected_request_id = request_id or runtime.current_request_id
+        if expected_request_id != runtime.current_request_id:
+            return False
+        if not runtime.busy and not force:
+            return False
+        registry = runtime.tool_registry
+        client = runtime.client
+        worker = runtime.worker
+        was_preparing = runtime.status == "preparing"
+        runtime.status = "stopping"
+        runtime.stop_event.set()
+        canceled_tool = False
+        if registry is not None:
+            try:
+                canceled_tool = bool(registry.cancel_current(force=force))
+            except Exception:
+                canceled_tool = False
+        if client is not None:
+            try:
+                client.cancel()
+            except Exception:
+                pass
+        scheduler = getattr(self, "request_scheduler", None)
+        canceled_worker = False
+        try:
+            if scheduler is not None:
+                canceled_worker = bool(scheduler.cancel(worker))
+            else:
+                cancel = getattr(worker, "cancel", None)
+                canceled_worker = bool(callable(cancel) and cancel())
+        except Exception:
+            canceled_worker = False
+        if canceled_worker:
+            self._queue_event(
+                runtime,
+                "message_error" if was_preparing else "done",
+                "canceled" if was_preparing else {"canceled": True},
+                request_id=expected_request_id,
+            )
+        if refresh_ui:
+            self._refresh_conversation_list()
+        return canceled_tool
+
     def _stop(self) -> None:
-        if not self.busy:
+        if not hasattr(self, "runtimes") or not hasattr(self, "active_id"):
+            self._stop_legacy_request()
+            return
+
+        runtime = self._runtime_for(create=False)
+        if runtime is None or not runtime.busy:
+            return
+        self._cancel_runtime(runtime)
+        self.stop_button.configure(text="正在停止…", state="disabled")
+        request_id = runtime.current_request_id
+        self.root.after(
+            2500,
+            lambda selected=runtime, expected=request_id: self._force_stop_if_needed(
+                selected,
+                expected,
+            ),
+        )
+
+    def _stop_legacy_request(self) -> None:
+        if not getattr(self, "busy", False):
             return
         self.stop_event.set()
         self.tool_registry.cancel_current()
-        client = self.request_client
+        client = getattr(self, "request_client", None)
         if client is not None:
             client.cancel()
         self.stop_button.configure(text="正在停止…", state="disabled")
-        self.root.after(2500, self._force_stop_if_needed)
+        self.root.after(2500, self._force_stop_legacy_if_needed)
 
-    def _force_stop_if_needed(self) -> None:
-        if not self.busy or not self.stop_event.is_set():
+    def _force_stop_legacy_if_needed(self) -> None:
+        if not getattr(self, "busy", False) or not self.stop_event.is_set():
             return
-        self.stop_button.configure(text="正在强制中止 LabVIEW…", state="disabled")
-        threading.Thread(target=self._force_stop_worker, daemon=True).start()
+        self.stop_button.configure(
+            text="正在强制中止 LabVIEW…",
+            state="disabled",
+        )
+        threading.Thread(
+            target=self._force_stop_legacy_worker,
+            daemon=True,
+        ).start()
 
-    def _force_stop_worker(self) -> None:
+    def _force_stop_legacy_worker(self) -> None:
         try:
             forced = self.tool_registry.cancel_current(force=True)
             if forced:
@@ -1764,8 +3207,88 @@ class LVAgentDesktop:
                 )
         except Exception as exc:
             self.events.put(
-                ("tool", "⚠ 强制停止 LabVIEW 时出现问题：{}\n".format(exc))
+                (
+                    "tool",
+                    "⚠ 强制停止 LabVIEW 时出现问题：{}\n".format(exc),
+                )
             )
+
+    def _force_stop_if_needed(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+    ) -> None:
+        if (
+            request_id != runtime.current_request_id
+            or not runtime.busy
+            or not runtime.stop_event.is_set()
+        ):
+            return
+        if runtime.conversation_id == self.active_id:
+            self.stop_button.configure(
+                text="正在强制中止 LabVIEW…",
+                state="disabled",
+            )
+        threading.Thread(
+            target=self._force_stop_worker,
+            args=(runtime, request_id),
+            daemon=True,
+        ).start()
+        self.root.after(
+            1000,
+            lambda selected=runtime, expected=request_id: self._detach_request_if_needed(
+                selected,
+                expected,
+            ),
+        )
+
+    def _detach_request_if_needed(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+    ) -> None:
+        if request_id != runtime.current_request_id or not runtime.busy:
+            return
+        self._queue_event(
+            runtime,
+            "tool",
+            "■ 后台操作未响应取消，已从当前对话分离。\n",
+            request_id=request_id,
+        )
+        self._queue_event(
+            runtime,
+            "done",
+            {"canceled": True, "detached": True},
+            request_id=request_id,
+        )
+
+    def _force_stop_worker(
+        self,
+        runtime: ConversationRuntime,
+        request_id: str,
+    ) -> None:
+        try:
+            forced = self._cancel_runtime(
+                runtime,
+                force=True,
+                request_id=request_id,
+                refresh_ui=False,
+            )
+            if forced and request_id == runtime.current_request_id:
+                self._queue_event(
+                    runtime,
+                    "tool",
+                    "■ 当前 LabVIEW COM 调用未及时退出，已强制关闭 LabVIEW。\n",
+                    request_id=request_id,
+                )
+        except Exception as exc:
+            if request_id == runtime.current_request_id:
+                self._queue_event(
+                    runtime,
+                    "tool",
+                    "⚠ 强制停止 LabVIEW 时出现问题：{}\n".format(exc),
+                    request_id=request_id,
+                )
 
     def _open_settings(self) -> None:
         # 设置可在任意时刻打开：与 agent 流互不依赖（新设置在下次发送才生效），
@@ -1777,6 +3300,43 @@ class LVAgentDesktop:
             log_event("open_settings_error: {}".format(exc))
             messagebox.showerror("设置", "打开设置失败：{}".format(exc), parent=self.root)
 
+    def _save_agent_preferences(self) -> None:
+        try:
+            self.settings.save_local()
+        except (OSError, RuntimeError) as exc:
+            runtime = self._runtime_for(create=False)
+            if runtime is not None:
+                runtime.composer_notice = "模型偏好保存失败：{}".format(exc)
+                if runtime.conversation_id == self.active_id:
+                    self.drop_hint.configure(text=runtime.composer_notice)
+
+    def _on_agent_mode_changed(self, mode_key: str) -> None:
+        self.settings.agent_mode = AgentMode.parse(mode_key).value
+        self._save_agent_preferences()
+        self._update_model_status()
+
+    def _on_agent_model_changed(self, model_name: str) -> None:
+        try:
+            apply_known_model(self.settings, model_name)
+        except ValueError as exc:
+            messagebox.showerror("模型切换失败", str(exc), parent=self.root)
+            self._update_model_status()
+            return
+        self._save_agent_preferences()
+        self._update_model_status()
+        if not self.settings.api_key:
+            self.root.after(0, self._open_settings)
+
+    def _on_agent_effort_changed(self, effort_name: str) -> None:
+        self.settings.reasoning_effort = effort_name
+        self._save_agent_preferences()
+        self._update_model_status()
+
+    def _on_agent_thinking_changed(self, enabled: bool) -> None:
+        self.settings.thinking_enabled = bool(enabled)
+        self._save_agent_preferences()
+        self._update_model_status()
+
     def _apply_settings(self, settings: ModelSettings) -> None:
         self.settings = settings
         self._update_model_status()
@@ -1784,25 +3344,155 @@ class LVAgentDesktop:
 
     def _update_model_status(self) -> None:
         ready = bool(self.settings.api_key and self.settings.base_url and self.settings.model)
+        display_model = display_model_name(
+            self.settings.model,
+            self.settings.provider,
+        )
+        sidebar_text = "{} · {}".format(self.settings.provider, display_model)
+        if len(sidebar_text) > 27:
+            sidebar_text = sidebar_text[:26] + "…"
         self.status_dot.configure(fg="#42d7a1" if ready else "#7f8c93")
-        self.status_label.configure(text="{} · {}".format(self.settings.provider, self.settings.model))
-        self.model_label.configure(text="{}  /  {}".format(self.settings.provider, self.settings.model))
+        self.status_label.configure(text=sidebar_text)
+        self.model_label.configure(
+            text="{}  /  {}  /  {}".format(
+                self.settings.provider,
+                display_model,
+                self.settings.reasoning_effort,
+            )
+        )
+        controls = getattr(self, "agent_controls", None)
+        if controls is not None:
+            controls.sync(
+                mode=self.settings.agent_mode,
+                model=self.settings.model,
+                effort=self.settings.reasoning_effort,
+                thinking_enabled=self.settings.thinking_enabled,
+            )
 
-    def _persist(self) -> None:
-        save_conversations(self.conversations)
+    def _persist(self, *, immediate: bool = False) -> None:
+        try:
+            self.persistence_writer.submit(self.conversations)
+            if immediate:
+                self.persistence_writer.flush(timeout=5.0)
+        except RuntimeError:
+            if not self.persistence_writer.is_alive:
+                try:
+                    save_conversations(self._conversation_snapshot())
+                except OSError:
+                    pass
+
+    def _drain_events_for_shutdown(
+        self,
+        *,
+        max_events: int = 8192,
+        max_seconds: float = 0.25,
+    ) -> None:
+        deadline = time.monotonic() + max(0.01, max_seconds)
+        processed = 0
+        while processed < max_events and time.monotonic() < deadline:
+            try:
+                event = DesktopEvent.coerce(self.events.get_nowait())
+            except queue.Empty:
+                return
+            except (TypeError, ValueError):
+                continue
+            processed += 1
+            if event.kind == "approval_required" and isinstance(
+                event.payload,
+                ToolApprovalRequest,
+            ):
+                event.payload.resolve(False)
+                continue
+            if event.kind in {"persistence_error", "folder_scanned"}:
+                continue
+            runtime = self._runtime_for(
+                event.conversation_id or self.active_id,
+                create=False,
+            )
+            if runtime is None:
+                if event.kind == "approval_required" and isinstance(
+                    event.payload,
+                    ToolApprovalRequest,
+                ):
+                    event.payload.resolve(False)
+                continue
+            if event.kind == "text_batch":
+                event = DesktopEvent(
+                    kind=event.kind,
+                    payload=self._take_text_batch(runtime, event.request_id),
+                    conversation_id=event.conversation_id,
+                    request_id=event.request_id,
+                    sequence=event.sequence,
+                    timestamp=event.timestamp,
+                )
+            if not self._event_is_current(runtime, event):
+                continue
+            try:
+                self._handle_desktop_event(runtime, event)
+            except Exception:
+                continue
 
     def _close(self) -> None:
-        if self.busy:
-            self.stop_event.set()
-            self.tool_registry.cancel_current()
-            client = self.request_client
-            if client is not None:
-                client.cancel()
-        if self.file_drop is not None:
-            self.file_drop.close()
-        self._stop_pulse()
-        self._persist()
-        self.root.destroy()
+        self._closing = True
+        try:
+            self._stop_pulse()
+            try:
+                self._capture_active_draft()
+            except Exception:
+                pass
+            runtimes = list(self.runtimes.values())
+            for runtime in runtimes:
+                try:
+                    self._store_runtime_draft(runtime)
+                except Exception:
+                    pass
+                self._cancel_folder_scans(runtime)
+                if runtime.busy:
+                    try:
+                        self._cancel_runtime(runtime, refresh_ui=False)
+                    except Exception:
+                        runtime.stop_event.set()
+            try:
+                self.io_scheduler.close(wait=False)
+            except Exception:
+                pass
+            try:
+                self.request_scheduler.close(wait=False)
+            except Exception:
+                pass
+            self._drain_events_for_shutdown()
+            for runtime in runtimes:
+                registry = runtime.tool_registry
+                if registry is not None:
+                    try:
+                        registry.close()
+                    except Exception:
+                        pass
+            try:
+                if self.file_drop is not None:
+                    self.file_drop.close()
+            except Exception:
+                pass
+            try:
+                self.com_broker.force_cancel()
+            except Exception:
+                pass
+            try:
+                self.com_broker.close(wait=False, cancel_pending=True)
+            except Exception:
+                pass
+            self._persist()
+            try:
+                closed = self.persistence_writer.close(timeout=None)
+            except Exception:
+                closed = False
+            if not closed and not self.persistence_writer.is_alive:
+                try:
+                    save_conversations(self._conversation_snapshot())
+                except (OSError, TypeError, ValueError):
+                    pass
+        finally:
+            self.root.destroy()
 
 
 def main() -> None:

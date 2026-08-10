@@ -1,0 +1,50 @@
+{
+  "vi_name": "Replace Array Elements",
+  "function_name": "Replace_Array_Elements",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\replace-array-elements-14e5f25eea\\vi_modules\\replace_array_elements.py",
+  "ops": 13,
+  "params": [
+    {
+      "name": "Original 1D Array",
+      "type": "Array"
+    },
+    {
+      "name": "Original 2D Array",
+      "type": "Array"
+    },
+    {
+      "name": "New Element",
+      "type": "DBL"
+    },
+    {
+      "name": "Element Index",
+      "type": "I32"
+    },
+    {
+      "name": "Row Index",
+      "type": "I32"
+    },
+    {
+      "name": "Column Index",
+      "type": "I32"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Case 1 - Replace One Element in 1D Array",
+      "type": "Array"
+    },
+    {
+      "name": "Case 2 - Replace One Element in 2D Array",
+      "type": "Array"
+    },
+    {
+      "name": "Case 3 - Replace One Row in 2D Array",
+      "type": "Array"
+    },
+    {
+      "name": "Case 4 - Replace One Column in 2D Array",
+      "type": "Array"
+    }
+  ]
+}

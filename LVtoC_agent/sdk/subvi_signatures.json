@@ -1,0 +1,1411 @@
+{
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\controls and indicators\\xcontrols\\dual mode thermometer\\c to f.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Controls and Indicators\\XControls\\Dual Mode Thermometer\\C to F.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Celsius",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Fahrenheit",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\numerics\\numeric functions.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Numerics\\Numeric Functions.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Numeric Addend 1",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Numeric Addend 2",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array Addend 1",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array Addend 2",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Real Matrix Addend 1",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Real Matrix Addend 2",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster Addend 1",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster Addend 2",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Numeric",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Numeric Sum",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Array Sum",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Real Matrix Sum",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Cluster Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Time Stamp Control 2",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Analysis\\Matrix\\Numeric\\Add\\Add.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Analysis\\Matrix\\Numeric\\Add\\Add.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "Real_Matrix_A",
+        "label": "Real_Matrix_A",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Real_Matrix_B",
+        "label": "Real_Matrix_B",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "A_add_B",
+        "label": "A_add_B",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\arrays\\build array.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Arrays\\Build Array.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Array of Numeric Data 1",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array of Numeric Data 2",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array of Numeric Data 3",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Concatenated Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Appended Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\arrays\\replace array elements.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Arrays\\Replace Array Elements.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Original 1D Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Original 2D Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "New Element",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Element Index",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Row Index",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Column Index",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Case 1 - Replace One Element in 1D Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Case 2 - Replace One Element in 2D Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Case 3 - Replace One Row in 2D Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Case 4 - Replace One Column in 2D Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\booleans\\boolean functions.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Booleans\\Boolean Functions.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Boolean X",
+        "label": "",
+        "type_name": "Boolean",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Boolean Y",
+        "label": "",
+        "type_name": "Boolean",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Input Array X",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Input Array Y",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Input Cluster X",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Input Cluster Y",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Mask",
+        "label": "",
+        "type_name": "U32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Input",
+        "label": "",
+        "type_name": "U32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Matrix X",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Matrix Y",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "X and Y?",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Mask Binary",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Input Binary",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Result Binary",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\comparison\\comparison functions.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Comparison\\Comparison Functions.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Numeric 1",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Numeric 2",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String 1",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String 2",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster 1",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster 2",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Time Stamp",
+        "label": "",
+        "type_name": "Unknown",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array to Array 1",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array to Array 2",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Scalar",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Numeric Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "String Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Path Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Cluster Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Refnum Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Numeric Refnum Value 1",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Numeric Refnum Value 2",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Array to Array Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Array to Scalar Result",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Utility\\traverseref.llb\\Traverse for GObjects.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Utility\\traverseref.llb\\Traverse for GObjects.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "VI_Refnum",
+        "label": "VI_Refnum",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Class_Name",
+        "label": "Class_Name",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "error_in__no_error_",
+        "label": "error_in__no_error_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Traverse_Target",
+        "label": "Traverse_Target",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Traverse_Generated_Code__F_",
+        "label": "Traverse_Generated_Code__F_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Other_Refnum",
+        "label": "Other_Refnum",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "dup_VI_Refnum",
+        "label": "dup_VI_Refnum",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "References",
+        "label": "References",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "__of_Refs",
+        "label": "__of_Refs",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "error_out",
+        "label": "error_out",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Utility\\error.llb\\Simple Error Handler.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Utility\\error.llb\\Simple Error Handler.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "error_code__no_error_0_",
+        "label": "error_code__no_error_0_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "error_source______",
+        "label": "error_source______",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "type_of_dialog__OK_msg_1_",
+        "label": "type_of_dialog__OK_msg_1_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "error_in__no_error_",
+        "label": "error_in__no_error_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "error_",
+        "label": "error_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "code_out",
+        "label": "code_out",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "source_out",
+        "label": "source_out",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "error_out",
+        "label": "error_out",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "message",
+        "label": "message",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\arrays\\array to spreadsheet string.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Arrays\\Array to Spreadsheet String.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Original 2D Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Delimiter ('\\' Codes Display)",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Format String",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Resulting Spreadsheet String (Normal Display)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Resulting Spreadsheet String ('\\' Codes Display)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\strings\\string length.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Strings\\String Length.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "String",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array of Strings",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster of Strings",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Cluster",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array of Clusters",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Length",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\object-oriented programming\\graphics\\point\\get xy cluster.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Object-Oriented Programming\\Graphics\\Point\\Get XY Cluster.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Point.lvclass",
+        "label": "",
+        "type_name": "Cluster",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "XY Cluster",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\waveform\\waveform - get time array.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Waveform\\Waveform - Get Time Array.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "dt",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "X Array Timestamps (s)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Waveform\\Support VIs\\Simple Sine Waveform.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Waveform\\Support VIs\\Simple Sine Waveform.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "offset",
+        "label": "offset",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "t0",
+        "label": "t0",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "n_cycles",
+        "label": "n_cycles",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "amplitude",
+        "label": "amplitude",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "delta_t",
+        "label": "delta_t",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "n_points",
+        "label": "n_points",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "sine_waveform",
+        "label": "sine_waveform",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Waveform\\WDTOps.llb\\Get Waveform Time Array.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\vi.lib\\Waveform\\WDTOps.llb\\Get Waveform Time Array.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "waveform_in",
+        "label": "waveform_in",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "error_in__no_error_",
+        "label": "error_in__no_error_",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "X_array",
+        "label": "X_array",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "error_out",
+        "label": "error_out",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\waveform\\waveform - create.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Waveform\\Waveform - Create.vi",
+    "description": "",
+    "params": [],
+    "returns": [
+      {
+        "name": "Waveform",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\structures\\case structure\\case structure - selector data types.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Structures\\Case Structure\\Case Structure - Selector Data Types.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Boolean",
+        "label": "",
+        "type_name": "Boolean",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Integer",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\structures\\parallel for loop\\parallel for loop reduction.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Structures\\Parallel For Loop\\Parallel For Loop Reduction.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Tolerance",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Sums Match",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\structures\\shift registers and tunnels\\running average with shift registers.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Structures\\Shift Registers and Tunnels\\Running Average with Shift Registers.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Stop",
+        "label": "",
+        "type_name": "Unknown",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Random_Plot",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\control\\pid\\subvis\\shift register delay.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\control\\PID\\subVIs\\Shift Register Delay.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "n delay (0)",
+        "label": "",
+        "type_name": "I32",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "input",
+        "label": "",
+        "type_name": "DBL",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "output",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\application control\\vi scripting\\structures\\vi scripting with structures - for loop.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Application Control\\VI Scripting\\Structures\\VI Scripting with Structures - For Loop.vi",
+    "description": "This example contains sample code demonstrating common VI Scripting navigational tasks relating to For Loops.",
+    "params": [],
+    "returns": [],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\strings\\concatenate strings.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Strings\\Concatenate Strings.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "String 1",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String 2",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String 3",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Array",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "String",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Concatenated String",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Concatenated Array",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\arrays\\separate array values.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Arrays\\Separate Array Values.vi",
+    "description": "This VI takes an input array that contains a mixture of positive and negative values and separates that array into two smaller arrays - one containing just the negative values and one containing just the positive values.",
+    "params": [],
+    "returns": [],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\arrays\\array to cluster.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Arrays\\Array to Cluster.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Array of Strings",
+        "label": "",
+        "type_name": "Array",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Cluster",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\collections\\map collection - word counting.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Map Collection - Word Counting.vi",
+    "description": "This VI demonstrates basic use of the map data type. Maps are used to create a collection of keys and associate each unique key with a value. The user selects the two data types used for the keys and for the values. This example uses maps to count the occurrences of each word within a block of text.",
+    "params": [],
+    "returns": [],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\collections\\set collection - word counting.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "First Text",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "Second Text",
+        "label": "",
+        "type_name": "String",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "set union (first set plus second set)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "set difference (first set minus second set)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "set symmetric difference (elements appearing in only one set)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "set intersection (elements appearing in both sets)",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\214e2411-e885-4139-af83-e02a11493df7.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\214e2411-e885-4139-af83-e02a11493df7.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "ter_1282",
+        "label": "ter_1282",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "ter_047F",
+        "label": "ter_047F",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "symmetric_difference",
+        "label": "symmetric_difference",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\cb11257e-e248-458f-bcf0-1ca918c3c020.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\cb11257e-e248-458f-bcf0-1ca918c3c020.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "ter_1282",
+        "label": "ter_1282",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "ter_047F",
+        "label": "ter_047F",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "difference",
+        "label": "difference",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\e54fb21d-341e-46d8-a21e-cf9099815c20.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\e54fb21d-341e-46d8-a21e-cf9099815c20.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "ter_1282",
+        "label": "ter_1282",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "ter_047F",
+        "label": "ter_047F",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "intersection",
+        "label": "intersection",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\64db6fbb-dfd0-483e-b932-8baaad96f575.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Collections\\Set Collection - Word Counting.vi\\64db6fbb-dfd0-483e-b932-8baaad96f575.vi",
+    "description": "inferred_from_call_site",
+    "params": [
+      {
+        "name": "ter_1282",
+        "label": "ter_1282",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      },
+      {
+        "name": "ter_047F",
+        "label": "ter_047F",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "union",
+        "label": "union",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\application control\\vi scripting\\structures\\vi scripting with structures - while loop.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Application Control\\VI Scripting\\Structures\\VI Scripting with Structures - While Loop.vi",
+    "description": "This example contains sample code demonstrating common VI Scripting navigational tasks relating to While Loops.",
+    "params": [],
+    "returns": [],
+    "enums": {},
+    "clusters": {}
+  },
+  "c:\\program files (x86)\\national instruments\\labview 2020\\examples\\application control\\vi scripting\\selected objects and the clipboard\\using the vi activation event for vi scripting.vi": {
+    "path": "C:\\Program Files (x86)\\National Instruments\\LabVIEW 2020\\examples\\Application Control\\VI Scripting\\Selected Objects and the Clipboard\\Using the VI Activation Event for VI Scripting.vi",
+    "description": "",
+    "params": [
+      {
+        "name": "Stop",
+        "label": "",
+        "type_name": "Unknown",
+        "default_value": null,
+        "is_indicator": false
+      }
+    ],
+    "returns": [
+      {
+        "name": "Selected VI",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Selected Object Types",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      },
+      {
+        "name": "Active Window",
+        "label": "",
+        "type_name": "ANY",
+        "default_value": null,
+        "is_indicator": true
+      }
+    ],
+    "enums": {},
+    "clusters": {}
+  }
+}

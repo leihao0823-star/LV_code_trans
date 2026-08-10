@@ -47,6 +47,10 @@ def is_scaffold_line(line: str) -> bool:
         return True
     if re.search(r"\.movetoDiagram\(", s, re.I):
         return True
+    # Structure 停止模式声明（WhileLoop_498.StopIfTrue=False）是折叠元数据，
+    # 不是可执行的 Python；真正的停止条件由 End terminal 连线驱动。
+    if re.match(r"^\w+\.StopIf(?:True|False)\s*=\s*(?:True|False)\s*$", s, re.I):
+        return True
     if _VIPATH.search(s):
         return True
     if re.match(r"^matrix_in\s*=\s*ter_\w+\s*$", s, re.I):
@@ -159,6 +163,7 @@ def translate_viscript_statements(line: str, control_map: dict[str, str]) -> lis
         _translate_named_bundle,
         _translate_index_array_rows,
         _translate_index_array_none,
+        _translate_replace_array_subset,
         _translate_stack_array,
         _translate_build_array,
         _translate_vilogic_select,
@@ -652,6 +657,60 @@ def _translate_index_array_none(s: str) -> list[str] | None:
     # Two element outputs from 1D row: ter_0C64, ter_0C80 = index_array(row, None, None)
     if len(targets) == 2 and rest.replace(" ", "") in ("None,None", "None, None"):
         return [f"{targets[0]}, {targets[1]} = {arr}[0], {arr}[1]"]
+
+    return None
+
+
+def _translate_replace_array_subset(s: str) -> list[str] | None:
+    """Lower viarray.replace_array_subset(array, indices_tuple, new_val) to Python array operations."""
+    m = re.match(
+        r"^([\w,\s]+)=\s*viarray\.replace_array_subset\(([^,]+),\s*\((.*?)\)\s*,\s*(.+)\)\s*$",
+        s.strip(),
+        re.I | re.DOTALL,
+    )
+    if not m:
+        return None
+    targets = [t.strip() for t in m.group(1).split(",") if t.strip()]
+    if len(targets) != 1:
+        return None
+    target = targets[0]
+    arr = m.group(2).strip()
+    raw_indices = m.group(3).strip()
+    new_val = m.group(4).strip()
+
+    indices = _split_top_level_args(raw_indices)
+    if not indices:
+        return None
+
+    # Case 1: 1D array index (e.g. (ctl_Element_Index.t))
+    if len(indices) == 1:
+        idx = indices[0].strip()
+        return [
+            f"{target} = [x for x in {arr}]",
+            f"{target}[int({idx})] = {new_val}",
+        ]
+
+    # Case 2: 2D array index (e.g. (row_idx, col_idx), (row_idx, None), (None, col_idx))
+    if len(indices) == 2:
+        row_idx = indices[0].strip()
+        col_idx = indices[1].strip()
+
+        if row_idx != "None" and col_idx != "None":
+            return [
+                f"{target} = [row[:] for row in {arr}]",
+                f"{target}[int({row_idx})][int({col_idx})] = {new_val}",
+            ]
+        elif row_idx != "None" and col_idx == "None":
+            return [
+                f"{target} = [row[:] for row in {arr}]",
+                f"{target}[int({row_idx})] = list({new_val})",
+            ]
+        elif row_idx == "None" and col_idx != "None":
+            return [
+                f"{target} = [row[:] for row in {arr}]",
+                f"for r_idx in range(min(len({target}), len({new_val}))):",
+                f"    {target}[r_idx][int({col_idx})] = {new_val}[r_idx]",
+            ]
 
     return None
 

@@ -1,5 +1,17 @@
-"""LLM 代码补丁：对生成结果做有界替换（非全量重写）。"""
+"""LLM code patches with hash and change-budget enforcement."""
 
-from .llm_patch import CodePatch, PatchKind, apply_patches
+from .llm_patch import (
+    CodePatch,
+    PatchApplyError,
+    PatchKind,
+    PatchPlan,
+    apply_patches,
+)
 
-__all__ = ["CodePatch", "PatchKind", "apply_patches"]
+__all__ = [
+    "CodePatch",
+    "PatchApplyError",
+    "PatchKind",
+    "PatchPlan",
+    "apply_patches",
+]

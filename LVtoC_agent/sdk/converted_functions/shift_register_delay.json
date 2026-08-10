@@ -1,0 +1,22 @@
+{
+  "vi_name": "Shift Register Delay",
+  "function_name": "Shift_Register_Delay",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\shift-register-delay-83cb8f4df8\\vi_modules\\shift_register_delay.py",
+  "ops": 208,
+  "params": [
+    {
+      "name": "n delay (0)",
+      "type": "I32"
+    },
+    {
+      "name": "input",
+      "type": "DBL"
+    }
+  ],
+  "returns": [
+    {
+      "name": "output",
+      "type": "DBL"
+    }
+  ]
+}

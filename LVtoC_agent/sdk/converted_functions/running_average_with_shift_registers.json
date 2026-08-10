@@ -1,0 +1,18 @@
+{
+  "vi_name": "Running Average with Shift Registers",
+  "function_name": "Running_Average_with_Shift_Registers",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\running-average-with-shift-registers-8db53615df\\vi_modules\\running_average_with_shift_registers.py",
+  "ops": 28,
+  "params": [
+    {
+      "name": "Stop",
+      "type": "Unknown"
+    }
+  ],
+  "returns": [
+    {
+      "name": "Random_Plot",
+      "type": "Unknown"
+    }
+  ]
+}

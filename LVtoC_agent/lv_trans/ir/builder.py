@@ -8,6 +8,7 @@ from pathlib import Path
 from ..graph.interface_parser import parse_interface
 from ..types.type_system import infer_type_from_literal
 from ..types.vi_mode import detect_vi_mode
+from .control_flow_pass import canonicalize_module_control_flow
 from .nodes import IrModule, IrNodeKind, TypedIrNode
 from .types import LvType, LvTypeKind, Terminal, TerminalDirection
 
@@ -32,7 +33,7 @@ def build_ir(
             for p in pseudo_params
         ]
 
-    return IrModule(
+    module = IrModule(
         vi_path=str(vi_path.resolve()),
         vi_name=vi_path.stem,
         mode=mode.value,
@@ -41,8 +42,9 @@ def build_ir(
         body=body,
         pseudo_params=pseudo_params,
         scc_strategy=scc_strategy,
-        ir_version=2,
+        ir_version=4,
     )
+    return canonicalize_module_control_flow(module)
 
 
 def _parse_body(pseudo: str) -> tuple[list[TypedIrNode], list[str]]:

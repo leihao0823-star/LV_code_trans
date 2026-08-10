@@ -1,0 +1,21 @@
+{
+  "vi_name": "Case Structure - Selector Data Types",
+  "function_name": "Case_Structure_Selector_Data_Types",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\case-structure-selector-data-types-92277bb0f7\\vi_modules\\case_structure___selector_data_types.py",
+  "ops": 56,
+  "params": [
+    {
+      "name": "Boolean",
+      "type": "Boolean"
+    },
+    {
+      "name": "Integer",
+      "type": "I32"
+    },
+    {
+      "name": "String",
+      "type": "String"
+    }
+  ],
+  "returns": []
+}

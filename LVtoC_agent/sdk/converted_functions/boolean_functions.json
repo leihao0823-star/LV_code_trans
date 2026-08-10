@@ -1,0 +1,70 @@
+{
+  "vi_name": "Boolean Functions",
+  "function_name": "Boolean_Functions",
+  "source_file": "D:\\code\\Agent\\LV_code_trans\\output\\ni_examples_sdk_build_full\\samples\\boolean-functions-7672843061\\vi_modules\\boolean_functions.py",
+  "ops": 55,
+  "params": [
+    {
+      "name": "Boolean X",
+      "type": "Boolean"
+    },
+    {
+      "name": "Boolean Y",
+      "type": "Boolean"
+    },
+    {
+      "name": "Input Array X",
+      "type": "Array"
+    },
+    {
+      "name": "Input Array Y",
+      "type": "Array"
+    },
+    {
+      "name": "Input Cluster X",
+      "type": "Cluster"
+    },
+    {
+      "name": "Input Cluster Y",
+      "type": "Cluster"
+    },
+    {
+      "name": "Mask",
+      "type": "U32"
+    },
+    {
+      "name": "Input",
+      "type": "U32"
+    },
+    {
+      "name": "Matrix X",
+      "type": "Array"
+    },
+    {
+      "name": "Matrix Y",
+      "type": "Array"
+    }
+  ],
+  "returns": [
+    {
+      "name": "X and Y?",
+      "type": "Cluster"
+    },
+    {
+      "name": "Result",
+      "type": "U32"
+    },
+    {
+      "name": "Mask Binary",
+      "type": "U32"
+    },
+    {
+      "name": "Input Binary",
+      "type": "U32"
+    },
+    {
+      "name": "Result Binary",
+      "type": "U32"
+    }
+  ]
+}

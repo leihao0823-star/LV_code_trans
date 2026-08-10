@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..ir import build_ir_from_enriched
+from ..ir.control_flow_pass import canonicalize_module_control_flow
 from ..ir.extensions.cluster_array import enrich_cluster_array_nodes
 from ..parser import PseudocodeParser
 from ..sdk import SDKLibrary
@@ -42,4 +43,5 @@ def build_module_from_pseudo(
         pseudo=pseudo,
         scc_strategy=scc_strategy,
     )
-    return enrich_cluster_array_nodes(module)
+    module = enrich_cluster_array_nodes(module)
+    return canonicalize_module_control_flow(module)

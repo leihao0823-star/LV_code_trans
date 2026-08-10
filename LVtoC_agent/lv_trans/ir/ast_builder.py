@@ -14,7 +14,7 @@ from ..ast.models import OpKind, OpNode
 from ..bridge.agent import TargetLanguage
 from ..graph.interface_parser import parse_interface
 from ..graph.terminal_merge import find_control_id_collisions, merge_terminals
-from ..lowering.rules.subvi import align_call_args_to_signature
+from ..lowering.rules.subvi import align_call_args_to_signature, split_top_level_args
 from ..sdk.library import SDKLibrary
 from ..semantic.enrich import EnrichedVI_AST
 from ..types.naming import normalize_key, vi_to_function_name
@@ -102,9 +102,26 @@ def build_ir_from_enriched(
         callees=list(ast.subvi_dependencies),
         body=body,
         scc_strategy=scc_strategy,
-        ir_version=3,
+        ir_version=4,
+        pseudo_params=_parse_pseudo_params(pseudo),
         pseudo_source=pseudo or "",
     )
+
+
+def _parse_pseudo_params(pseudo: str) -> list[str]:
+    """Recover Advisor ``def`` parameters for connector-less production extracts."""
+
+    for line in (pseudo or "").splitlines():
+        match = re.match(r"^\s*def\s+[A-Za-z_]\w*\s*\((.*)\)\s*:\s*$", line)
+        if not match:
+            continue
+        params: list[str] = []
+        for item in split_top_level_args(match.group(1)):
+            name = item.partition("=")[0].partition(":")[0].strip().lstrip("*")
+            if re.fullmatch(r"[A-Za-z_]\w*", name):
+                params.append(name)
+        return params
+    return []
 
 
 def resolve_subvi_fn(callee_path: str, sdk: SDKLibrary) -> tuple[str, bool]:
@@ -232,7 +249,10 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
         callee_path = op.attrs.get("callee_path", "")
         fn, resolved = resolve_subvi_fn(callee_path, sdk)
         targets = op.result_vars
-        args, index_suffix = _parse_subvi_args(line)
+        args = str(op.attrs.get("args", ""))
+        index_suffix = str(op.attrs.get("index_suffix", ""))
+        if not args and not index_suffix:
+            args, index_suffix = _parse_subvi_args(line)
         if _is_dynamic_data_to_1d_dbl_array(
             callee_path,
             targets,
@@ -310,7 +330,11 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
         )
 
     if op.op_kind == OpKind.NAMED_UNBUNDLE:
-        targets, source, fields = _parse_named_unbundle(line)
+        targets = list(op.result_vars)
+        source = str(op.attrs.get("source", ""))
+        fields = list(op.attrs.get("fields") or [])
+        if not targets or not source or not fields:
+            targets, source, fields = _parse_named_unbundle(line)
         sem_names = [sem.get(t, t) for t in targets] if targets else []
         return TypedIrNode(
             kind=IrNodeKind.CLUSTER_UNBUNDLE,
@@ -325,7 +349,11 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
             semantic_name=sem_names[0] if len(sem_names) == 1 else None,
         )
     if op.op_kind == OpKind.NAMED_BUNDLE:
-        targets, base, fields = _parse_named_bundle(line)
+        targets = list(op.result_vars)
+        base = str(op.attrs.get("base", ""))
+        fields = dict(op.attrs.get("fields") or {})
+        if not targets or not base or not fields:
+            targets, base, fields = _parse_named_bundle(line)
         return TypedIrNode(
             kind=IrNodeKind.CLUSTER_BUILD,
             attrs={
@@ -353,10 +381,16 @@ def _op_to_ir_node(op: OpNode, enriched: EnrichedVI_AST, sdk: SDKLibrary) -> Typ
                 result_type=infer_type_from_literal(val),
             )
 
-    if op.op_kind in (OpKind.FOR_LOOP, OpKind.CASE):
+    if op.op_kind in (OpKind.FOR_LOOP, OpKind.WHILE_LOOP, OpKind.CASE):
         return TypedIrNode(
             kind=IrNodeKind.UNSUPPORTED_INTRINSIC,
-            attrs={"kind": "DiagramControlFlow", "source_line": line},
+            attrs={
+                "kind": "DiagramControlFlow",
+                "source_line": line,
+                "structure_id": op.attrs.get("structure_id", ""),
+                "structure_type": op.attrs.get("structure_type", ""),
+                "args": op.attrs.get("args", ""),
+            },
             source_line=line,
         )
 

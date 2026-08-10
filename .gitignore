@@ -6,7 +6,9 @@ __pycache__/
 venv/
 
 # Conversion output
+output/
 LVtoC_agent/output/
+package/
 **/.lv_trans/
 **/batch_state.json
 # Dev-only fixture pseudo next to source VIs (optional)

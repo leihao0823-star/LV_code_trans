@@ -18,6 +18,7 @@ from ..compat.advisor_cycle import parse_advisor_graph_cycle
 from ..ir import subvis_from_sdk
 from ..ir.serialize import module_to_dict
 from ..output_layout import ensure_guide_output_tree, guide_ir_dir, vi_modules_dir
+from ..pipeline.code_quality_gate import run_code_quality_gate
 from ..pipeline.ir_stage import build_module_from_pseudo
 from ..pipeline.validate import exec_python_file, validate_conversion_result, validate_python_file
 from ..parser import PseudocodeParser
@@ -178,11 +179,53 @@ class SingleVIPipeline:
             module, subvis, TargetLanguage.PYTHON,
             use_llm=self._use_llm_codegen, ai_client=self._ai_client,
         )
+        preliminary = validate_conversion_result(
+            source=source,
+            vi_name=result.vi_name,
+            input_control_count=len(ast.input_controls),
+            output_control_count=len(ast.output_controls),
+            subvi_checks=vreport.subvi_checks,
+            run_result=None,
+        )
+        interface_summary = {
+            "terminals": [
+                {
+                    "name": terminal.name,
+                    "direction": terminal.direction.value,
+                    "type": terminal.lv_type.kind.value,
+                }
+                for terminal in module.terminals
+            ]
+        }
+        quality_gate = run_code_quality_gate(
+            vi_name=result.vi_name,
+            target="python",
+            source=source,
+            output_dir=self.output_dir,
+            interface=interface_summary,
+            rule_checks=preliminary["checks"],
+            quality_report=quality_report or {},
+            lowering_report=lowering,
+            ai_client=self._ai_client,
+        )
+        source = quality_gate.source
+        result.validation["code_agents"] = {
+            "report_file": quality_gate.report_file,
+            "accepted_optimization": quality_gate.accepted_optimization,
+            "review": quality_gate.review.to_dict() if quality_gate.review else None,
+            "diagnostics": list(quality_gate.diagnostics),
+        }
+        if quality_gate.degraded:
+            result.warnings.append("generated code review reported warnings")
+            result.validation["degraded"] = True
+        if quality_gate.blocked:
+            result.errors.append("generated code was blocked by strict review")
         py_dir = vi_modules_dir(self.output_dir)
         out_path = py_dir / out_name
         out_path.write_text(source, encoding="utf-8")
         result.source_file = str(out_path)
         result.steps.append("1.9 codegen")
+        result.steps.append("1.9 optimize_review")
 
         if emit_c:
             # M4：同一 IR 附带产出 C 文件对；Python 仍是验证载体

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,7 +15,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
 
+from .agents.aggregation import aggregate_batch_reports
 from .ai.client import AiConfig
+from .desktop.action_policy import AgentMode, mode_instruction
 from .desktop_tools import (
     extract_vi_folder_paths,
     extract_vi_paths,
@@ -23,6 +26,13 @@ from .desktop_tools import (
 )
 from .common.logger import log_event
 from .desktop_secrets import protect_secret, unprotect_secret
+from lv_trans.llm.contracts import (
+    EffortLevel,
+    ProviderType,
+    resolve_model_descriptor,
+)
+from lv_trans.llm.providers import get_provider_adapter
+from lv_trans.llm.secrets import get_secret_store
 
 
 DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 VI 分析与转换助手。
@@ -454,6 +464,47 @@ def canonical_provider_base_url(provider: str, base_url: str = "") -> str:
         return GLM_CODING_BASE_URL
     return preset.base_url
 
+
+def display_model_name(model_name: str, provider: str = "") -> str:
+    """Return a friendly known-model label while preserving custom names."""
+
+    descriptor = resolve_model_descriptor(model_name, provider.lower())
+    return descriptor.display_name
+
+
+def apply_known_model(settings: "ModelSettings", model_name: str) -> "ModelSettings":
+    """Atomically switch endpoint, wire model, and provider-specific API key."""
+
+    descriptor = resolve_model_descriptor(model_name, settings.provider.lower())
+    provider_names = {
+        ProviderType.GLM: "GLM",
+        ProviderType.DEEPSEEK: "DeepSeek",
+        ProviderType.GPT: "GPT",
+    }
+    provider_name = provider_names.get(descriptor.provider)
+    if provider_name is None:
+        raise ValueError("未知内置模型：{}".format(model_name))
+    preset = model_provider_preset(provider_name)
+    same_provider = normalize_model_provider(
+        settings.provider,
+        settings.base_url,
+    ) == preset.name
+    api_key = settings.api_key if same_provider else ""
+    if not api_key:
+        try:
+            api_key = get_secret_store().get_api_key(
+                preset.name,
+                preset.base_url,
+            )
+        except Exception:
+            api_key = ""
+    settings.provider = preset.name
+    settings.base_url = preset.base_url
+    settings.model = descriptor.wire_id
+    settings.api_key = api_key
+    return settings
+
+
 def app_data_dir() -> Path:
     """Return a per-user writable directory without touching the repository."""
     root = os.environ.get("APPDATA")
@@ -471,12 +522,15 @@ class ModelSettings:
     api_key: str = ""
     api_protocol: str = "openai"
     timeout_seconds: int = 300
+    max_retries: int = 2  # 重试次数；针对路由转接服务的瞬时连接重置（WinError 10054）
     temperature: float = 0.2
     max_output_tokens: int = 4096
     max_output_chars: int = 60000
     max_input_chars: int = 48000
     thinking_enabled: bool = True
     show_thinking: bool = False
+    agent_mode: str = AgentMode.AUTO.value
+    reasoning_effort: str = EffortLevel.OFF.value
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
 
     @classmethod
@@ -491,6 +545,7 @@ class ModelSettings:
             api_key=config.api_key,
             api_protocol=config.api_protocol,
             timeout_seconds=config.timeout_seconds,
+            max_retries=int(getattr(config, "max_retries", 2)),
         )
         path = app_data_dir() / "settings.json"
         if path.exists():
@@ -511,12 +566,15 @@ class ModelSettings:
                     "model",
                     "api_protocol",
                     "timeout_seconds",
+                    "max_retries",
                     "temperature",
                     "max_output_tokens",
                     "max_output_chars",
                     "max_input_chars",
                     "thinking_enabled",
                     "show_thinking",
+                    "agent_mode",
+                    "reasoning_effort",
                     "system_prompt",
                 ):
                     if key in data:
@@ -526,6 +584,19 @@ class ModelSettings:
                     settings.api_key = unprotect_secret(encrypted_key)
             except (OSError, ValueError, TypeError):
                 pass
+
+        if not settings.api_key:
+            try:
+                store = get_secret_store()
+                key_from_store = store.get_api_key(settings.provider, settings.base_url)
+                if key_from_store:
+                    settings.api_key = key_from_store
+            except Exception:
+                pass
+        settings.agent_mode = AgentMode.parse(settings.agent_mode).value
+        settings.reasoning_effort = EffortLevel.parse(
+            settings.reasoning_effort
+        ).value
         return settings
 
     def save_local(self) -> Path:
@@ -533,6 +604,10 @@ class ModelSettings:
 
         path = app_data_dir() / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.agent_mode = AgentMode.parse(self.agent_mode).value
+        self.reasoning_effort = EffortLevel.parse(
+            self.reasoning_effort
+        ).value
         data = asdict(self)
         preset = model_provider_preset(self.provider, self.base_url)
         data["provider"] = preset.name
@@ -540,6 +615,11 @@ class ModelSettings:
         data.pop("api_key", None)
         if self.api_key:
             data["api_key_encrypted"] = protect_secret(self.api_key)
+            try:
+                store = get_secret_store()
+                store.set_api_key(self.provider, self.api_key, self.base_url)
+            except Exception:
+                pass
         text = json.dumps(data, ensure_ascii=False, indent=2)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(text, encoding="utf-8")
@@ -1701,6 +1781,88 @@ class CompatibleChatClient:
             raise box["error"]
         return box["response"]
 
+    @staticmethod
+    def _is_transient_network_error(exc: BaseException) -> bool:
+        """连接重置 / 中断 / 超时等可重试的瞬时网络错误。
+
+        路由转接服务（如内部模型转发网关）在 SSE 流式传输中常因上游超时、
+        负载均衡切换或空闲连接回收中途重置 TCP 连接，Windows 上表现为
+        WinError 10054（ConnectionResetError）或 10053（ConnectionAbortedError）。
+        这类错误具有瞬时性，重试通常可恢复。
+        """
+
+        # 用户主动停止不计入可重试错误（由 _RequestCanceled 单独处理）
+        if isinstance(exc, _RequestCanceled):
+            return False
+        if isinstance(
+            exc,
+            (
+                ConnectionResetError,
+                ConnectionAbortedError,
+                ConnectionError,
+                TimeoutError,
+            ),
+        ):
+            return True
+        # urllib 把网络层错误包成 URLError；区分原因
+        if isinstance(exc, urllib.error.URLError):
+            reason = exc.reason
+            # HTTPError 是 URLError 子类，但属业务错误（4xx/5xx），不在此重试
+            if isinstance(reason, urllib.error.HTTPError):
+                return False
+            if isinstance(reason, (ConnectionResetError, ConnectionAbortedError,
+                                   ConnectionError, TimeoutError)):
+                return True
+            text = str(reason).lower()
+            if any(token in text for token in (
+                "10054", "10053", "connection reset", "connection aborted",
+                "timed out", "timeout", "broken pipe",
+            )):
+                return True
+        return False
+
+    def _open_response_with_retry(
+        self,
+        request: urllib.request.Request,
+        stop_event: threading.Event,
+    ) -> Any:
+        """带指数退避的连接建立重试，专门应对路由转接服务的瞬时连接重置。
+
+        仅重试连接打开阶段（尚未读取任何 SSE 内容）；连接成功打开后
+        返回 response，交由调用方读取流。重试次数受 ``max_retries`` 控制。
+        """
+
+        max_attempts = max(1, int(self.settings.max_retries) + 1)
+        last_exc: Optional[BaseException] = None
+        for attempt in range(1, max_attempts + 1):
+            if stop_event.is_set():
+                raise _RequestCanceled("模型请求已停止")
+            try:
+                return self._open_response(request, stop_event)
+            except _RequestCanceled:
+                raise
+            except BaseException as exc:  # noqa: BLE001 — 网络层异常类型多样
+                last_exc = exc
+                if not self._is_transient_network_error(exc):
+                    raise
+                if attempt >= max_attempts:
+                    break
+                backoff = min(8.0, 0.5 * (2 ** (attempt - 1)))
+                log_event(
+                    "model_retry attempt={} backoff={:.1f}s error={}".format(
+                        attempt, backoff, type(exc).__name__
+                    )
+                )
+                # 分段等待以便 stop_event 能及时中断
+                deadline = time.monotonic() + backoff
+                while time.monotonic() < deadline:
+                    if stop_event.is_set():
+                        raise _RequestCanceled("模型请求已停止")
+                    time.sleep(0.05)
+        # 重试用尽，抛出可重试错误的最终形式
+        assert last_exc is not None
+        raise last_exc
+
     def _uses_anthropic(self) -> bool:
         return self.settings.api_protocol.strip().lower() == "anthropic"
     def _is_glm(self) -> bool:
@@ -1759,6 +1921,16 @@ class CompatibleChatClient:
             "stream": stream,
             "max_tokens": token_limit,
         }
+        effort = EffortLevel.parse(self.settings.reasoning_effort)
+        if self.settings.thinking_enabled:
+            adapter = get_provider_adapter(self.settings.provider)
+            adapter.apply_effort_mapping(
+                payload,
+                effort,
+                self.settings.model,
+            )
+        else:
+            payload.pop("reasoning_effort", None)
         if self._is_glm():
             payload["thinking"] = {
                 "type": "enabled" if self.settings.thinking_enabled else "disabled"
@@ -1789,10 +1961,22 @@ class CompatibleChatClient:
             method="POST",
         )
 
-    @staticmethod
-    def _provider_error(exc: urllib.error.HTTPError) -> RuntimeError:
+    def _provider_error(self, exc: urllib.error.HTTPError) -> RuntimeError:
         detail = exc.read().decode("utf-8", errors="replace")[:800]
-        return RuntimeError("模型服务返回 HTTP {}：{}".format(exc.code, detail))
+        message = "模型服务返回 HTTP {}：{}".format(exc.code, detail)
+        # 404 通常是端点路径错误：转发/代理服务多遵循 /v1/chat/completions 约定，
+        # 若 base_url 漏写 /v1，会打到不存在的 /chat/completions。给出针对性提示。
+        if exc.code == 404:
+            base = self.settings.base_url.strip().rstrip("/")
+            hint = (
+                "；代理/转发服务通常要求地址含 /v1 版本前缀，"
+                "例如 http://host:port/v1"
+            )
+            if "/v1" not in base:
+                message += hint
+            else:
+                message += "；请确认服务地址与路径是否正确"
+        return RuntimeError(message)
 
     def stream(
         self,
@@ -1897,7 +2081,7 @@ class CompatibleChatClient:
         )
         truncated = False
         try:
-            with self._open_response(request, stop_event) as response:
+            with self._open_response_with_retry(request, stop_event) as response:
                 with self._response_lock:
                     self._active_response = response
                 content_type = response.headers.get("Content-Type", "").lower()
@@ -2013,14 +2197,38 @@ class CompatibleChatClient:
                         break
         except urllib.error.HTTPError as exc:
             raise self._provider_error(exc) from exc
-        except ConnectionResetError as exc:
-            raise RuntimeError(
-                "内部模型转发服务重置了连接（WinError 10054）"
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError("无法连接模型服务：{}".format(exc.reason)) from exc
-        except TimeoutError as exc:
-            raise RuntimeError("模型请求超时") from exc
+        except (_RequestCanceled,):
+            raise
+        except BaseException as exc:  # noqa: BLE001 — 网络层异常类型多样
+            if not self._is_transient_network_error(exc):
+                if isinstance(exc, urllib.error.URLError):
+                    raise RuntimeError(
+                        "无法连接模型服务：{}".format(exc.reason)
+                    ) from exc
+                if isinstance(exc, TimeoutError):
+                    raise RuntimeError("模型请求超时") from exc
+                raise
+            # 瞬时网络错误（WinError 10054 等）：
+            # 连接建立阶段的重试已在 _open_response_with_retry 耗尽，
+            # 走到这里说明是 SSE 流读取中途断开。若已收到部分内容，
+            # 保留已有输出并降级提示，避免整轮失败丢失已生成结果；
+            # 否则向上抛出，由调用方报告错误。
+            received = bool(content_parts) or bool(reasoning_parts)
+            if not received:
+                raise RuntimeError(
+                    "内部模型转发服务重置了连接（WinError 10054），"
+                    "已重试 {} 次仍失败".format(int(self.settings.max_retries))
+                ) from exc
+            log_event(
+                "model_stream_interrupted error={} content_chars={} recovered=True".format(
+                    type(exc).__name__, content_chars
+                )
+            )
+            interrupted_marker = "\n\n[连接被转发服务中断，已保留上方已生成内容。]"
+            content_parts.append(interrupted_marker)
+            if emit_content:
+                yield interrupted_marker
+            finish_reason = "connection_interrupted"
         finally:
             with self._response_lock:
                 self._active_response = None
@@ -2235,10 +2443,28 @@ class CompatibleChatClient:
             if callable(schema_reader)
             else tool_registry.schemas()
         )
+        target_reader = getattr(
+            tool_registry,
+            "effective_conversion_target",
+            None,
+        )
+        authorized_target = (
+            target_reader()
+            if callable(target_reader)
+            else None
+        )
         if hasattr(tool_registry, "set_stop_event"):
             tool_registry.set_stop_event(stop_event)
         if hasattr(tool_registry, "set_progress_callback"):
             tool_registry.set_progress_callback(on_tool)
+        raw_registry_mode = getattr(tool_registry, "agent_mode", AgentMode.AUTO)
+        registry_mode = (
+            raw_registry_mode
+            if isinstance(raw_registry_mode, AgentMode)
+            else AgentMode.parse(raw_registry_mode)
+        )
+        if registry_mode == AgentMode.PLAN:
+            available_tools = []
         work.insert(
             0,
             {
@@ -2255,6 +2481,13 @@ class CompatibleChatClient:
                         else "本轮不是强制全量覆盖，可按问题定点读取。"
                     ),
                 ),
+            },
+        )
+        work.insert(
+            1,
+            {
+                "role": "system",
+                "content": mode_instruction(registry_mode),
             },
         )
 
@@ -2287,7 +2520,11 @@ class CompatibleChatClient:
         local_action_completed = False
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
-            target = fallback_conversion_target(latest_content)
+            target = (
+                authorized_target
+                if callable(target_reader) and authorized_target
+                else fallback_conversion_target(latest_content)
+            )
             # Plan C：本轮是转换指令时，允许 follow-up 回退到"最近操作过的路径"，
             # 让无路径的"转换为 python 代码"能命中上一轮处理过的 VI/文件夹。
             allow_recent = bool(target)
@@ -2547,8 +2784,14 @@ class CompatibleChatClient:
                 # Some compatible providers accept Chat Completions but reject
                 # native tool schemas. Automatic VI inspection still grounds
                 # the normal streaming response in real local data.
-                target = fallback_conversion_target(
-                    str(latest_user.get("content", "")) if latest_user else ""
+                target = (
+                    authorized_target
+                    if callable(target_reader)
+                    else fallback_conversion_target(
+                        str(latest_user.get("content", ""))
+                        if latest_user
+                        else ""
+                    )
                 )
                 if target and conversation_paths and latest_user is not None:
                     conversion_results = []
@@ -2877,21 +3120,27 @@ class CompatibleChatClient:
         stop_event: threading.Event,
         on_reasoning: Optional[Callable[[str], None]],
     ) -> Iterator[str]:
-        """Analyze every VI in its own bounded, streaming model request."""
+        """Send each VI result to the model in an independent bounded turn."""
 
-        jobs = []
-        for report in reports:
-            results = self._full_batch_results(report)
-            if not results:
-                jobs.append((report, []))
-                continue
-            for result in results:
-                jobs.append((report, [result]))
-
-        if not jobs:
+        aggregate = aggregate_batch_reports(reports)
+        if aggregate.total == 0:
             yield "\n没有可提交给模型的批量结果。\n"
             return
 
+        jobs: List[tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            raw_items = report.get("results")
+            items = (
+                [item for item in raw_items if isinstance(item, dict)]
+                if isinstance(raw_items, list)
+                else []
+            )
+            if items:
+                jobs.extend((report, [item]) for item in items)
+            else:
+                jobs.append((report, []))
         total_limit = max(1000, int(self.settings.max_output_chars))
         per_vi_limit = max(700, min(5000, total_limit // max(1, len(jobs))))
         emitted = 0
@@ -3011,20 +3260,54 @@ class CompatibleChatClient:
 
 
 def load_conversations() -> List[Dict[str, object]]:
-    path = app_data_dir() / "conversations.json"
-    if not path.exists():
-        return []
+    root = app_data_dir()
+    primary = root / "conversations.json"
+    recovery = root / "conversations.recovery.json"
+
+    # A recovery file is only written when the background writer could not be
+    # joined during shutdown.  It must remain authoritative even when an older
+    # in-flight primary write finishes afterward and receives a newer mtime.
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, list) else []
+        value = json.loads(recovery.read_text(encoding="utf-8"))
+        if isinstance(value, list):
+            try:
+                recovery.replace(primary)
+            except OSError:
+                pass
+            return value
     except (OSError, ValueError, TypeError):
-        return []
+        pass
+
+    try:
+        value = json.loads(primary.read_text(encoding="utf-8"))
+        if isinstance(value, list):
+            return value
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
 
 
-def save_conversations(conversations: List[Dict[str, object]]) -> None:
-    path = app_data_dir() / "conversations.json"
+def _save_conversation_file(
+    conversations: List[Dict[str, object]],
+    filename: str,
+) -> None:
+    path = app_data_dir() / filename
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
         json.dumps(conversations, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    temporary.replace(path)
+
+
+def save_conversations(conversations: List[Dict[str, object]]) -> None:
+    _save_conversation_file(conversations, "conversations.json")
+
+
+def save_conversation_recovery(
+    conversations: List[Dict[str, object]],
+) -> None:
+    """Write a separate shutdown snapshot without racing the live writer temp."""
+
+    _save_conversation_file(conversations, "conversations.recovery.json")

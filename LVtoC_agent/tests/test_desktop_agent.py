@@ -3554,7 +3554,7 @@ def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
         assert app.actions.winfo_manager() == "pack"
         assert app.send_button.winfo_manager() == "pack"
         assert app.permission_button.winfo_manager() == "pack"
-        root.destroy()
+        app._close()
 
 
 def test_typed_vi_path_requires_and_persists_conversation_approval(tmp_path):
@@ -3842,7 +3842,7 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         dialog._provider_changed()
         assert dialog.model.get() == "deepseek-v4-flash"
         dialog.destroy()
-        root.destroy()
+        app._close()
 
 
 def test_stop_signals_labview_registry_and_active_model_stream():
@@ -4151,8 +4151,14 @@ def test_registry_only_allows_vi_paths_explicitly_supplied_by_user():
         registry.authorize_from_messages(
             [{"role": "user", "content": "读取 `{}`".format(allowed)}]
         )
-        with pytest.raises(PermissionError, match="审批"):
-            registry.execute("inspect_vi", {"vi_path": str(allowed)})
+        with patch.object(
+            registry,
+            "_inspect_vi",
+            return_value={"tool": "inspect_vi", "ok": True},
+        ):
+            assert registry.execute("inspect_vi", {"vi_path": str(allowed)})["ok"]
+            with pytest.raises(PermissionError):
+                registry.execute("inspect_vi", {"vi_path": str(other)})
 
         registry.set_user_approved_paths([str(allowed)])
         registry.authorize_from_messages(
@@ -4209,7 +4215,13 @@ def test_registry_batch_inspects_every_vi_in_authorized_folder():
         assert result["processed_files"] == 2
         assert result["succeeded"] == 2
         assert Path(result["report_file"]).is_file()
-        assert [event[2]["current"] for event in progress] == [1, 2]
+        assert [event[2]["stage"] for event in progress] == [
+            "extract",
+            "extract",
+            "parse",
+            "parse",
+        ]
+        assert [event[2]["current"] for event in progress] == [1, 2, 1, 2]
         assert all(event[0] == "progress" for event in progress)
 
 
@@ -5242,7 +5254,22 @@ def test_convert_vi_folder_restarts_and_continues_on_com_timeout(tmp_path, monke
     reg = DesktopToolRegistry(output_root=tmp_path)
     calls = []
 
-    def fake_convert(vi_path, target, agent=None):
+    def fake_extract(vi_path, *, trim_source):
+        assert trim_source is False
+        return {
+            "tool": "inspect_vi",
+            "vi_path": str(vi_path),
+            "ok": True,
+            "degraded": False,
+            "subvi_info": "",
+            "pseudo_code": "result=1\n",
+            "errors": [],
+            "error_codes": [],
+        }
+
+    def fake_convert(vi_path, target, agent=None, **kwargs):
+        assert kwargs["pseudo"] == "result=1\n"
+        assert kwargs["sdk"] is not None
         calls.append(vi_path)
         if vi_path == vis[0]:
             return {
@@ -5256,6 +5283,7 @@ def test_convert_vi_folder_restarts_and_continues_on_com_timeout(tmp_path, monke
         }
 
     restarts = []
+    monkeypatch.setattr(reg, "_extract_vi_payload", fake_extract)
     monkeypatch.setattr(reg, "_convert_vi", fake_convert)
     monkeypatch.setattr(
         reg,

@@ -31,8 +31,8 @@ from ..lowering.symbols import (
 )
 from ..quality.pipeline import needs_math_import, run_pipeline
 from ..semantic.document import SemanticDocument
-from ..ir.nodes import IrModule, IrNodeKind
-from ..ir.structure_pass import fold_structures
+from ..ir.control_flow_pass import shift_terminal_replacements
+from ..ir.nodes import IrModule, IrNodeKind, walk_ir_nodes
 from ..ir.types import TerminalDirection
 from ..registry import ConvertedVI
 from ..types.naming import vi_to_function_name
@@ -369,12 +369,16 @@ class PythonGenerator(BaseGenerator):
         """
         subvis = subvis or []
         callee_map = {Path(r.vi_path).stem: r.function_name for r in subvis}
+        all_nodes = list(walk_ir_nodes(module.body))
         control_map = build_control_map(
-            module.body,
+            all_nodes,
             module.terminals,
             pseudo=module.pseudo_source,
         )
-        output_bindings = {src: name for src, name in find_output_bindings(module.body, control_map, module.terminals)}
+        output_bindings = {
+            src: name
+            for src, name in find_output_bindings(all_nodes, control_map, module.terminals)
+        }
         lines: list[str] = []
         lowering = LoweringReport(vi_name=module.vi_name, vi_path=module.vi_path)
         # 已 stub 赋值的符号：后续引用必须同样 stub，避免“半转换”可运行假象
@@ -386,7 +390,7 @@ class PythonGenerator(BaseGenerator):
         defined_symbols: set[str] = set(module.pseudo_params or [])
         defined_symbols.update(terminal_py_name(t) for t in module.terminals)
         referenced_symbols: set[str] = set()
-        for source_node in module.body:
+        for source_node in all_nodes:
             source_text = str(
                 source_node.source_line
                 or source_node.attrs.get("text")
@@ -397,43 +401,30 @@ class PythonGenerator(BaseGenerator):
             referenced_symbols.update(names_referenced_in(source_text))
         # Advisor occasionally omits a stacked shift-register element while
         # leaving its ter_* consumer.  Never emit a dangling Python name or
-        # invent a connection from nearby constants.
+        # invent a connection from nearby constants. Nested structure bodies
+        # are included because canonical IR is no longer flat.
         unavailable.update(
             name
             for name in referenced_symbols - defined_symbols
             if re.fullmatch(r"ter_[0-9A-Fa-f]+(?:_\d+)?", name)
         )
-        structure_inputs, selector_tunnels, tri_aliases, shift_registers = (
-            self._structure_bindings(module.body)
-        )
-        folded_body = fold_structures(module.body)
+        canonical_body = module.body
         folded_structure_ids: set[str] = set()
         folded_structure_types: dict[str, str] = {}
-
-        def _collect_structure_ids(nodes) -> None:
-            for item in nodes:
-                if item.attrs.get("role") == "structure":
-                    struct_id = str(item.attrs.get("struct_id", ""))
-                    folded_structure_ids.add(struct_id)
-                    folded_structure_types[struct_id] = str(item.attrs.get("struct_type", ""))
-                if item.children:
-                    _collect_structure_ids(item.children)
-
-        _collect_structure_ids(folded_body)
         lowered_output_tunnels: set[str] = set()
-
-        def _collect_output_tunnels(nodes) -> None:
-            for item in nodes:
-                if item.attrs.get("role") == "structure":
-                    lowered_output_tunnels.update(self._structure_append_targets(item))
-                if item.children:
-                    _collect_output_tunnels(item.children)
-
-        _collect_output_tunnels(folded_body)
+        for item in all_nodes:
+            if item.attrs.get("role") != "structure":
+                continue
+            struct_id = str(item.attrs.get("struct_id", ""))
+            folded_structure_ids.add(struct_id)
+            folded_structure_types[struct_id] = str(item.attrs.get("struct_type", ""))
+            lowered_output_tunnels.update(
+                str(target) for target in (item.attrs.get("append_targets") or [])
+            )
         initialized_indexed_outputs: set[str] = set()
         assigned_names = {
             str(node.attrs.get("target", "")).strip()
-            for node in module.body
+            for node in all_nodes
             if node.kind == IrNodeKind.ASSIGN and str(node.attrs.get("target", "")).strip()
         }
 
@@ -443,6 +434,21 @@ class PythonGenerator(BaseGenerator):
             lines.append(f"{pad}# UNLOWERED: {entry.kind}")
             for name in extract_assigned_names(source_line):
                 unavailable.add(name)
+
+        def _mark_structure_results_unavailable(node) -> None:
+            """Prevent returns from using values hidden inside an unlowered block."""
+
+            for child in walk_ir_nodes(node.children):
+                source = str(
+                    child.source_line
+                    or child.attrs.get("text")
+                    or child.attrs.get("value")
+                    or ""
+                )
+                unavailable.update(extract_assigned_names(source))
+                target = str(child.attrs.get("target", "")).strip()
+                if target:
+                    unavailable.update(part.strip() for part in target.split(",") if part.strip())
 
         def _emit_translated(stmts: list[str], pad: str, source_line: str) -> bool:
             """Emit translated statements with output-name/unavailable handling."""
@@ -456,14 +462,16 @@ class PythonGenerator(BaseGenerator):
                         pad,
                     )
                     return False
-                lhs, sep, rhs = translated.partition("=")
+                indent_prefix = translated[: len(translated) - len(translated.lstrip())]
+                clean_translated = translated.lstrip()
+                lhs, sep, rhs = clean_translated.partition("=")
                 if not sep:  # standalone call / break / continue
                     lines.append(f"{pad}{translated}")
                     continue
                 targets = [t.strip() for t in lhs.split(",")]
                 renamed = [should_rename_to_output(t, output_bindings) or t for t in targets]
                 rhs = apply_output_var_names(rhs, output_bindings)
-                lines.append(f"{pad}{', '.join(renamed)} = {rhs.strip()}")
+                lines.append(f"{pad}{indent_prefix}{', '.join(renamed)} = {rhs.strip()}")
             return True
 
         def _rewrite(
@@ -494,31 +502,79 @@ class PythonGenerator(BaseGenerator):
             struct_id = str(node.attrs.get("struct_id", ""))
             struct_type = str(node.attrs.get("struct_type", ""))
             local_replacements = dict(replacements)
+            local_replacements.update(shift_terminal_replacements(node))
             local_tunnels = dict(tunnel_sources)
-            bindings = structure_inputs.get(struct_id, [])
+            bindings = [
+                (
+                    str(binding.get("tunnel", "")).strip(),
+                    str(binding.get("source", "")).strip(),
+                    bool(binding.get("indexed", False)),
+                )
+                for binding in (node.attrs.get("inputs") or [])
+                if isinstance(binding, dict)
+            ]
             for tunnel, source, _indexed in bindings:
-                local_tunnels[tunnel] = _rewrite(source, replacements, tunnel_sources)
-            selector_tunnel = selector_tunnels.get(struct_id)
+                if tunnel and source:
+                    local_tunnels[tunnel] = _rewrite(source, replacements, tunnel_sources)
+            selector_tunnel = str(node.attrs.get("selector_tunnel", "")).strip()
             selector = _rewrite(
                 str(node.attrs.get("selector", "")).strip(), replacements, tunnel_sources
             )
             if selector_tunnel:
                 local_tunnels[selector_tunnel] = selector
 
-            append_targets = self._structure_append_targets(node)
+            append_targets = {
+                str(target) for target in (node.attrs.get("append_targets") or []) if target
+            }
             for target in append_targets:
                 if target not in assigned_names:
                     lines.append(f"{pad}{target} = []")
                     assigned_names.add(target)
-            for register, initial in shift_registers.get(struct_id, []):
+            for record in node.attrs.get("shift_registers") or []:
+                if not isinstance(record, dict):
+                    continue
+                register = str(record.get("register", "")).strip()
+                initial = str(record.get("initial", "")).strip()
+                if not register or not initial:
+                    _stub(
+                        UnsupportedEntry(
+                            kind="ShiftRegister",
+                            source_line=node.source_line or "",
+                            detail=f"missing initialized shift register metadata: {struct_id}",
+                        ),
+                        node.source_line or "",
+                        pad,
+                    )
+                    return
+                # A dangling Advisor initializer (e.g. an omitted stacked shift
+                # register leaving ter_0053 undefined) must never emit a bare
+                # name reference. Degrade the whole structure honestly instead.
+                if references_unavailable(initial, unavailable):
+                    _stub(
+                        UnsupportedEntry(
+                            kind="UnavailableRef",
+                            source_line=node.source_line or "",
+                            detail=(
+                                f"shift register {register} initializer references "
+                                f"unlowered symbol: {initial}"
+                            ),
+                        ),
+                        node.source_line or "",
+                        pad,
+                    )
+                    _mark_structure_results_unavailable(node)
+                    return
                 lines.append(
                     f"{pad}{register} = {_rewrite(initial, replacements, tunnel_sources)}"
                 )
 
             if struct_type == "ForLoop":
                 loop_var = f"i_{struct_id.lower()}"
-                for target in self._indexed_for_output_targets(node, struct_id):
-                    if target not in initialized_indexed_outputs:
+                for output in node.attrs.get("outputs") or []:
+                    if not isinstance(output, dict) or not output.get("indexed"):
+                        continue
+                    target = str(output.get("target", "")).strip()
+                    if target and target not in initialized_indexed_outputs:
                         lines.append(f"{pad}{target} = []")
                         initialized_indexed_outputs.add(target)
                 indexed = [
@@ -548,6 +604,7 @@ class PythonGenerator(BaseGenerator):
                         node.source_line or "",
                         pad,
                     )
+                    _mark_structure_results_unavailable(node)
                     return
                 body = [child for branch in node.children for child in branch.children]
                 before = len(lines)
@@ -577,8 +634,15 @@ class PythonGenerator(BaseGenerator):
                         node.source_line or "",
                         pad,
                     )
+                    _mark_structure_results_unavailable(node)
                     return
-                lines.append(f"{pad}while {condition}:")
+                # LabVIEW While Loops are post-tested: the body always runs at
+                # least once, then the conditional terminal is evaluated.  The
+                # canonical IR condition is already expressed as "continue while
+                # true", so lower to `while True` + a break guard rather than a
+                # pre-tested `while condition:` (which would skip the body when
+                # the condition is false on entry — e.g. a `False` wired to End).
+                lines.append(f"{pad}while True:")
                 body = [child for branch in node.children for child in branch.children]
                 before = len(lines)
                 _emit_nodes(
@@ -590,6 +654,8 @@ class PythonGenerator(BaseGenerator):
                 )
                 if len(lines) == before:
                     lines.append(f"{pad}    pass")
+                lines.append(f"{pad}    if not ({condition}):")
+                lines.append(f"{pad}        break")
                 return
 
             if struct_type == "CaseStructure":
@@ -601,6 +667,7 @@ class PythonGenerator(BaseGenerator):
                         node.source_line or "",
                         pad,
                     )
+                    _mark_structure_results_unavailable(node)
                     return
                 lowered_frames = [f.lower() for f in frames]
                 if lowered_frames == ["false", "true"] and len(branches) == 2:
@@ -683,37 +750,59 @@ class PythonGenerator(BaseGenerator):
                             )
                             continue
 
-                # Shift-register write terminal: alias declaration is metadata;
-                # the matching connectTo inside the folded loop is the state update.
-                tri_decl = self._TRI_ALIAS_RE.match(raw_src.strip())
-                if tri_decl and tri_decl.group(1) in tri_aliases:
-                    continue
-                tri_read = re.match(r"^\w+\s*=\s*(\w+)\s*$", raw_src.strip())
-                if tri_read and tri_read.group(1) in tri_aliases:
-                    # A .tri alias is a write-only terminal.  vi_advisor can
-                    # emit a cosmetic copy after connectTo; it has no readable
-                    # data-flow value and must not leak as an undefined name.
-                    continue
-                if re.match(r"^reg_\w+\.(?:tli|tro)\s*$", raw_src.strip(), re.I):
-                    # Standalone terminal access is diagram decoration; real
-                    # reads are handled when the terminal appears in an expr.
-                    continue
-                connect = self._CONNECT_TO_RE.match(src.strip())
-                if connect and connect.group(2) in tri_aliases:
-                    lines.append(f"{pad}{tri_aliases[connect.group(2)]} = {connect.group(1)}")
+                if node.attrs.get("control_flow_scaffold"):
                     continue
 
-                # addInput/Selector/StopIfTrue describe structure wiring already
-                # captured above; emitting them would leak viscript objects.
-                if self._is_consumed_structure_scaffold(raw_src, folded_structure_ids):
-                    continue
-
-                structure_output = self._parse_structure_output(src)
-                if structure_output and structure_output[1] in folded_structure_ids:
-                    target, output_struct_id, expression, indexed = structure_output
-                    expression = _rewrite(expression, replacements, tunnel_sources)
-                    output_type = folded_structure_types.get(output_struct_id, "")
+                if node.kind == IrNodeKind.SHIFT_REGISTER:
+                    register = str(node.attrs.get("register", "")).strip()
+                    value = _rewrite(
+                        str(node.attrs.get("value", "")).strip(),
+                        replacements,
+                        tunnel_sources,
+                    )
+                    owner = str(node.attrs.get("structure_id", "")).strip()
                     if (
+                        node.attrs.get("phase") == "writeback"
+                        and register
+                        and value
+                        and active_structure is not None
+                        and owner == active_structure[1]
+                    ):
+                        lines.append(f"{pad}{register} = {value}")
+                    else:
+                        _stub(
+                            UnsupportedEntry(
+                                kind="ShiftRegister",
+                                source_line=raw_src[:500],
+                                detail="incomplete or out-of-scope shift-register writeback",
+                            ),
+                            raw_src,
+                            pad,
+                        )
+                    continue
+
+                structure_output = node.attrs.get("structure_output")
+                if isinstance(structure_output, dict):
+                    target = str(node.attrs.get("target", "")).strip()
+                    output_struct_id = str(structure_output.get("struct_id", "")).strip()
+                    expression = _rewrite(
+                        str(structure_output.get("expression", "")).strip(),
+                        replacements,
+                        tunnel_sources,
+                    )
+                    indexed = bool(structure_output.get("indexed", False))
+                    output_type = folded_structure_types.get(output_struct_id, "")
+                    if not target or output_struct_id not in folded_structure_ids:
+                        _stub(
+                            UnsupportedEntry(
+                                kind="DiagramControlFlow",
+                                source_line=raw_src[:500],
+                                detail="unresolved canonical structure output",
+                            ),
+                            raw_src,
+                            pad,
+                        )
+                    elif (
                         output_type == "ForLoop"
                         and indexed
                         and active_structure == ("ForLoop", output_struct_id)
@@ -899,7 +988,7 @@ class PythonGenerator(BaseGenerator):
                     continue
                 _stub(classify_unlowered(src), src, pad)
 
-        _emit_nodes(folded_body, indent)
+        _emit_nodes(canonical_body, indent)
 
         kinds = {e.kind for e in lowering.unsupported}
         pad = "    " * indent
@@ -909,13 +998,13 @@ class PythonGenerator(BaseGenerator):
         elif lowering.has_unlowered and not self._has_executable_body(lines):
             lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
 
-        ret = return_value_from_body(module.body, control_map, module.terminals)
+        ret = return_value_from_body(all_nodes, control_map, module.terminals)
         unavailable_output_names = {
             output_name
             for source_name, output_name in output_bindings.items()
             if source_name in unavailable or output_name in unavailable
         }
-        if ret and names_referenced_in(f"return {ret}") & unavailable_output_names:
+        if ret and names_referenced_in(f"return {ret}") & (unavailable | unavailable_output_names):
             lowering.add(UnsupportedEntry(
                 kind="UnavailableRef",
                 source_line=f"return {ret}",
@@ -944,149 +1033,8 @@ class PythonGenerator(BaseGenerator):
         self.last_quality_report = lowering.merge_quality_report(result.report)
         return result.lines
 
-    _STRUCT_INPUT_RE = re.compile(
-        r"^(\w+)\s*=\s*(\w+)\.addInput\((.*)\)\s*$", re.I
-    )
-    _SELECTOR_TUNNEL_RE = re.compile(
-        r"^(\w+)\s*=\s*(\w+)\.Selector\s*$", re.I
-    )
-    _TRI_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*(reg_\w+)\.tri\s*$", re.I)
-    _CONNECT_TO_RE = re.compile(r"^(\w+)\.connectTo\((\w+)\)\s*$", re.I)
     _APPEND_RE = re.compile(r"^(\w+)\.append\((.*)\)\s*$", re.I)
-    _STRUCT_OUTPUT_RE = re.compile(
-        r"^(\w+)\s*=\s*(\w+)\.addOutput\((.*)\)\.to\s*$", re.I
-    )
     _RANGE_FRAME_RE = re.compile(r"^\s*(-?\d+)?\s*\.\.\s*(-?\d+)?\s*$")
-
-    @classmethod
-    def _structure_bindings(
-        cls,
-        body,
-    ) -> tuple[
-        dict[str, list[tuple[str, str, bool]]],
-        dict[str, str],
-        dict[str, str],
-        dict[str, list[tuple[str, str]]],
-    ]:
-        """Collect structure wiring that sits next to (not inside) folded blocks.
-
-        Returns ``(inputs_by_structure, selector_tunnel, tri_alias_to_register)``.
-        ``addInput(..., index=True)`` provides both the implicit For-loop count
-        and current element; non-indexed inputs replace ``Tunnel.tis[k]``.
-        """
-        inputs: dict[str, list[tuple[str, str, bool]]] = {}
-        selectors: dict[str, str] = {}
-        tri_aliases: dict[str, str] = {}
-        shift_registers: dict[str, list[tuple[str, str]]] = {}
-        for node in body:
-            text = str(node.source_line or node.attrs.get("text") or "").strip()
-            m = cls._STRUCT_INPUT_RE.match(text)
-            if m:
-                target, struct_id, raw_args = m.groups()
-                indexed = False
-                index_m = re.search(r",\s*index\s*=\s*(True|False)\s*$", raw_args, re.I)
-                if index_m:
-                    indexed = index_m.group(1).lower() == "true"
-                    raw_args = raw_args[: index_m.start()].rstrip()
-                inputs.setdefault(struct_id, []).append((target, raw_args.strip(), indexed))
-                continue
-            m = cls._SELECTOR_TUNNEL_RE.match(text)
-            if m:
-                selectors[m.group(2)] = m.group(1)
-                continue
-            m = cls._TRI_ALIAS_RE.match(text)
-            if m:
-                tri_aliases[m.group(1)] = m.group(2)
-                continue
-            shift = re.match(
-                r"^(reg_\w+)\s*=\s*(\w+)\.addShiftRegister\(\s*init\s*=\s*([^)]*)\)\s*$",
-                text,
-                re.I,
-            )
-            if shift:
-                shift_registers.setdefault(shift.group(2), []).append(
-                    (shift.group(1), shift.group(3).strip() or "None")
-                )
-        return inputs, selectors, tri_aliases, shift_registers
-
-    @classmethod
-    def _is_consumed_structure_scaffold(
-        cls,
-        source_line: str,
-        folded_structure_ids: set[str],
-    ) -> bool:
-        """True for pseudo wiring already represented by a folded structure."""
-        s = (source_line or "").strip()
-        input_m = cls._STRUCT_INPUT_RE.match(s)
-        if input_m:
-            return input_m.group(2) in folded_structure_ids
-        selector_m = cls._SELECTOR_TUNNEL_RE.match(s)
-        if selector_m:
-            return selector_m.group(2) in folded_structure_ids
-        shift_m = re.match(r"^reg_\w+\s*=\s*(\w+)\.addShiftRegister\(", s, re.I)
-        if shift_m:
-            return shift_m.group(1) in folded_structure_ids
-        setting_m = re.match(
-            r"^(\w+)\.(?:StopIfTrue|ConditionalTerminal)\s*=", s, re.I
-        )
-        if setting_m:
-            return setting_m.group(1) in folded_structure_ids
-        # .tri aliases are never readable expressions, folded or not.
-        return bool(cls._TRI_ALIAS_RE.match(s))
-
-    @classmethod
-    def _structure_append_targets(cls, node) -> set[str]:
-        """Find list-like output tunnels used anywhere under a structure."""
-        targets: set[str] = set()
-
-        def walk(nodes) -> None:
-            for child in nodes:
-                text = str(child.source_line or child.attrs.get("text") or "").strip()
-                m = cls._APPEND_RE.match(text)
-                if m:
-                    targets.add(m.group(1))
-                if child.children:
-                    walk(child.children)
-
-        walk(node.children)
-        return targets
-
-    @classmethod
-    def _parse_structure_output(
-        cls,
-        source_line: str,
-    ) -> tuple[str, str, str, bool] | None:
-        """Parse ``target=Struct.addOutput(expr,index=True).to``."""
-        m = cls._STRUCT_OUTPUT_RE.match((source_line or "").strip())
-        if not m:
-            return None
-        target, struct_id, raw_args = m.groups()
-        indexed = False
-        index_m = re.search(r",\s*index\s*=\s*(True|False)\s*$", raw_args, re.I)
-        if index_m:
-            indexed = index_m.group(1).lower() == "true"
-            raw_args = raw_args[: index_m.start()].rstrip()
-        expression = raw_args.strip()
-        if expression.startswith("(") and expression.endswith(")"):
-            expression = expression[1:-1].strip()
-        return target, struct_id, expression, indexed
-
-    @classmethod
-    def _indexed_for_output_targets(cls, node, struct_id: str) -> set[str]:
-        """Indexed For outputs need list initialization before entering the loop."""
-        targets: set[str] = set()
-
-        def walk(nodes) -> None:
-            for child in nodes:
-                text = str(child.source_line or child.attrs.get("text") or "")
-                parsed = cls._parse_structure_output(text)
-                if parsed and parsed[1] == struct_id and parsed[3]:
-                    targets.add(parsed[0])
-                if child.children:
-                    walk(child.children)
-
-        walk(node.children)
-        return targets
 
     @classmethod
     def _python_case_condition(
