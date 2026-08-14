@@ -1,0 +1,359 @@
+"""Recursive main-VI/sub-VI parsing with artifact-backed compact results."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from ..concurrency.worker_pools import WorkerPoolConfig
+from ..graph.call_graph import parse_call_graph, resolve_callees
+from ..graph.dependency import (
+    build_dependency_graph_from_subvi,
+    find_scc_groups,
+    scc_strategy_for_vi,
+)
+from ..graph.discovery import ViIndex, discover_vis
+from ..output_layout import logic_tree_markdown_path, logic_tree_path
+from .aggregation import aggregate_subvi_results
+from .contracts import (
+    AgentStatus,
+    AgentTaskContext,
+    SubVIParseRequest,
+    ViCallNode,
+    ViLogicTree,
+)
+from .coordinator import AgentCoordinator
+
+DEFAULT_TOTAL_VI_CAP = 32
+ExtractFn = Callable[[Path], Any]
+ProgressFn = Callable[[int, int, ViCallNode], None]
+
+
+@dataclass
+class RecursiveParseRequest:
+    """Inputs for recursively parsing a root VI and its reachable callees."""
+
+    main_vi_path: str
+    project_root: Path
+    run_id: str
+    pseudo_by_path: dict[str, str] = field(default_factory=dict)
+    subvi_by_path: dict[str, str] = field(default_factory=dict)
+    extract_fn: ExtractFn | None = None
+    sdk_snapshot_path: str = ""
+    total_vi_cap: int = DEFAULT_TOTAL_VI_CAP
+    execution_mode: str = "sync"
+    max_workers: int | None = None
+
+
+@dataclass
+class _PendingNode:
+    path: Path
+    depth: int
+    parent_task_id: str = ""
+
+
+def _path_key(value: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(str(value)))
+
+
+def _stopped(stop_event: object) -> bool:
+    return bool(
+        stop_event is not None
+        and getattr(stop_event, "is_set", lambda: False)()
+    )
+
+
+class RecursiveParseCoordinator:
+    """Build a compact recursive VI logic tree through per-VI parse agents.
+
+    The coordinator owns traversal in the parent process. It uses the existing
+    ``AgentCoordinator`` only to run a single breadth layer, preventing worker
+    processes from creating nested process pools. Per-VI parse artifacts remain
+    on disk; only concise summaries are retained in ``ViLogicTree``.
+    """
+
+    def __init__(
+        self,
+        output_root: str | Path,
+        *,
+        pool_config: WorkerPoolConfig | None = None,
+    ):
+        self.output_root = Path(output_root).resolve()
+        self._coordinator = AgentCoordinator(
+            self.output_root,
+            pool_config=pool_config,
+        )
+
+    def parse_recursively(
+        self,
+        request: RecursiveParseRequest,
+        *,
+        stop_event: object = None,
+        on_progress: ProgressFn | None = None,
+    ) -> ViLogicTree:
+        """Parse a root VI and all reachable project-local sub-VIs.
+
+        ``pseudo_by_path`` and ``subvi_by_path`` are preferred as a cache. When
+        a discovered node is absent, the optional ``extract_fn`` is called once
+        and its result is memoized in those maps. The traversal has no depth cap;
+        ``total_vi_cap`` is the bounded runaway safeguard.
+        """
+
+        main_path = Path(request.main_vi_path).resolve()
+        index = discover_vis(Path(request.project_root), recursive=True)
+        main_key = _path_key(main_path)
+        if main_key not in index.by_path and main_path.is_file():
+            index.by_path[main_key] = main_path
+            index.by_name_key[main_path.stem.lower()] = main_path
+
+        pseudo_by_path = {
+            _path_key(path): text
+            for path, text in request.pseudo_by_path.items()
+        }
+        subvi_by_path = {
+            _path_key(path): text
+            for path, text in request.subvi_by_path.items()
+        }
+        tree = ViLogicTree(root_path=str(main_path), run_id=request.run_id)
+        queue: deque[_PendingNode] = deque([_PendingNode(main_path, 0)])
+        visited: set[str] = set()
+        task_to_node_key: dict[str, str] = {}
+        parsed_results = []
+        task_count = 0
+        progress_count = 0
+
+        while queue:
+            if _stopped(stop_event):
+                tree.truncated_reason = "stopped"
+                break
+
+            frontier: list[_PendingNode] = []
+            depth = queue[0].depth
+            while queue and queue[0].depth == depth:
+                frontier.append(queue.popleft())
+
+            parse_requests: list[SubVIParseRequest] = []
+            pending_by_task: dict[str, tuple[_PendingNode, ViCallNode, str]] = {}
+            scc_groups = self._scc_groups(index, pseudo_by_path, subvi_by_path)
+
+            for pending in frontier:
+                path_key = _path_key(pending.path)
+                parent_key = task_to_node_key.get(pending.parent_task_id)
+                parent = tree.nodes_by_path.get(parent_key) if parent_key else None
+
+                if path_key in visited:
+                    if parent is not None and str(pending.path) not in parent.resolved_children:
+                        parent.resolved_children.append(str(pending.path))
+                    existing = tree.nodes_by_path.get(path_key)
+                    if existing is not None:
+                        existing.cycle_truncated = True
+                    continue
+
+                if len(visited) >= max(1, request.total_vi_cap):
+                    node = ViCallNode(
+                        vi_path=str(pending.path),
+                        vi_name=pending.path.stem,
+                        depth=pending.depth,
+                        parent_task_id=pending.parent_task_id,
+                        status=AgentStatus.SKIPPED.value,
+                        skipped_reason="total_vi_cap_reached",
+                    )
+                    tree.nodes_by_path.setdefault(path_key, node)
+                    if parent is not None and str(pending.path) not in parent.resolved_children:
+                        parent.resolved_children.append(str(pending.path))
+                    tree.truncated_reason = "total_vi_cap"
+                    continue
+
+                visited.add(path_key)
+                pseudo, subvi_info, extraction_error = self._resolve_extraction(
+                    pending.path,
+                    pseudo_by_path,
+                    subvi_by_path,
+                    request.extract_fn,
+                )
+                task_count += 1
+                task_id = "{:02d}-{}-{:03d}".format(
+                    pending.depth,
+                    pending.path.stem,
+                    task_count,
+                )
+                strategy = scc_strategy_for_vi(path_key, scc_groups)
+                node = ViCallNode(
+                    vi_path=str(pending.path),
+                    vi_name=pending.path.stem,
+                    task_id=task_id,
+                    parent_task_id=pending.parent_task_id,
+                    depth=pending.depth,
+                    status=AgentStatus.PENDING.value,
+                    scc_strategy=strategy,
+                )
+                tree.nodes_by_path[path_key] = node
+                task_to_node_key[task_id] = path_key
+                if parent is not None and str(pending.path) not in parent.resolved_children:
+                    parent.resolved_children.append(str(pending.path))
+
+                if extraction_error:
+                    node.status = AgentStatus.SKIPPED.value
+                    node.skipped_reason = "missing_extraction"
+                    node.diagnostics.append(extraction_error)
+                    continue
+
+                context = AgentTaskContext(
+                    run_id=request.run_id,
+                    task_id=task_id,
+                    parent_task_id=pending.parent_task_id,
+                    output_root=str(self.output_root),
+                    execution_mode=request.execution_mode,
+                )
+                parse_requests.append(
+                    SubVIParseRequest(
+                        context=context,
+                        vi_path=str(pending.path),
+                        pseudo_code=pseudo,
+                        subvi_info=subvi_info,
+                        sdk_snapshot_path=request.sdk_snapshot_path,
+                        scc_strategy=strategy,
+                    )
+                )
+                pending_by_task[task_id] = (pending, node, subvi_info)
+
+            if not parse_requests:
+                continue
+
+            results, _aggregate = self._coordinator.parse_subvis(
+                parse_requests,
+                stop_event=stop_event,
+                execution_mode=request.execution_mode,
+                max_workers=request.max_workers,
+            )
+            parsed_results.extend(results)
+
+            for result in results:
+                pending, node, subvi_info = pending_by_task[result.context.task_id]
+                node.status = result.status.value
+                node.semantic_summary = result.semantic_summary
+                node.interface = result.interface
+                node.dependencies = list(result.dependencies)
+                node.ir_artifact = result.ir_artifact
+                node.summary_artifact = result.summary_artifact
+                node.diagnostics = [item.message for item in result.diagnostics]
+                progress_count += 1
+                if on_progress is not None:
+                    on_progress(progress_count, request.total_vi_cap, node)
+                if result.status not in {AgentStatus.SUCCEEDED, AgentStatus.DEGRADED}:
+                    continue
+
+                child_paths = self._resolve_callees(
+                    subvi_info,
+                    index,
+                    pending.path,
+                )
+                for child in child_paths:
+                    queue.append(
+                        _PendingNode(
+                            path=child,
+                            depth=pending.depth + 1,
+                            parent_task_id=node.task_id,
+                        )
+                    )
+
+        self._finalize_tree(tree, parsed_results)
+        self._persist(tree, main_path)
+        return tree
+
+    @staticmethod
+    def _resolve_extraction(
+        path: Path,
+        pseudo_by_path: dict[str, str],
+        subvi_by_path: dict[str, str],
+        extract_fn: ExtractFn | None,
+    ) -> tuple[str, str, str]:
+        path_key = _path_key(path)
+        pseudo = pseudo_by_path.get(path_key)
+        subvi_info = subvi_by_path.get(path_key)
+        if pseudo is not None and subvi_info is not None:
+            return pseudo, subvi_info, ""
+        if extract_fn is None:
+            return "", "", "no cached extraction or extract_fn for {}".format(path)
+        try:
+            artifact = extract_fn(path)
+        except Exception as exc:
+            return "", "", "extraction failed for {}: {}".format(path, exc)
+        if artifact is None or not bool(getattr(artifact, "ok", True)):
+            return "", "", "extraction failed for {}".format(path)
+        pseudo = str(getattr(artifact, "pseudo_code", "") or "")
+        subvi_info = str(getattr(artifact, "subvi_info", "") or "")
+        if not pseudo:
+            return "", "", "extraction contains no pseudo code for {}".format(path)
+        pseudo_by_path[path_key] = pseudo
+        subvi_by_path[path_key] = subvi_info
+        return pseudo, subvi_info, ""
+
+    @staticmethod
+    def _resolve_callees(
+        subvi_info: str,
+        index: ViIndex,
+        parent_path: Path,
+    ) -> list[Path]:
+        """Resolve indexed callees and register direct absolute/relative file hits."""
+
+        graph = parse_call_graph(subvi_info)
+        resolved = {
+            _path_key(path): path
+            for path in resolve_callees(graph, index, parent_path)
+        }
+        for raw in graph.callee_paths:
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = parent_path.parent / candidate
+            if not candidate.is_file():
+                continue
+            candidate = candidate.resolve()
+            key = _path_key(candidate)
+            if key == _path_key(parent_path):
+                continue
+            index.by_path.setdefault(key, candidate)
+            index.by_name_key.setdefault(candidate.stem.lower(), candidate)
+            resolved[key] = candidate
+        return list(resolved.values())
+
+    @staticmethod
+    def _scc_groups(
+        index: ViIndex,
+        pseudo_by_path: dict[str, str],
+        subvi_by_path: dict[str, str],
+    ):
+        graph = build_dependency_graph_from_subvi(index, subvi_by_path)
+        return find_scc_groups(graph, index, pseudo_by_path)
+
+    @staticmethod
+    def _finalize_tree(tree: ViLogicTree, parsed_results: list) -> None:
+        aggregate = aggregate_subvi_results(parsed_results)
+        tree.total = len(tree.nodes_by_path)
+        tree.succeeded = aggregate.succeeded
+        tree.degraded = aggregate.degraded
+        tree.failed = aggregate.failed
+        tree.skipped = sum(
+            1
+            for node in tree.nodes_by_path.values()
+            if node.status in {AgentStatus.SKIPPED.value, AgentStatus.CANCELED.value}
+        )
+        tree.max_depth_reached = max(
+            (node.depth for node in tree.nodes_by_path.values()),
+            default=0,
+        )
+
+    def _persist(self, tree: ViLogicTree, main_path: Path) -> None:
+        json_path = logic_tree_path(self.output_root, main_path.stem)
+        markdown_path = logic_tree_markdown_path(self.output_root, main_path.stem)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        tree.artifact_path = str(json_path)
+        json_path.write_text(
+            json.dumps(tree.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        markdown_path.write_text(tree.compact_text() + "\n", encoding="utf-8")

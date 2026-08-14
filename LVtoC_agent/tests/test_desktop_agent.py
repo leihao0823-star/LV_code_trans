@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -1200,23 +1201,25 @@ def test_nested_anthropic_env_config_selects_messages_protocol():
         "http://192.168.20.3:7000/v1/messages"
     )
 
-def test_model_settings_load_keeps_internal_forwarder_from_ai_config():
-    from lv_trans.ai.client import AiConfig
-    from lv_trans.desktop_client import ModelSettings
+def test_model_settings_load_keeps_internal_forwarder_from_settings():
+    from lv_trans.desktop_client import ModelSettings, protect_secret
 
     with TemporaryDirectory() as folder:
+        settings_path = Path(folder) / "settings.json"
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "provider": "GLM",
+                    "base_url": "http://192.168.20.3:7000",
+                    "model": "glm-5.2",
+                    "api_key_encrypted": protect_secret("internal-key"),
+                }
+            ),
+            encoding="utf-8",
+        )
         with patch(
             "lv_trans.desktop_client.app_data_dir",
             return_value=Path(folder),
-        ), patch(
-            "lv_trans.desktop_client.AiConfig.load",
-            return_value=AiConfig(
-                enabled=True,
-                base_url="http://192.168.20.3:7000",
-                api_key="internal-key",
-                model="glm-5.2",
-                provider_hint="glm",
-            ),
         ):
             loaded = ModelSettings.load()
 
@@ -1227,28 +1230,31 @@ def test_model_settings_load_keeps_internal_forwarder_from_ai_config():
     )
     assert loaded.api_key == "internal-key"
 
-def test_model_settings_load_keeps_coding_endpoint_from_ai_config():
-    from lv_trans.ai.client import AiConfig
-    from lv_trans.desktop_client import ModelSettings
+def test_model_settings_load_keeps_coding_endpoint_from_settings():
+    from lv_trans.desktop_client import ModelSettings, protect_secret
 
     with TemporaryDirectory() as folder:
+        settings_path = Path(folder) / "settings.json"
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "provider": "GLM",
+                    "base_url": "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+                    "model": "glm-5.2",
+                    "api_key_encrypted": protect_secret("coding-key"),
+                }
+            ),
+            encoding="utf-8",
+        )
         with patch(
             "lv_trans.desktop_client.app_data_dir",
             return_value=Path(folder),
-        ), patch(
-            "lv_trans.desktop_client.AiConfig.load",
-            return_value=AiConfig(
-                enabled=True,
-                base_url="https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
-                api_key="coding-key",
-                model="glm-5.2",
-                provider_hint="glm",
-            ),
         ):
             loaded = ModelSettings.load()
 
     assert loaded.base_url == "https://open.bigmodel.cn/api/coding/paas/v4"
     assert loaded.api_key == "coding-key"
+
 
 
 def test_desktop_settings_ignore_stored_user_defined_service_address():
@@ -1465,7 +1471,7 @@ def test_anthropic_gateway_stream_uses_messages_endpoint_and_headers():
     assert captured["url"] == "http://192.168.20.3:7000/v1/messages"
     assert captured["headers"]["authorization"] == "Bearer gateway-token"
     assert captured["headers"]["anthropic-version"] == "2023-06-01"
-    assert captured["payload"]["model"] == "glm-5.2"
+    assert captured["payload"]["model"] == "glm-5"
     assert captured["payload"]["messages"] == [
         {"role": "user", "content": [{"type": "text", "text": "ping"}]}
     ]
@@ -1533,6 +1539,40 @@ def test_anthropic_payload_converts_parallel_tool_results():
         "tool_result",
         "tool_result",
     ]
+
+
+def test_chat_payload_normalizes_deepseek_display_name_to_wire_id():
+    # deepseek-v4-flash 是显示名，DeepSeek 官方 API 只认 wire_id deepseek-chat。
+    settings = ModelSettings(
+        base_url="https://api.deepseek.com",
+        provider="DeepSeek",
+        model="deepseek-v4-flash",
+        api_key="session-only",
+    )
+    client = CompatibleChatClient(settings)
+    payload = client._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=False,
+    )
+    assert payload["model"] == "deepseek-chat"
+
+
+def test_chat_payload_omits_thinking_for_gpt_model():
+    # thinking 是 GLM 专属参数；GPT 模型（即便 provider 字段滞后成 GLM）
+    # 不应携带 thinking 键，否则 OpenAI 严格模式会以 unknown parameter 拒绝。
+    settings = ModelSettings(
+        base_url="http://192.168.20.3:7000/v1",
+        provider="GLM",  # 故意滞后：模拟切模型时 UI 只改 model 没联动 provider
+        model="gpt-5.6-sol",
+        api_key="session-only",
+        thinking_enabled=True,
+    )
+    client = CompatibleChatClient(settings)
+    payload = client._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=False,
+    )
+    assert "thinking" not in payload
 
 
 def test_anthropic_stream_assembles_incremental_tool_input():
@@ -4932,6 +4972,169 @@ def registry(tmp_path, monkeypatch):
     return reg, main, child_a, child_b
 
 
+def test_recursive_logic_tree_autobuild_is_gated_by_permission_and_root(
+    registry,
+    monkeypatch,
+):
+    reg, main, child_a, _ = registry
+    calls = []
+
+    class FakeTree:
+        artifact_path = str(main.parent / "out" / "Main.vi_logic_tree.json")
+        total = 2
+        succeeded = 2
+        degraded = 0
+        failed = 0
+        skipped = 0
+        truncated_reason = ""
+        nodes_by_path = {
+            "main": SimpleNamespace(vi_path=str(main)),
+            "child": SimpleNamespace(vi_path=str(child_a)),
+        }
+
+        def compact_text(self):
+            return "Main.vi\n  ChildA.vi: child role"
+
+    class FakeCoordinator:
+        def __init__(self, _output_root):
+            pass
+
+        def parse_recursively(self, request, *, stop_event=None):
+            calls.append((request, stop_event))
+            return FakeTree()
+
+    monkeypatch.setattr(
+        "lv_trans.desktop_tools.RecursiveParseCoordinator",
+        FakeCoordinator,
+    )
+    result = SimpleNamespace(pseudo_code="root", subvi_info="SubVI: ChildA.vi")
+
+    tree = reg._build_logic_tree(main, result, object())
+
+    assert tree is not None
+    assert tree["logic_tree_paths"] == [str(child_a)]
+    assert calls[0][0].main_vi_path == str(main)
+    assert calls[0][0].execution_mode == "auto"
+
+    reg._record_inspection(
+        main,
+        {"pseudo_code": "root", "subvi_paths": [str(child_a)]},
+    )
+    assert reg._should_build_logic_tree(child_a) is False
+
+    reg.set_permission_mode("ask")
+    assert reg._build_logic_tree(main, result, object()) is None
+    assert len(calls) == 1
+
+
+def test_recursive_logic_tree_retries_child_after_com_timeout(tmp_path):
+    main, child = _write_vis(tmp_path, ["Main.vi", "Child.vi"])
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    calls = []
+    child_attempts = 0
+
+    class FakeAgent:
+        def extract(self, task):
+            nonlocal child_attempts
+            calls.append(task.vi_path.name)
+            if task.vi_path == child:
+                child_attempts += 1
+                if child_attempts == 1:
+                    return SimpleNamespace(
+                        pseudo_code="",
+                        subvi_info="",
+                        errors=["LabVIEW COM call timed out"],
+                        error_codes=["COM_TIMEOUT"],
+                    )
+            return SimpleNamespace(
+                pseudo_code="value = 1\n",
+                subvi_info="",
+                errors=[],
+                error_codes=[],
+            )
+
+    restarts = []
+    result = SimpleNamespace(
+        pseudo_code="result = 1\n",
+        subvi_info='SubVI: "{}"'.format(child),
+    )
+    with patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        tree = registry._build_logic_tree(main, result, FakeAgent())
+
+    assert tree is not None
+    assert calls == ["Child.vi", "Child.vi"]
+    assert len(restarts) == 1
+    assert "COM_TIMEOUT" in restarts[0]
+    assert tree["logic_tree_stats"] == {
+        "total": 2,
+        "succeeded": 2,
+        "degraded": 0,
+        "failed": 0,
+        "skipped": 0,
+        "truncated_reason": "",
+    }
+
+
+def test_recursive_logic_tree_skips_timeouts_after_restart_budget(tmp_path, monkeypatch):
+    main, timeout_a, timeout_b, good = _write_vis(
+        tmp_path,
+        ["Main.vi", "Timeout A.vi", "Timeout B.vi", "Good.vi"],
+    )
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    monkeypatch.setenv("LV_TRANS_BATCH_MAX_RESTARTS", "1")
+    calls = []
+
+    class FakeAgent:
+        def extract(self, task):
+            calls.append(task.vi_path.name)
+            if task.vi_path in {timeout_a, timeout_b}:
+                return SimpleNamespace(
+                    pseudo_code="",
+                    subvi_info="",
+                    errors=["LabVIEW COM call timed out"],
+                    error_codes=["COM_TIMEOUT"],
+                )
+            return SimpleNamespace(
+                pseudo_code="value = 1\n",
+                subvi_info="",
+                errors=[],
+                error_codes=[],
+            )
+
+    restarts = []
+    result = SimpleNamespace(
+        pseudo_code="result = 1\n",
+        subvi_info='\n'.join(
+            'SubVI: "{}"'.format(path)
+            for path in (timeout_a, timeout_b, good)
+        ),
+    )
+    with patch.object(
+        registry,
+        "_restart_shared_agent",
+        lambda agent, reason: restarts.append(reason) or True,
+    ):
+        tree = registry._build_logic_tree(main, result, FakeAgent())
+
+    assert tree is not None
+    assert calls.count("Timeout A.vi") == 2
+    assert calls.count("Timeout B.vi") == 1
+    assert calls.count("Good.vi") == 1
+    assert len(restarts) == 1
+    assert tree["logic_tree_stats"] == {
+        "total": 4,
+        "succeeded": 2,
+        "degraded": 0,
+        "failed": 0,
+        "skipped": 2,
+        "truncated_reason": "",
+    }
+
+
 def test_unparsed_subvis_are_reported_after_the_parent_is_read(registry):
     reg, main, child_a, child_b = registry
     assert pending_subvi_reads(reg) == []
@@ -4990,6 +5193,30 @@ def test_memory_marks_its_own_vi_as_already_read(registry):
 
     work.append(_memory(child_b, []))
     assert pending_subvi_reads(cold, work) == []
+
+
+def test_recursive_logic_tree_marks_descendants_as_analyzed(registry):
+    _, main, child_a, child_b = registry
+    cold = DesktopToolRegistry(output_root=main.parent / "out")
+    cold.set_permission_mode(VI_PERMISSION_AUTO)
+    memory = persisted_tool_memory(
+        "inspect_vi",
+        {
+            "vi_path": str(main),
+            "ok": True,
+            "pseudo_code": "root logic",
+            "subvi_paths": [str(child_a)],
+            "logic_tree": {
+                "logic_tree_file": str(main.parent / "out" / "Main.vi_logic_tree.json"),
+                "logic_tree_paths": [str(child_a), str(child_b)],
+                "logic_tree_summary": "Main -> Child A -> Child B",
+            },
+        },
+    )
+
+    assert pending_subvi_reads(cold, [memory]) == []
+    assert memory["logic_tree_paths"] == [str(child_a), str(child_b)]
+    assert "确定性子 Agent" in str(memory["content"])
 
 
 def test_pending_dedupes_across_memory_and_registry(registry):

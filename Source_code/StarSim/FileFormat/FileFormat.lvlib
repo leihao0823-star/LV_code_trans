@@ -8,11 +8,11 @@
 	<Item Name="Method" Type="Folder">
 		<Property Name="NI.SortType" Type="Int">3</Property>
 		<Item Name="Conversion" Type="Folder">
-			<Item Name="StarSim_File_Data_To_String.vi" Type="VI" URL="/&lt;vilib&gt;/addons/StarSim/FileFormat/Method/Conversion/StarSim_File_Data_To_String.vi"/>
-			<Item Name="StarSim_File_DBLToString.vi" Type="VI" URL="/&lt;vilib&gt;/addons/StarSim/FileFormat/Method/Conversion/StarSim_File_DBLToString.vi"/>
+			<Item Name="StarSim_File_Data_To_String.vi" Type="VI" URL="../Method/Conversion/StarSim_File_Data_To_String.vi"/>
+			<Item Name="StarSim_File_DBLToString.vi" Type="VI" URL="../Method/Conversion/StarSim_File_DBLToString.vi"/>
 			<Item Name="StarSim_File_StringToDBLArray.vi" Type="VI" URL="../Method/Conversion/StarSim_File_StringToDBLArray.vi"/>
-			<Item Name="StarSim_File_DBLArrayToString(1DArray).vi" Type="VI" URL="/&lt;vilib&gt;/addons/StarSim/FileFormat/Method/Conversion/StarSim_File_DBLArrayToString(1DArray).vi"/>
-			<Item Name="StarSim_File_DBLArrayToString(2DArray).vi" Type="VI" URL="/&lt;vilib&gt;/addons/StarSim/FileFormat/Method/Conversion/StarSim_File_DBLArrayToString(2DArray).vi"/>
+			<Item Name="StarSim_File_DBLArrayToString(1DArray).vi" Type="VI" URL="../Method/Conversion/StarSim_File_DBLArrayToString(1DArray).vi"/>
+			<Item Name="StarSim_File_DBLArrayToString(2DArray).vi" Type="VI" URL="../Method/Conversion/StarSim_File_DBLArrayToString(2DArray).vi"/>
 		</Item>
 		<Item Name="Escape" Type="Folder">
 			<Item Name="StarSim_File_Escape(Content).vi" Type="VI" URL="../Method/StarSim_File_Escape(Content).vi"/>

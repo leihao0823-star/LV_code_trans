@@ -42,6 +42,21 @@ def semantic_dir(output_dir: Path) -> Path:
     return cache_dir(output_dir) / "semantic"
 
 
+def logic_tree_dir(output_dir: Path) -> Path:
+    """Recursive main-VI/sub-VI logic tree artifacts."""
+    return cache_dir(output_dir) / "logic_tree"
+
+
+def logic_tree_path(output_dir: Path, vi_stem: str) -> Path:
+    """JSON artifact for one main VI's recursive logic tree."""
+    return logic_tree_dir(output_dir) / f"{vi_stem}.vi_logic_tree.json"
+
+
+def logic_tree_markdown_path(output_dir: Path, vi_stem: str) -> Path:
+    """Human-readable outline for one main VI's recursive logic tree."""
+    return logic_tree_dir(output_dir) / f"{vi_stem}.vi_logic_tree.md"
+
+
 def quality_dir(output_dir: Path) -> Path:
     return cache_dir(output_dir) / "quality"
 

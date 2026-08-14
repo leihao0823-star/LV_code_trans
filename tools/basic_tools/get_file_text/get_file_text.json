@@ -1,1 +1,1 @@
-{"function":{"description":"获取一个文件里的所有文字。目前支持txt、java、py等文本文件和docx、pdf。","name":"get_file_text","parameters":{"properties":{"filename":{"description":"一个文件的完整路径，如：C:\/abc.text，请用正斜杠\"\/\"。","type":"string"}},"required":["filename"],"type":"object"}},"type":"function"}
+{"function":{"description":"获取一个文件里的所有文字。目前支持txt、java、py等文本文件和docx。","name":"get_file_text","parameters":{"properties":{"filename":{"description":"一个文件的完整路径，如：C:\/abc.text，请用正斜杠\"\/\"。","type":"string"}},"required":["filename"],"type":"object"}},"type":"function"}

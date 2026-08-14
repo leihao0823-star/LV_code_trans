@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
 
 from .agents.aggregation import aggregate_batch_reports
-from .ai.client import AiConfig
 from .desktop.action_policy import AgentMode, mode_instruction
 from .desktop_tools import (
     extract_vi_folder_paths,
@@ -228,6 +227,11 @@ def pending_subvi_reads(
         values = message.get("subvi_paths", [])
         if isinstance(values, list):
             discovered.extend(str(value) for value in values if str(value).strip())
+        logic_tree_paths = message.get("logic_tree_paths", [])
+        if isinstance(logic_tree_paths, list):
+            inspected.extend(
+                str(value) for value in logic_tree_paths if str(value).strip()
+            )
 
     reader = getattr(tool_registry, "pending_subvi_paths", None)
     if callable(reader):
@@ -298,6 +302,8 @@ _MAX_TOOL_ROUNDS = 6
 _MAX_COMPLETE_TOOL_ROUNDS = 14
 _MAX_TOOL_CALLS = 32
 _MAX_COMPLETE_TOOL_CALLS = 64
+_MAX_NESTED_SUBVI_AGENT_ROUNDS = 24
+_MAX_NESTED_SUBVI_TOOL_CALLS = 128
 # 断路器置位后，每轮最多尝试的「重启会话 + 健康探活」次数；超过即维持短路。
 _MAX_CIRCUIT_RECOVERIES = 2
 _FINAL_SYNTHESIS_PROMPT = (
@@ -310,8 +316,9 @@ _FINAL_SYNTHESIS_PROMPT = (
     "数据从哪个源送到哪个汇，尤其进出主输入簇与最终 I32 数组的关系；\n"
     "3. 控制结构：逐一说明每个 Case（选择器取值与每个分支的条件/动作）、For 循环"
     "（次数、循环体、移位寄存器反馈）、While 循环（终止条件）；\n"
-    "4. 子 VI 角色：每个被调用的子 VI 用一两句说明它在主流程中负责什么、输入输出如何衔接；\n"
-    "5. 覆盖状态：明确标注哪些 VI 已完整读取、哪些仍有未读区间；未读部分只标注区间，"
+    "4. 子 VI 角色：每个被调用的子 VI 用一两句说明它在主流程中负责什么、输入输出如何衔接；"
+    "若有确定性递归逻辑树，按树的层级组织，并标明这是子 Agent 摘要还是逐段读取原文；\n"
+    "5. 覆盖状态：明确标注哪些 VI 已完整读取、哪些仅有确定性树摘要、哪些仍有未读区间；未读部分只标注区间，"
     "严禁按变量名或结构线索推断其内部逻辑。\n"
     "用中文，分节用 Markdown 小标题；上述“禁止推断”仅针对未读内容——依据[覆盖笔记]如实"
     "陈述已读事实不在此列。"
@@ -535,18 +542,17 @@ class ModelSettings:
 
     @classmethod
     def load(cls) -> "ModelSettings":
-        """Load project/env defaults, then non-secret desktop preferences."""
-        config = AiConfig.load()
-        preset = model_provider_preset(config.provider_hint, config.base_url)
-        settings = cls(
-            provider=preset.name,
-            base_url=canonical_provider_base_url(preset.name, config.base_url),
-            model=config.model or preset.default_model,
-            api_key=config.api_key,
-            api_protocol=config.api_protocol,
-            timeout_seconds=config.timeout_seconds,
-            max_retries=int(getattr(config, "max_retries", 2)),
-        )
+        """Load desktop preferences from settings.json (single source of truth).
+
+        The desktop app reads exclusively from %APPDATA%/LVAgent/settings.json.
+        The project-level ai_config.json / AiConfig is intentionally NOT consulted
+        here — it serves a separate concern (CLI/semantic codegen via AiClient)
+        and mixing the two caused field-mismatch 401s (e.g. an internal forwarder
+        URL leaking into the api_key field). When settings.json is absent, the
+        dataclass defaults provide a safe GLM baseline and the user configures
+        the connection via the desktop UI.
+        """
+        settings = cls()
         path = app_data_dir() / "settings.json"
         if path.exists():
             try:
@@ -1063,7 +1069,26 @@ def persisted_tool_memory(
     if subvi_paths:
         relation_text = "\n".join("- {}".format(path) for path in subvi_paths)
         relation_text = _trim_middle(relation_text, min(2000, max(500, max_chars // 3)))
-    compact_limit = max(1200, int(max_chars) - len(relation_text) - 420)
+    raw_logic_tree = result.get("logic_tree")
+    logic_tree = raw_logic_tree if isinstance(raw_logic_tree, dict) else {}
+    raw_tree_paths = logic_tree.get("logic_tree_paths", [])
+    logic_tree_paths: List[str] = []
+    seen_tree_paths = set()
+    if isinstance(raw_tree_paths, list):
+        for raw in raw_tree_paths:
+            value = str(raw).strip()
+            if not value:
+                continue
+            key = os.path.normcase(os.path.normpath(value))
+            if key in seen_tree_paths:
+                continue
+            seen_tree_paths.add(key)
+            logic_tree_paths.append(value)
+    logic_tree_summary = str(logic_tree.get("logic_tree_summary") or "").strip()
+    logic_tree_text = "（无确定性递归逻辑树）"
+    if logic_tree_summary:
+        logic_tree_text = _trim_middle(logic_tree_summary, min(3000, max(800, max_chars // 2)))
+    compact_limit = max(1200, int(max_chars) - len(relation_text) - len(logic_tree_text) - 520)
     content = (
         "{}\n"
         "工具：{}\n"
@@ -1071,6 +1096,7 @@ def persisted_tool_memory(
         "目标：{}\n"
         "状态：{}\n"
         "直接子 VI（读取其内容仍需用户审批）：{}\n"
+        "递归子 VI 逻辑树（由确定性子 Agent 产物提供，未逐段读取原文）：{}\n"
         "压缩结果：{}"
     ).format(
         _TOOL_MEMORY_HEADER,
@@ -1079,6 +1105,7 @@ def persisted_tool_memory(
         target or "读取/分析",
         state,
         relation_text,
+        logic_tree_text,
         tool_result_text(dict(result), max_chars=compact_limit),
     )
     return {
@@ -1093,6 +1120,8 @@ def persisted_tool_memory(
         "ok": bool(result.get("ok")),
         "degraded": bool(result.get("degraded")),
         "subvi_paths": subvi_paths,
+        "logic_tree_paths": logic_tree_paths,
+        "logic_tree_file": str(logic_tree.get("logic_tree_file") or ""),
     }
 
 
@@ -1866,10 +1895,15 @@ class CompatibleChatClient:
     def _uses_anthropic(self) -> bool:
         return self.settings.api_protocol.strip().lower() == "anthropic"
     def _is_glm(self) -> bool:
-        return (
-            self.settings.provider.strip().upper() == "GLM"
-            or "bigmodel.cn" in self.settings.base_url.lower()
-        )
+        # 按模型名反推 provider：模型是请求的真实身份，比切模型时可能滞后的
+        # provider 字段可靠；而 base_url 字符串判据在转发别名/端点共用时会失准，
+        # 因此去掉 URL 判据。仅当模型未知（CUSTOM）时才回退到 provider 字段，
+        # 已知模型（GPT/DeepSeek/GLM）一律以 descriptor 为准，避免 provider 字段
+        # 滞后把非 GLM 流量误判成 GLM。
+        descriptor = resolve_model_descriptor(self.settings.model, self.settings.provider)
+        if descriptor.provider == ProviderType.CUSTOM:
+            return self.settings.provider.strip().upper() == "GLM"
+        return descriptor.provider == ProviderType.GLM
 
     def _chat_payload(
         self,
@@ -1887,10 +1921,15 @@ class CompatibleChatClient:
             self.settings.max_input_chars,
         )
         token_limit = max(256, int(max_tokens or self.settings.max_output_tokens))
+        # 归一化到 provider 真正认识的 wire_id：显示名（如 deepseek-v4-flash）
+        # 与官方 API 的 wire_id（deepseek-chat）未必相同，未知/自定义模型会 fallback 到原值。
+        wire_model = resolve_model_descriptor(
+            self.settings.model, self.settings.provider
+        ).wire_id
         if self._uses_anthropic():
             system, provider_messages = _anthropic_messages(prepared)
             payload: Dict[str, object] = {
-                "model": self.settings.model,
+                "model": wire_model,
                 "messages": provider_messages,
                 "temperature": self.settings.temperature,
                 "stream": stream,
@@ -1915,7 +1954,7 @@ class CompatibleChatClient:
                     provider_message[key] = message[key]
             provider_messages.append(provider_message)
         payload = {
-            "model": self.settings.model,
+            "model": wire_model,
             "messages": provider_messages,
             "temperature": self.settings.temperature,
             "stream": stream,
@@ -1923,7 +1962,16 @@ class CompatibleChatClient:
         }
         effort = EffortLevel.parse(self.settings.reasoning_effort)
         if self.settings.thinking_enabled:
-            adapter = get_provider_adapter(self.settings.provider)
+            # 同样按模型名反推 provider 选 adapter：provider 字段在切模型时可能滞后，
+            # 用滞后字段会把 GPT/DeepSeek 流量导向 GLM 适配器并误注入 thinking。
+            descriptor = resolve_model_descriptor(
+                self.settings.model, self.settings.provider
+            )
+            adapter = get_provider_adapter(
+                descriptor.provider.value
+                if descriptor.provider != ProviderType.CUSTOM
+                else self.settings.provider
+            )
             adapter.apply_effort_mapping(
                 payload,
                 effort,
@@ -1932,9 +1980,13 @@ class CompatibleChatClient:
         else:
             payload.pop("reasoning_effort", None)
         if self._is_glm():
-            payload["thinking"] = {
-                "type": "enabled" if self.settings.thinking_enabled else "disabled"
-            }
+            if self.settings.thinking_enabled:
+                # thinking 已开：保留 adapter 按 effort 分档写入的 budget_tokens，
+                # 仅在 adapter 未注入（如 effort=OFF 跳过映射）时兜底为 enabled。
+                payload.setdefault("thinking", {"type": "enabled"})
+            else:
+                # 显式 disabled 路径：覆盖任何 adapter 写入的 thinking，确保关思考。
+                payload["thinking"] = {"type": "disabled"}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -2351,6 +2403,14 @@ class CompatibleChatClient:
                 for message in work
             )
 
+        def remember_tool_result(name: str, result: Dict[str, Any]) -> None:
+            """Keep a compact result in this run before the host persists it."""
+
+            upsert_persisted_tool_memory(
+                work,
+                persisted_tool_memory(name, result),
+            )
+
         def execute_turn_tool(
             name: str,
             arguments: Dict[str, Any],
@@ -2631,6 +2691,7 @@ class CompatibleChatClient:
                     self._notify_tool(on_tool, "start", local_tool, arguments)
                     result = execute_turn_tool(local_tool, arguments)
                     self._notify_tool(on_tool, "done", local_tool, result)
+                    remember_tool_result(local_tool, result)
                     local_results.append(tool_result_text(result))
                     if local_tool != "inspect_vi":
                         available_tools = []
@@ -2707,8 +2768,21 @@ class CompatibleChatClient:
         executed_any_tool = False
         tool_rounds = 0
         tool_calls_executed = 0
+        has_logic_tree = any(
+            message.get("kind") == "tool_memory"
+            and bool(message.get("logic_tree_paths"))
+            for message in work
+            if isinstance(message, dict)
+        )
+        nested_descent = bool(
+            complete_analysis_requested
+            and not has_logic_tree
+            and agent_may_self_read(tool_registry)
+        )
         agent_round_limit = (
-            _MAX_COMPLETE_AGENT_ROUNDS
+            _MAX_NESTED_SUBVI_AGENT_ROUNDS
+            if nested_descent
+            else _MAX_COMPLETE_AGENT_ROUNDS
             if complete_analysis_requested
             else _MAX_AGENT_ROUNDS
         )
@@ -2718,7 +2792,9 @@ class CompatibleChatClient:
             else _MAX_TOOL_ROUNDS
         )
         tool_call_limit = (
-            _MAX_COMPLETE_TOOL_CALLS
+            _MAX_NESTED_SUBVI_TOOL_CALLS
+            if nested_descent
+            else _MAX_COMPLETE_TOOL_CALLS
             if complete_analysis_requested
             else _MAX_TOOL_CALLS
         )
@@ -3063,6 +3139,7 @@ class CompatibleChatClient:
                 ):
                     tool_message["coverage_note_pending"] = True
                 work.append(tool_message)
+                remember_tool_result(call.name, result)
             if (
                 tool_rounds >= tool_round_limit
                 or tool_calls_executed >= tool_call_limit

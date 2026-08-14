@@ -96,6 +96,17 @@ class BaseProviderAdapter:
         )
 
 
+# GLM thinking 推理 token 预算分档：effort 级别 → budget_tokens。
+# 原先 LOW/MEDIUM/HIGH/XHIGH 四档都坍缩成 {"type":"enabled"}，effort 选择形同
+# 虚设（"退化"）。这里用 budget_tokens 把四档拉开，未命中时回退到 MEDIUM。
+_GLM_THINKING_BUDGETS: Dict[EffortLevel, int] = {
+    EffortLevel.LOW: 2048,
+    EffortLevel.MEDIUM: 4096,
+    EffortLevel.HIGH: 8192,
+    EffortLevel.XHIGH: 16384,
+}
+
+
 class GLMProviderAdapter(BaseProviderAdapter):
     """Adapter for Zhipu AI GLM series."""
 
@@ -110,11 +121,9 @@ class GLMProviderAdapter(BaseProviderAdapter):
     ) -> None:
         if effort == EffortLevel.OFF:
             return
-        # Map effort to GLM specific thinking parameters
-        if effort in (EffortLevel.HIGH, EffortLevel.XHIGH):
-            payload["thinking"] = {"type": "enabled"}
-        elif effort in (EffortLevel.LOW, EffortLevel.MEDIUM):
-            payload["thinking"] = {"type": "enabled"}
+        # 用 budget_tokens 区分 effort 级别，避免四档坍缩成同一个 enabled。
+        budget = _GLM_THINKING_BUDGETS.get(effort, _GLM_THINKING_BUDGETS[EffortLevel.MEDIUM])
+        payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
 
 
 class DeepSeekProviderAdapter(BaseProviderAdapter):

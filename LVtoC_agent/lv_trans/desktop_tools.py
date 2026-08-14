@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
-from .agents import AgentCoordinator
+from .agents import AgentCoordinator, RecursiveParseCoordinator, RecursiveParseRequest
 from .desktop.action_policy import (
     ActionDecision,
     AgentMode,
@@ -1336,6 +1336,114 @@ class DesktopToolRegistry:
             except Exception:
                 continue
 
+    def _should_build_logic_tree(self, vi_path: Path) -> bool:
+        """Return whether this inspected VI is a root eligible for auto recursion."""
+
+        if self._permission_mode not in _AGENT_INITIATED_MODES:
+            return False
+        child_keys = {
+            child_key
+            for children in self._main_to_subvis.values()
+            for child_key in children
+        }
+        return _path_key(vi_path) not in child_keys
+
+    def _build_logic_tree(
+        self,
+        vi_path: Path,
+        result: Any,
+        agent: LvTransAgent,
+    ) -> Dict[str, Any] | None:
+        """Parse reachable children through bounded local subagents when allowed."""
+
+        if not result.pseudo_code or not self._should_build_logic_tree(vi_path):
+            return None
+
+        max_restarts = _batch_max_restarts()
+        restarts_used = 0
+
+        def extract_child(path: Path):
+            """Extract one child, recovering a poisoned shared COM session once."""
+
+            nonlocal restarts_used
+            retried = False
+            while True:
+                try:
+                    artifact = agent.extract(
+                        ConversionTask(
+                            vi_path=path,
+                            target=TargetLanguage.PYTHON,
+                            output_dir=self.output_root,
+                            need_pic=False,
+                        )
+                    )
+                    probe = {
+                        "error_codes": list(
+                            getattr(artifact, "error_codes", []) or []
+                        ),
+                        "errors": list(getattr(artifact, "errors", []) or []),
+                    }
+                except Exception as exc:  # noqa: BLE001 - preserve recursive traversal
+                    artifact = None
+                    probe = {
+                        "error_codes": [],
+                        "errors": ["{}: {}".format(type(exc).__name__, exc)],
+                    }
+
+                if not _labview_instability_in_result(probe):
+                    return artifact
+                if retried or restarts_used >= max_restarts:
+                    return artifact
+
+                reason = "recursive extract instability: {}".format(
+                    ",".join(probe["error_codes"]) or "COM_TIMEOUT"
+                )
+                restarts_used += 1
+                if not self._restart_shared_agent(agent, reason):
+                    return artifact
+                retried = True
+
+        try:
+            tree = RecursiveParseCoordinator(self.output_root).parse_recursively(
+                RecursiveParseRequest(
+                    main_vi_path=str(vi_path),
+                    project_root=vi_path.parent,
+                    run_id="desktop-logic-{}".format(time.time_ns()),
+                    pseudo_by_path={str(vi_path): result.pseudo_code},
+                    subvi_by_path={str(vi_path): result.subvi_info},
+                    extract_fn=extract_child,
+                    execution_mode="auto",
+                ),
+                stop_event=self._stop_event,
+            )
+        except Exception as exc:
+            log_event(
+                "recursive VI logic parse failed for {}: {}: {}".format(
+                    vi_path,
+                    type(exc).__name__,
+                    exc,
+                ),
+                level="WARNING",
+            )
+            return None
+        return {
+            "logic_tree_file": tree.artifact_path,
+            "logic_tree_summary": tree.compact_text(),
+            "logic_tree_paths": [
+                node.vi_path
+                for node in tree.nodes_by_path.values()
+                if _path_key(Path(node.vi_path)) != _path_key(vi_path)
+            ],
+            "logic_tree_stats": {
+                "total": tree.total,
+                "succeeded": tree.succeeded,
+                "degraded": tree.degraded,
+                "failed": tree.failed,
+                "skipped": tree.skipped,
+                "truncated_reason": tree.truncated_reason,
+            },
+        }
+
     def _inspect_vi(
         self,
         vi_path: Path,
@@ -1358,6 +1466,7 @@ class DesktopToolRegistry:
         owns_agent = agent is None
         active_agent = agent or LvTransAgent()
         self._activate_client(active_agent.client)
+        logic_tree = None
         try:
             result = active_agent.extract(
                 ConversionTask(
@@ -1367,6 +1476,7 @@ class DesktopToolRegistry:
                     need_pic=False,
                 )
             )
+            logic_tree = self._build_logic_tree(vi_path, result, active_agent)
         finally:
             self._release_client(active_agent.client)
             if owns_agent:
@@ -1387,6 +1497,7 @@ class DesktopToolRegistry:
             "pseudo_total_chars": len(result.pseudo_code),
             "pseudo_code": _trim_text(result.pseudo_code),
             "subvi_info": _trim_text(result.subvi_info),
+            "logic_tree": logic_tree or {},
             "errors": list(result.errors),
             "error_codes": list(result.error_codes),
             "canceled": self._stopped(),

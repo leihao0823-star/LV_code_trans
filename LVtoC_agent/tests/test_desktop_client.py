@@ -303,6 +303,25 @@ def test_chat_payload_maps_effort_and_thinking_by_provider():
     assert glm_payload["thinking"] == {"type": "disabled"}
     assert "reasoning_effort" not in glm_payload
 
+    # GLM + thinking 开 + HIGH effort：budget_tokens 必须穿过 _chat_payload
+    # （不能被 enabled/disabled 覆盖抹掉 budget_tokens）。
+    glm_enabled = CompatibleChatClient(
+        ModelSettings(
+            provider="GLM",
+            model="glm-5",
+            reasoning_effort="high",
+            thinking_enabled=True,
+        )
+    )
+    glm_enabled_payload = glm_enabled._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    assert glm_enabled_payload["thinking"] == {
+        "type": "enabled",
+        "budget_tokens": 8192,
+    }
+
     deepseek = CompatibleChatClient(
         ModelSettings(
             provider="DeepSeek",
@@ -887,6 +906,62 @@ def test_persisted_tool_memory_upserts_same_vi_and_stays_bounded():
     assert len(messages) == 1
     assert messages[0]["degraded"] is True
     assert len(str(messages[0]["content"])) <= 2400
+
+
+def test_agent_stream_keeps_recursive_logic_tree_in_current_tool_memory():
+    main = r"D:\Project\Main.vi"
+    child = r"D:\Project\Child.vi"
+
+    class LogicTreeRegistry(_FakeToolRegistry):
+        permission_mode = "auto"
+
+        def schemas(self):
+            return [{"type": "function", "function": {"name": "inspect_vi"}}]
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            return {
+                "tool": name,
+                "vi_path": arguments["vi_path"],
+                "ok": True,
+                "pseudo_code": "main logic",
+                "logic_tree": {
+                    "logic_tree_file": r"D:\\out\\Main.vi_logic_tree.json",
+                    "logic_tree_paths": [child],
+                    "logic_tree_summary": "Main.vi\n  Child.vi: child role",
+                },
+            }
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = LogicTreeRegistry()
+    captured = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(
+            [{"role": "assistant", "content": "已按逻辑树说明。"}],
+            captured,
+        ),
+    ):
+        text = "".join(
+            client.agent_stream(
+                [{"role": "user", "content": "分析 `{}`".format(main)}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert text == "已按逻辑树说明。"
+    assert registry.executed == [("inspect_vi", {"vi_path": main})]
+    tree_memory = next(
+        message
+        for message in captured
+        if message.get("kind") == "tool_memory"
+        and message.get("logic_tree_file")
+    )
+    assert tree_memory["logic_tree_paths"] == [child]
+    assert "确定性子 Agent" in str(tree_memory["content"])
+    assert "Child.vi: child role" in str(tree_memory["content"])
 
 
 def test_agent_stream_auto_inspects_selected_vi_folder():

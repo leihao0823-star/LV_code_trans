@@ -19,8 +19,11 @@ from .contracts import (
     RunAggregate,
     SubVIParseRequest,
     SubVIParseResult,
+    ViCallNode,
+    ViLogicTree,
 )
 from .coordinator import AgentCoordinator
+from .recursive_coordinator import RecursiveParseCoordinator, RecursiveParseRequest
 from .subvi_parse import SubVIParseAgent
 
 __all__ = [
@@ -39,10 +42,14 @@ __all__ = [
     "DiagnosticSeverity",
     "ReviewFinding",
     "ReviewVerdict",
+    "RecursiveParseCoordinator",
+    "RecursiveParseRequest",
     "RunAggregate",
     "SubVIParseAgent",
     "SubVIParseRequest",
     "SubVIParseResult",
+    "ViCallNode",
+    "ViLogicTree",
     "aggregate_batch_reports",
     "aggregate_subvi_results",
 ]

@@ -101,7 +101,19 @@ def test_provider_payload_building_and_effort():
     )
     payload = glm.build_payload(req)
     assert payload["model"] == "glm-5"
-    assert payload["thinking"] == {"type": "enabled"}
+    # HIGH 映射到较大的 budget_tokens，而非退化的裸 enabled
+    assert payload["thinking"] == {"type": "enabled", "budget_tokens": 8192}
+
+    # LOW 必须与 HIGH 产生不同的 budget，effort 选择才有实际意义
+    req_low = LLMRequest(
+        role=ModelRole.MAIN_AGENT,
+        model="glm-5",
+        messages=[{"role": "user", "content": "hi"}],
+        effort=EffortLevel.LOW,
+    )
+    payload_low = glm.build_payload(req_low)
+    assert payload_low["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    assert payload_low["thinking"]["budget_tokens"] != payload["thinking"]["budget_tokens"]
 
     gpt = get_provider_adapter("GPT")
     req_gpt = LLMRequest(

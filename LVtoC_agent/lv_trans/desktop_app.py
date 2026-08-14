@@ -947,43 +947,10 @@ class LVAgentDesktop:
         self.actions.pack(fill="x", padx=10, pady=(5, 9))
         actions = self.actions
 
-        self.right_actions = tk.Frame(actions, bg=WHITE)
-        self.right_actions.pack(side="right")
-        self.agent_controls = AgentControlBar(
-            self.right_actions,
-            on_mode_change=self._on_agent_mode_changed,
-            on_model_change=self._on_agent_model_changed,
-            on_effort_change=self._on_agent_effort_changed,
-            on_thinking_change=self._on_agent_thinking_changed,
-            on_open_settings=self._open_settings,
-            bg=WHITE,
-        )
-        self.agent_controls.pack(side="left", padx=(0, 8))
-        self.send_button = tk.Button(
-            self.right_actions,
-            text="发送 ↑",
-            command=self._send,
-            bg=CYAN,
-            fg=NAVY,
-            activebackground="#3ac8d7",
-            relief="flat",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            padx=17,
-            pady=7,
-        )
-        self.send_button.pack(side="left")
-        self.stop_button = tk.Button(
-            self.right_actions,
-            text="停止 ■",
-            command=self._stop,
-            bg=CORAL,
-            fg=NAVY,
-            relief="flat",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            padx=17,
-            pady=7,
-        )
-
+        # Left side of the composer action row: attach + folder + flexible
+        # drop hint + keyboard hint.  ``drop_hint`` is the ``expand=True``
+        # element that soaks up spare width so the buttons keep their natural
+        # size instead of being compressed when the window narrows.
         self.attach_button = tk.Button(actions, text="＋ 添加文件", command=self._attach_files, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
         self.attach_button.pack(side="left")
         self.folder_button = tk.Button(actions, text="▣ 选择文件夹", command=self._select_vi_folder, bg=WHITE, fg=INK, relief="flat", font=("Microsoft YaHei UI", 8))
@@ -991,6 +958,13 @@ class LVAgentDesktop:
         self.drop_hint = tk.Label(actions, text="", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8), anchor="w")
         self.drop_hint.pack(side="left", fill="x", expand=True, padx=12)
         tk.Label(actions, text="Enter 发送 · Shift + Enter 换行", bg=WHITE, fg="#90999d", font=("Microsoft YaHei UI", 8)).pack(side="left")
+
+        # Right side, packed in reverse order so the final visual order is
+        # ``permission | AgentControlBar | 停止/发送``.  The send/stop pair
+        # share ``side="right"`` and the same parent (``actions``); the busy
+        # toggle in ``_set_busy_ui`` swaps them with ``pack_forget``/``pack``
+        # and relies on that invariant, so both must live here (not inside a
+        # nested frame that the toggle cannot reach).
         self.permission_button = tk.Button(
             actions,
             text="",
@@ -1007,6 +981,16 @@ class LVAgentDesktop:
             pady=6,
         )
         self.permission_button.pack(side="right", padx=(0, 8))
+        self.agent_controls = AgentControlBar(
+            actions,
+            on_mode_change=self._on_agent_mode_changed,
+            on_model_change=self._on_agent_model_changed,
+            on_effort_change=self._on_agent_effort_changed,
+            on_thinking_change=self._on_agent_thinking_changed,
+            on_open_settings=self._open_settings,
+            bg=WHITE,
+        )
+        self.agent_controls.pack(side="right", padx=(0, 8))
         self.stop_button = tk.Button(actions, text="停止 ■", command=self._stop, bg=CORAL, fg=NAVY, relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)
         self.stop_button.pack(side="right")
         self.send_button = tk.Button(actions, text="发送 ↑", command=self._send, bg=CYAN, fg=NAVY, activebackground="#3ac8d7", relief="flat", font=("Microsoft YaHei UI", 9, "bold"), padx=17, pady=7)

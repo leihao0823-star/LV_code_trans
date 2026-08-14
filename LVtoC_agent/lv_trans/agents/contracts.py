@@ -146,6 +146,78 @@ class SubVIParseResult(JsonContract):
     elapsed_seconds: float = 0.0
 
 
+@dataclass
+class ViCallNode(JsonContract):
+    """Compact node in a recursively parsed VI call graph."""
+
+    vi_path: str
+    vi_name: str = ""
+    task_id: str = ""
+    parent_task_id: str = ""
+    depth: int = 0
+    status: str = AgentStatus.PENDING.value
+    semantic_summary: str = ""
+    interface: dict[str, Any] = field(default_factory=dict)
+    dependencies: list[str] = field(default_factory=list)
+    resolved_children: list[str] = field(default_factory=list)
+    ir_artifact: ArtifactRef | None = None
+    summary_artifact: ArtifactRef | None = None
+    scc_strategy: str = "none"
+    cycle_truncated: bool = False
+    skipped_reason: str = ""
+    diagnostics: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ViLogicTree(JsonContract):
+    """Artifact-backed compact result of a recursive main-VI parse."""
+
+    root_path: str
+    run_id: str
+    nodes_by_path: dict[str, ViCallNode] = field(default_factory=dict)
+    total: int = 0
+    succeeded: int = 0
+    degraded: int = 0
+    failed: int = 0
+    skipped: int = 0
+    max_depth_reached: int = 0
+    truncated_reason: str = ""
+    artifact_path: str = ""
+
+    def compact_text(self, max_chars: int = 8000) -> str:
+        """Render only bounded node summaries for an LLM-facing tool memory."""
+
+        lines: list[str] = []
+        ordered = sorted(
+            self.nodes_by_path.values(),
+            key=lambda node: (node.depth, node.vi_path.lower()),
+        )
+        for node in ordered:
+            indent = "  " * node.depth
+            summary = node.semantic_summary or "未获得逻辑摘要"
+            suffixes = []
+            if node.scc_strategy != "none":
+                suffixes.append("SCC={}".format(node.scc_strategy))
+            if node.cycle_truncated:
+                suffixes.append("已去重/截断")
+            if node.skipped_reason:
+                suffixes.append(node.skipped_reason)
+            suffix = "；" + "；".join(suffixes) if suffixes else ""
+            line = "{}- [{}] {}: {}{}".format(
+                indent,
+                node.status,
+                node.vi_name or Path(node.vi_path).name,
+                summary,
+                suffix,
+            )
+            if len("\n".join([*lines, line])) > max_chars:
+                remaining = max(0, len(ordered) - len(lines))
+                lines.append("…另有 {} 个节点见逻辑树产物。".format(remaining))
+                break
+            lines.append(line)
+        return "\n".join(lines)
+
+
 @dataclass(frozen=True)
 class CodeOptimizationRequest(JsonContract):
     context: AgentTaskContext
