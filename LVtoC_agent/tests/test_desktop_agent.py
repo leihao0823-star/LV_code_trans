@@ -3871,7 +3871,6 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         assert dialog.key_entry.cget("show") == "●"
         assert not hasattr(dialog, "show_key")
         assert not hasattr(dialog, "vi_batch_size")
-        assert not hasattr(dialog, "base_url")
         assert tuple(dialog.provider_select.cget("values")) == (
             "GLM",
             "GPT",
@@ -3883,6 +3882,83 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         assert dialog.model.get() == "deepseek-v4-flash"
         dialog.destroy()
         app._close()
+
+
+def test_settings_dialog_preserves_custom_model_name_and_saves_on_close():
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        root = _hidden_root()
+        app = LVAgentDesktop(root)
+        app.settings.model = "glm-5.3"
+        saved = []
+        dialog = SettingsDialog(root, app.settings, saved.append)
+        dialog.withdraw()
+        root.update_idletasks()
+
+        # 手动输入的自定义模型名不得被提供商切换的预设默认值覆盖。
+        dialog.model.set("glm-5.3")
+        dialog.provider.set("GLM")
+        dialog._provider_changed()
+        assert dialog.model.get() == "glm-5.3"
+
+        # 属于其他提供商的已知模型（如 DeepSeek）仍跟随切换重置；
+        # 同提供商下的已知别名（glm-5.2 → GLM）保持不动。
+        dialog.model.set("deepseek-reasoner")
+        dialog._provider_changed()
+        assert dialog.model.get() == "glm-5.3"
+        dialog.model.set("glm-5.2")
+        dialog._provider_changed()
+        assert dialog.model.get() == "glm-5.2"
+
+        # 窗口 X 关闭与"保存并使用"等效，编辑结果不再丢失。
+        dialog.model.set("glm-5.3")
+        assert dialog._save is not None
+        dialog._save()
+        assert [settings.model for settings in saved] == ["glm-5.3"]
+        saved_settings = saved[0]
+        assert isinstance(saved_settings, type(app.settings))
+        dialog.destroy()
+        app._close()
+        # 落盘后重新加载，模型名仍是 glm-5.3（保存路径 round-trip）。
+        reloaded = type(app.settings).load()
+        assert reloaded.model == "glm-5.3"
+
+
+def test_settings_dialog_and_apply_known_model_preserve_forwarder_base_url():
+    from lv_trans.desktop_client import apply_known_model as apply_model
+
+    forwarder = "http://192.168.20.3:7000/v1"
+    # 三方代理端点 + 代理签发的 key：切模型/保存设置都不得改回官方地址。
+    settings = ModelSettings(
+        provider="GLM",
+        base_url=forwarder,
+        model="glm-5.2",
+        api_key="proxy-secret",
+    )
+    apply_model(settings, "glm-5.3")
+    assert settings.base_url == forwarder
+    assert settings.model == "glm-5.3"
+    assert settings.api_key == "proxy-secret"
+
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        root = _hidden_root()
+        app = LVAgentDesktop(root)
+        saved = []
+        dialog = SettingsDialog(root, app.settings, saved.append)
+        dialog.withdraw()
+        root.update_idletasks()
+
+        dialog.base_url.set(forwarder)
+        dialog.model.set("glm-5.3")
+        dialog._save()
+
+        assert saved[0].base_url == forwarder
+        assert type(app.settings).load().base_url == forwarder
 
 
 def test_stop_signals_labview_registry_and_active_model_stream():

@@ -119,7 +119,7 @@ class AgentControlBar(tk.Frame):
         self._popup: Optional[_AnchoredPopup] = None
 
         self.current_mode = AgentMode.AUTO.value
-        self.current_model = "glm-5"
+        self.current_model = "glm-5.3"
         self.current_effort = EffortLevel.OFF.value
         self.thinking_enabled = True
 
@@ -155,9 +155,10 @@ class AgentControlBar(tk.Frame):
         model: str,
         effort: str,
         thinking_enabled: bool,
+        provider: str = "",
     ) -> None:
         self.current_mode = AgentMode.parse(mode).value
-        descriptor = resolve_model_descriptor(model)
+        descriptor = resolve_model_descriptor(model, provider)
         self.current_model = model
         for key, known in KNOWN_MODELS.items():
             if known == descriptor:

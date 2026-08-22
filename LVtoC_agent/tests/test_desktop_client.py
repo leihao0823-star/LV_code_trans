@@ -322,6 +322,30 @@ def test_chat_payload_maps_effort_and_thinking_by_provider():
         "budget_tokens": 8192,
     }
 
+    # 用户在设置里把模型名改为 glm-5.3：wire id 必须原样发出，不得被
+    # 已知模型表改写回 glm-5，否则模型名修改不生效。
+    glm_53 = CompatibleChatClient(
+        ModelSettings(
+            provider="GLM",
+            model="glm-5.3",
+            reasoning_effort="high",
+            thinking_enabled=True,
+        )
+    )
+    glm_53_payload = glm_53._chat_payload(
+        [{"role": "user", "content": "ping"}],
+        stream=True,
+    )
+    assert glm_53_payload["model"] == "glm-5.3"
+    assert glm_53_payload["thinking"] == {
+        "type": "enabled",
+        "budget_tokens": 8192,
+    }
+    assert apply_known_model(
+        ModelSettings(provider="GLM", model="glm-5.2", api_key="keep"),
+        "glm-5.3",
+    ).model == "glm-5.3"
+
     deepseek = CompatibleChatClient(
         ModelSettings(
             provider="DeepSeek",

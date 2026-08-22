@@ -58,6 +58,12 @@ class ModelDescriptor:
 
 
 KNOWN_MODELS: Dict[str, ModelDescriptor] = {
+    "glm-5.3": ModelDescriptor(
+        display_name="GLM-5.3",
+        wire_id="glm-5.3",
+        provider=ProviderType.GLM,
+        supports_thinking=True,
+    ),
     "glm-5": ModelDescriptor(
         display_name="GLM-5",
         wire_id="glm-5",
@@ -86,6 +92,8 @@ KNOWN_MODELS: Dict[str, ModelDescriptor] = {
 
 MODEL_ALIASES: Dict[str, str] = {
     # GLM aliases
+    "glm-5.3": "glm-5.3",
+    "glm5.3": "glm-5.3",
     "glm-5.2": "glm-5",
     "glm-5": "glm-5",
     "glm-4": "glm-5",

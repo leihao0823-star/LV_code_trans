@@ -392,7 +392,7 @@ MODEL_PROVIDER_PRESETS: Dict[str, ModelProviderPreset] = {
     "GLM": ModelProviderPreset(
         name="GLM",
         base_url=GLM_PAAS_BASE_URL,
-        default_model="glm-5.2",
+        default_model="glm-5.3",
     ),
     "GPT": ModelProviderPreset(
         name="GPT",
@@ -492,6 +492,17 @@ def apply_known_model(settings: "ModelSettings", model_name: str) -> "ModelSetti
     if provider_name is None:
         raise ValueError("未知内置模型：{}".format(model_name))
     preset = model_provider_preset(provider_name)
+    # 内网转发地址（私网 IP / localhost）必须保留：直接写 preset.base_url 会把
+    # 三方代理端点悄悄改回官方地址，代理签发的 key 打到官方端点即 401。
+    # 其余地址（含旧提供商官方端点——URL 检测会把 bigmodel.cn 判回 GLM）一律
+    # 跟随新预设，保证切换提供商时端点同步切换。
+    old_url = (settings.base_url or "").strip()
+    if _is_internal_forwarding_base_url(old_url):
+        final_base_url = _strip_chat_completions_suffix(old_url)
+    elif preset.name == "GLM" and "coding/paas" in old_url.lower():
+        final_base_url = GLM_CODING_BASE_URL
+    else:
+        final_base_url = preset.base_url
     same_provider = normalize_model_provider(
         settings.provider,
         settings.base_url,
@@ -501,12 +512,12 @@ def apply_known_model(settings: "ModelSettings", model_name: str) -> "ModelSetti
         try:
             api_key = get_secret_store().get_api_key(
                 preset.name,
-                preset.base_url,
+                final_base_url,
             )
         except Exception:
             api_key = ""
     settings.provider = preset.name
-    settings.base_url = preset.base_url
+    settings.base_url = final_base_url
     settings.model = descriptor.wire_id
     settings.api_key = api_key
     return settings
@@ -525,7 +536,7 @@ class ModelSettings:
 
     provider: str = "GLM"
     base_url: str = "https://open.bigmodel.cn/api/paas/v4"
-    model: str = "glm-5.2"
+    model: str = "glm-5.3"
     api_key: str = ""
     api_protocol: str = "openai"
     timeout_seconds: int = 300

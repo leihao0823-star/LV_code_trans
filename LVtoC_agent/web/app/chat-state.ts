@@ -25,7 +25,23 @@ type ServerStatus = { configured: boolean; model: string; endpoint: string };
 
 const STORAGE_KEY = "lv-agent-conversations-v1";
 const CONFIG_KEY = "lv-agent-session-config-v1";
+/** 保存配置（非密钥部分）持久化到本浏览器；API 密钥仍只存当前标签页。 */
+const SAVED_CONFIG_KEY = "lv-agent-saved-config-v1";
 export const EMPTY_CONFIG: ModelConfig = { baseUrl: "", model: "", apiKey: "" };
+
+function readSavedConfig(): Partial<ModelConfig> {
+  try {
+    const raw = localStorage.getItem(SAVED_CONFIG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<ModelConfig>;
+    return {
+      baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+      model: typeof parsed.model === "string" ? parsed.model : "",
+    };
+  } catch {
+    return {};
+  }
+}
 
 function newConversation(): Conversation {
   return { id: crypto.randomUUID(), title: "新对话", updatedAt: Date.now(), messages: [] };
@@ -77,7 +93,12 @@ export function useAgentChat() {
     setActiveId(initial[0].id);
     try {
       const storedConfig = sessionStorage.getItem(CONFIG_KEY);
-      if (storedConfig) setConfig(JSON.parse(storedConfig));
+      if (storedConfig) {
+        setConfig({ ...readSavedConfig(), ...JSON.parse(storedConfig) });
+      } else {
+        const saved = readSavedConfig();
+        if (saved.baseUrl || saved.model) setConfig({ ...EMPTY_CONFIG, ...saved });
+      }
     } catch {
       setConfig(EMPTY_CONFIG);
     }
@@ -93,7 +114,16 @@ export function useAgentChat() {
   }, [conversations, ready]);
 
   useEffect(() => {
-    if (ready) sessionStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    if (!ready) return;
+    sessionStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    // 保存配置：非密钥字段落到 localStorage，重开浏览器后仍生效；
+    // 密钥只留在当前标签页，绝不写入持久存储。
+    try {
+      const { baseUrl, model } = config;
+      localStorage.setItem(SAVED_CONFIG_KEY, JSON.stringify({ baseUrl: baseUrl.trim(), model: model.trim() }));
+    } catch {
+      // localStorage 不可用（隐私模式等）时退化为仅会话内有效。
+    }
   }, [config, ready]);
 
   function update(conversationId: string, updater: (conversation: Conversation) => Conversation) {

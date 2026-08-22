@@ -73,6 +73,7 @@
 .settings-note { background: #eff8f8; border: 1px solid #c5e6e8; padding: 15px; }
 .settings-note strong { font-size: 11px; }
 .settings-note p { color: var(--ink-soft); font-size: 10px; line-height: 1.7; margin: 6px 0 0; }
+.settings-note .settings-warning { color: #b3452e; }
 .settings-actions { display: flex; gap: 9px; margin-top: auto; padding-top: 34px; }
 .settings-actions button { background: transparent; border: 1px solid var(--ink); flex: 1; min-height: 44px; }
 .settings-actions .primary { background: var(--ink); color: white; }

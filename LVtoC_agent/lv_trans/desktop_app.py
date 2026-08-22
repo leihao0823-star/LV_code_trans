@@ -46,6 +46,7 @@ from .desktop_client import (
     upsert_persisted_tool_memory,
 )
 from .common.logger import log_event, set_log_file
+from .llm.contracts import KNOWN_MODELS, resolve_model_descriptor
 from .desktop_drop import (
     TkFileDrop,
     count_vi_files,
@@ -305,6 +306,9 @@ class SettingsDialog(tk.Toplevel):
         self.minsize(620, 760)
         self.transient(parent)
         self.grab_set()
+        # 点窗口 X 关闭与"保存并使用"等效：此前 X 走 destroy，编辑结果直接丢失，
+        # 重开对话框又显示旧模型名（"改了不生效"）。显式放弃用"取消"按钮。
+        self.protocol("WM_DELETE_WINDOW", self._save)
         self.on_save = on_save
         self._base_url = settings.base_url
         self._api_protocol = settings.api_protocol
@@ -316,6 +320,7 @@ class SettingsDialog(tk.Toplevel):
             )
         )
         self.model = tk.StringVar(value=settings.model)
+        self.base_url = tk.StringVar(value=settings.base_url)
         # Never bind the decrypted runtime value to a Tk variable/widget.
         self.api_key = tk.StringVar(value="")
         self.timeout = tk.StringVar(value=str(settings.timeout_seconds))
@@ -368,12 +373,13 @@ class SettingsDialog(tk.Toplevel):
         self.provider_select.bind("<<ComboboxSelected>>", self._provider_changed)
         self.endpoint_note = tk.Label(
             body,
-            text="服务地址由 LV Agent 内置管理，无需填写。",
+            text="官方端点内置管理；使用三方代理转发时在此填写内网地址（如 http://192.168.20.3:7000/v1）。",
             bg=WHITE,
             fg=MUTED,
             font=("Microsoft YaHei UI", 8),
         )
-        self.endpoint_note.pack(anchor="w", pady=(0, 14))
+        self.endpoint_note.pack(anchor="w", pady=(0, 8))
+        self._entry(body, "服务地址（可选，仅内网转发生效）", self.base_url)
         self._entry(body, "模型名称", self.model)
 
         self._label(body, "API Key（由 Windows 加密保存在本机，输入新值可替换）")
@@ -513,10 +519,36 @@ class SettingsDialog(tk.Toplevel):
 
     def _provider_changed(self, _event: object = None) -> None:
         preset = model_provider_preset(self.provider.get())
+        current_model = self.model.get().strip()
+        # 仅当模型名仍为空、等于某个预设默认值、或属于其他提供商的已知模型时，
+        # 才跟随切换提供商重置；用户手动输入的模型名（如 glm-5.3）不得被覆盖。
+        if self._model_should_follow_provider(current_model, preset.name):
+            self.model.set(preset.default_model)
         self.provider.set(preset.name)
-        self.model.set(preset.default_model)
-        # Switching away from GLM Coding Plan drops the coding endpoint.
-        self._base_url = canonical_provider_base_url(preset.name, self._base_url)
+        # Switching away from GLM Coding Plan drops the coding endpoint;
+        # 内网转发地址在 canonical_provider_base_url 中原样保留。
+        self._base_url = canonical_provider_base_url(
+            preset.name,
+            self.base_url.get().strip(),
+        )
+        self.base_url.set(self._base_url)
+
+    @staticmethod
+    def _model_should_follow_provider(current_model: str, provider_name: str) -> bool:
+        if not current_model.strip():
+            return True
+        preset_defaults = {
+            item.default_model.lower()
+            for item in MODEL_PROVIDER_PRESETS.values()
+        }
+        if current_model.lower() in preset_defaults:
+            return True
+        descriptor = resolve_model_descriptor(current_model, provider_name)
+        for known in KNOWN_MODELS.values():
+            if known.wire_id == descriptor.wire_id:
+                # 命中已知模型（含别名）：仅当它不属于目标提供商时才重置。
+                return known.provider.value != provider_name.lower()
+        return False
 
     def _clear_key(self) -> None:
         self._existing_api_key = ""
@@ -540,10 +572,13 @@ class SettingsDialog(tk.Toplevel):
         if not self.model.get().strip():
             messagebox.showerror("配置错误", "请填写模型名称。", parent=self)
             return
-        preset = model_provider_preset(self.provider.get(), self._base_url)
+        # 服务地址输入框：留空或填官方/公网地址时由内置预设接管；
+        # 内网转发地址（私网 IP / localhost）原样保留。
+        typed_base_url = self.base_url.get().strip()
+        preset = model_provider_preset(self.provider.get(), typed_base_url)
         settings = ModelSettings(
             provider=preset.name,
-            base_url=canonical_provider_base_url(preset.name, self._base_url),
+            base_url=canonical_provider_base_url(preset.name, typed_base_url),
             model=self.model.get().strip(),
             api_key=self.api_key.get().strip() or self._existing_api_key,
             api_protocol=self._api_protocol,
@@ -3351,6 +3386,7 @@ class LVAgentDesktop:
                 model=self.settings.model,
                 effort=self.settings.reasoning_effort,
                 thinking_enabled=self.settings.thinking_enabled,
+                provider=self.settings.provider,
             )
 
     def _persist(self, *, immediate: bool = False) -> None:

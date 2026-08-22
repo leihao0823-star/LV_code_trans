@@ -25,6 +25,12 @@ from lv_trans.llm import (
 
 
 def test_resolve_model_descriptor():
+    # GLM-5.3 is a first-class known model: wire id and display must not be
+    # rewritten to glm-5, otherwise user model-name edits never take effect.
+    desc_53 = resolve_model_descriptor("glm-5.3", "glm")
+    assert desc_53.wire_id == "glm-5.3"
+    assert desc_53.provider == ProviderType.GLM
+
     # GLM alias
     desc = resolve_model_descriptor("glm-5.2")
     assert desc.wire_id == "glm-5"

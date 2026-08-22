@@ -8,7 +8,26 @@ type Chat = ReturnType<typeof useAgentChat>;
 
 export function SettingsPanel({ chat }: { chat: Chat }) {
   const [showKey, setShowKey] = useState(false);
-  const incomplete = Boolean(chat.config.baseUrl || chat.config.model) && !(chat.config.baseUrl && chat.config.model);
+  const [warning, setWarning] = useState("");
+  /** 仅填了部分字段：允许保存（按字段覆盖服务端配置），但提示未填部分将回退服务端值。 */
+  const partial = Boolean(chat.config.baseUrl || chat.config.model) && !(chat.config.baseUrl && chat.config.model);
+
+  function save() {
+    const model = chat.config.model.trim();
+    const baseUrl = chat.config.baseUrl.trim();
+    if (!model && !chat.status.model) {
+      setWarning("请填写模型名称（服务端也未配置模型）。");
+      return;
+    }
+    if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
+      setWarning("兼容接口地址必须以 http:// 或 https:// 开头。");
+      return;
+    }
+    // 保存配置：非密钥字段持久化到本浏览器，重开标签页仍生效。
+    chat.setConfig({ ...chat.config, model, baseUrl });
+    setWarning("");
+    chat.setSettingsOpen(false);
+  }
   return (
     <>
       <button className={`scrim ${chat.settingsOpen ? "visible" : ""}`} aria-label="关闭模型设置" onClick={() => chat.setSettingsOpen(false)} />
@@ -43,11 +62,13 @@ export function SettingsPanel({ chat }: { chat: Chat }) {
         </label>
         <div className="settings-note">
           <strong>生产环境建议</strong>
-          <p>将接口地址、模型名和密钥配置为服务端环境变量。临时配置只存于当前浏览器标签页，关闭后自动清除。</p>
+          <p>将接口地址、模型名和密钥配置为服务端环境变量。保存的配置中接口地址与模型名会保留在本浏览器；API 密钥仅保存在当前标签页，关闭后自动清除。</p>
+          {partial ? <p>当前仅填写了部分字段：未填写的字段将使用服务端配置的值。</p> : null}
+          {warning ? <p className="settings-warning">{warning}</p> : null}
         </div>
         <div className="settings-actions">
           <button onClick={() => chat.setConfig(EMPTY_CONFIG)}>使用服务端配置</button>
-          <button className="primary" onClick={() => chat.setSettingsOpen(false)} disabled={incomplete}>保存并使用</button>
+          <button className="primary" onClick={save}>保存并使用</button>
         </div>
       </aside>
     </>
