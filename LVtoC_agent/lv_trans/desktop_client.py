@@ -13,7 +13,16 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from .agents.aggregation import aggregate_batch_reports
 from .desktop.action_policy import AgentMode, mode_instruction
@@ -55,7 +64,8 @@ inspect_vi_batch、convert_vi_batch 本地工具。用户给出本地 .vi 路径
 解析得到的直接依赖关系；读取子 VI 时必须逐字使用其中的真实绝对路径，禁止把文件名拼到主 VI
 目录或搜索结果目录。不要把名称相近的 VI 当作同一个文件，也不要把直接依赖误称为完整递归依赖。
 读取子 VI 内部内容是否需要用户批准，以本轮访问策略为准。生成源码已写入本地产物时，引用文件路径并总结，
-不要在对话中重复输出整份源码或整段伪代码。
+不要在对话中重复输出整份源码或整段伪代码；但用户在本轮明确要求“直接输出完整源码/完整伪代码”时，
+必须在对话中完整输出，不得只给路径或摘要。
 使用清晰、紧凑的中文；代码放在带语言标记的 Markdown 代码块中。"""
 
 TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
@@ -72,7 +82,7 @@ TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 严格按用户当前一轮的意图行动：“解析、读取、检查、解释、说明”只能检查 VI，不能转换。
 仅当当前一轮明确要求转换并明确指定 Python 或 C 时才允许使用转换工具；未指定目标语言时先询问，不能自行选择。
 不得把文件名、路径文本或历史轮次中的转换要求当作当前转换授权。
-多 VI 结果逐个说明；引用本地产物路径，不复述完整源码或整段伪代码——但主 VI 的代码逻辑总结必须详尽（执行顺序、数据流、控制结构、子 VI 角色），“简洁”不适用于此。
+多 VI 结果逐个说明；引用本地产物路径，不复述完整源码或整段伪代码——但主 VI 的代码逻辑总结必须详尽（执行顺序、数据流、控制结构、子 VI 角色），“简洁”不适用于此。用户在本轮明确要求在对话中直接输出完整源码/完整伪代码时，必须完整输出，不得降级为只给路径或摘要。
 批量总结中每个 VI 的状态必须严格依据其工具结果字段，严禁主观改判：ok=false 或 pseudo_chars=0 ⇒ “失败”；ok=true 且 degraded=true ⇒ “降级”；ok=true 且 degraded=false ⇒ “成功”。不得把 ok=false 的 VI 标为成功或降级。任何汇总计数（成功/降级/失败数）必须直接采用任务元数据中的 succeeded/degraded_files/failed，不得自行清点或推断；ok=false 且标注 skipped_due_to_labview_instability 的 VI 计为“因 LabVIEW 不稳定跳过”。
 inspect_vi 返回的 pseudo_code 只是开头预览，字段 chars 是全文长度；pseudo_outline 是全文的
 索引，每项 o=字符偏移、k=类型(control/indicator/field/subvi/poly_subvi/case/forloop/whileloop)、
@@ -306,23 +316,138 @@ _MAX_NESTED_SUBVI_AGENT_ROUNDS = 24
 _MAX_NESTED_SUBVI_TOOL_CALLS = 128
 # 断路器置位后，每轮最多尝试的「重启会话 + 健康探活」次数；超过即维持短路。
 _MAX_CIRCUIT_RECOVERIES = 2
-_FINAL_SYNTHESIS_PROMPT = (
-    "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI 和子 VI "
-    "结果及全部[覆盖笔记]，给出**详尽的、面向工程过程**的代码逻辑总结，而不是控件/"
-    "簇字段清单。对主 VI 及其涉及的关键子 VI，总结必须包含以下各节，缺一项都要尽量说明：\n"
-    "1. 执行流程：按真实顺序列出每一步（顶层连线、各子 VI/节点的调用次序），每步说明"
-    "消费哪些输入、产出什么、输出回写到哪根线/哪个移位寄存器；\n"
-    "2. 数据流：对关键接线端、簇（如 Extra Info 各子簇）、移位寄存器，说明哪根线把什么"
-    "数据从哪个源送到哪个汇，尤其进出主输入簇与最终 I32 数组的关系；\n"
-    "3. 控制结构：逐一说明每个 Case（选择器取值与每个分支的条件/动作）、For 循环"
-    "（次数、循环体、移位寄存器反馈）、While 循环（终止条件）；\n"
-    "4. 子 VI 角色：每个被调用的子 VI 用一两句说明它在主流程中负责什么、输入输出如何衔接；"
-    "若有确定性递归逻辑树，按树的层级组织，并标明这是子 Agent 摘要还是逐段读取原文；\n"
-    "5. 覆盖状态：明确标注哪些 VI 已完整读取、哪些仅有确定性树摘要、哪些仍有未读区间；未读部分只标注区间，"
-    "严禁按变量名或结构线索推断其内部逻辑。\n"
-    "用中文，分节用 Markdown 小标题；上述“禁止推断”仅针对未读内容——依据[覆盖笔记]如实"
-    "陈述已读事实不在此列。"
+# finish_reason=length 时的自动续写轮数上限：完整逻辑应尽量在对话中直接输出，
+# 仅在模型反复触顶时才停手并给出本地产物路径。
+_MAX_LENGTH_CONTINUATIONS = 3
+# 续写轮回传上一轮半截输出时保留的末尾字符数。续写上下文里必须原样保留的是
+# “依据”（内联伪代码提示词/覆盖笔记），模型自己的长输出只需要末尾锚点：全文
+# 回传会把整轮推过 max_input_chars，compact_messages 随即把携带伪代码的提示词
+# 整组替换成记忆摘要，模型只能以“依据已被移出上下文”为由拒答。
+_CONTINUATION_TAIL_CHARS = 1000
+# 伪代码预算为续写轮预留的字符数：_MAX_LENGTH_CONTINUATIONS 轮 ×（末尾摘录 +
+# 衔接提示 + 继续指令）必须落在这个预留之内，整轮才不会触发上下文压缩。
+_LENGTH_CONTINUATION_CONTEXT_RESERVE = 4000
+# 三个最终总结出口（批量轮询、覆盖综合、覆盖笔记后总结）共用组织、命名与事实规则。
+# 组织层：LabVIEW 是数据流语义，按提取器节点顺序逐项翻译既难读，也可能把并行路径误写成
+# 串行调用。最终正文应以工程目的和语义阶段为骨架，仅在影响输出、状态或控制路径时展开细节。
+_VI_SUMMARY_ORGANIZATION_RULES = (
+    "总结组织规则（最终总结必须遵守）：\n"
+    "- 总体目的与输入输出契约：先概括 VI 接收哪些主要输入、完成什么操作性处理、形成哪些"
+    "主要输出或副作用；不要把面板共存但未参与主流程的控件/簇字段逐项抄成清单。\n"
+    "- 主数据流：按数据依赖和处理目的归并为语义阶段，每个阶段说明“输入来源 → 关键变换 → "
+    "输出或回写去向”；无独立工程含义的端子、节点和伪代码语句不得逐项翻译成独立步骤。\n"
+    "- LabVIEW 并行路径按并行、汇合和依赖关系说明；只有存在真实数据依赖时才描述先后，"
+    "不得把框图节点顺序臆造成统一的串行执行次序。\n"
+    "- 关键控制与状态：只展开会改变结果或路径的 Case、For、While、自动索引、移位寄存器、"
+    "错误或降级路径，同时保留选择条件、循环边界、反馈值和最终回写。\n"
+    "- 关键子 VI 角色：说明子 VI 在当前语义阶段负责什么、主要输入从哪里来、结果送到哪里；"
+    "不按调用节点逐项复述。\n"
+    "- 输出落点与覆盖状态：说明最终输出如何形成，并区分已完整读取、仅有确定性逻辑树/子 Agent "
+    "摘要和仍有未读区间的 VI；未读部分只标区间，不推断内部行为。"
 )
+
+# 符号层：伪代码用 ter_/reg_/loopTunnel_/ctl_ 等提取器编号命名中间接线端；不加约束时
+# 模型会把编号原样搬进正文，输出读起来像 IR 转储。规则要求首次出现建立「语义名（编号）」
+# 对照、此后只用语义名；语义名必须可由已读伪代码推导（操作性命名强制、业务性命名需有
+# label/常量/注释支撑），防止润色演变成业务臆测。
+# 数值层：实测（IP 34 对照实验，2026-08）发现单轮长伪代码解析存在漂移型事实错误——
+# 把“三组通道”误当迭代次数、把 Array Max & Min 的返回值臆测成索引；这些数值都能从
+# 伪代码直接读出，必须接地到原文而不是靠结构直觉。
+_SYMBOL_LIFT_RULES = (
+    "符号命名与事实接地规则（最终总结必须遵守）：\n"
+    "- 伪代码中的 ter_XXXX / reg_XXXX / loopTunnel_XXXX / ctl_XXXX 是提取器生成的内部"
+    "接线端编号，不是 LabVIEW 工程词汇；正文禁止裸用编号指代数据。\n"
+    "- 每根关键线只在首次出现时用「语义名（编号）」建立一次对照，例如"
+    "“init_head 输出数组（ter_2764）”，此后一律只用语义名；面板控件、簇字段、"
+    "子 VI 一律用其 label 原名，不加 ctl_/ter_ 前缀。\n"
+    "- 语义名按该线的来源与去向起，分两层：操作性命名（来自哪个控件/常量/子 VI 输出、"
+    "经过什么操作、送往哪里，如“IP Index 第 1 段，偏移 0–17”“累计结果移位寄存器”）"
+    "必须给出；业务性命名仅当伪代码中的 label、常量名或注释直接支撑时才允许，"
+    "无依据时改用位置性描述（如“偏移 18–35 的子数组”），禁止臆测业务含义。\n"
+    "- 无独立语义的临时中间量并入所在语义阶段，不单独点名；但并入不等于省略——"
+    "该量中会改变输出、状态或控制路径的计算与去向仍要交代清楚。\n"
+    "- 语义合并不得降低关键行为事实覆盖，也不与“禁止推断未读内容”冲突：命名的对象是"
+    "已读伪代码中的事实；仅当需要标注未读区间、供回查记录文件时才可出现编号，"
+    "且必须带语义名。\n"
+    "- 数值事实守卫：循环迭代次数、数组长度、偏移量等可直接读出的数值必须以伪代码"
+    "原文为准——自动索引 For 循环中多条并行送入的索引数组各长 L 时，循环迭代 L 次"
+    "（每轮同时取各数组的第 i 个元素），索引数组的“条数”不是迭代次数；"
+    "viarray.build_array(a, b, c) 等调用的每个参数都是元素或输入值"
+    "（如 build_array(3,0,x) 的结果即 [3,0,x]），不存在隐藏的模式或长度参数，"
+    "禁止把首参臆测为模式；Array Max & Min 等多返回值节点按 LabVIEW 官方返回顺序"
+    "对号（最大值、最大值索引、最小值、最小值索引），禁止臆测各返回线的含义。"
+)
+
+_VI_FINAL_SUMMARY_RULES = _VI_SUMMARY_ORGANIZATION_RULES + "\n\n" + _SYMBOL_LIFT_RULES
+
+_FINAL_SYNTHESIS_PROMPT = (
+    "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI、子 VI 结果和"
+    "全部[覆盖笔记]，给出详尽、清晰、面向工程逻辑的中文总结。不要复述内部读取计划，"
+    "不要用控件/簇字段清单或节点级伪代码翻译代替逻辑说明；分节使用 Markdown 小标题。"
+    "上述禁止推断仅针对未读内容，依据[覆盖笔记]如实陈述已读事实不在此列。\n\n"
+    + _VI_FINAL_SUMMARY_RULES
+)
+
+# 工具结果以 JSON 文本随消息保存（含历史轮的“本地工具记忆”），
+# 截断提示需要从中提取真实落盘路径，而不是“见上述路径”这类空引用。
+_ARTIFACT_FIELD_RE = re.compile(
+    r'"(?:record_file|report_file|agent_report_file|ir_file|summary_file'
+    r'|logic_tree_file|source_file)"\s*:\s*"((?:[^"\\]|\\.)*)"'
+)
+
+
+def _collect_artifact_paths(
+    messages: Iterable[Dict[str, object]],
+    limit: int = 4,
+) -> List[str]:
+    """Extract local artifact file paths recorded in tool-result messages."""
+
+    found: List[str] = []
+    seen = set()
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        text = str(message.get("content", ""))
+        for match in _ARTIFACT_FIELD_RE.finditer(text):
+            # JSON 序列化会把反斜杠转义成 \\，路径需还原后再去重。
+            value = match.group(1).replace("\\\\", "\\").strip()
+            if not value:
+                continue
+            key = os.path.normcase(os.path.normpath(value))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(value)
+            if len(found) >= max(1, int(limit)):
+                return found
+    return found
+
+
+def _artifact_path_hint(messages: Iterable[Dict[str, object]]) -> str:
+    """Build the "full content lives at" clause for truncation notices."""
+
+    paths = _collect_artifact_paths(messages)
+    if not paths:
+        return ""
+    return "完整内容见本地文件：" + "；".join(paths)
+
+
+def _output_truncated_notice(messages: Iterable[Dict[str, object]]) -> str:
+    """Desktop char-ceiling marker; includes artifact paths when known."""
+
+    hint = _artifact_path_hint(messages)
+    if hint:
+        return "\n\n[输出已达到桌面端长度上限，剩余内容已停止生成。{}]".format(hint)
+    return _OUTPUT_TRUNCATED
+
+
+def _length_finish_notice(messages: Iterable[Dict[str, object]]) -> str:
+    """Marker for answers still length-capped after auto-continuation."""
+
+    hint = _artifact_path_hint(messages)
+    if hint:
+        return "\n\n[回答已达模型输出长度上限，自动续写后仍未完成；{}]".format(hint)
+    return "\n\n[回答已达模型输出长度上限，自动续写后仍未完成。]"
 
 
 def labview_instability_reason(result: Dict[str, Any]) -> str:
@@ -542,7 +667,9 @@ class ModelSettings:
     timeout_seconds: int = 300
     max_retries: int = 2  # 重试次数；针对路由转接服务的瞬时连接重置（WinError 10054）
     temperature: float = 0.2
-    max_output_tokens: int = 4096
+    # GLM 系模型输出上限 128K，4096 会让长回答反复 finish_reason=length；
+    # 32K 单轮约两万汉字，兼顾 300s 流式超时，不直接顶满模型上限。
+    max_output_tokens: int = 32768
     max_output_chars: int = 60000
     max_input_chars: int = 48000
     thinking_enabled: bool = True
@@ -1649,6 +1776,37 @@ def _section_stub(content: str) -> str:
     )
 
 
+def _continuation_bridge_message(
+    partial: Dict[str, object],
+    tail_chars: int = _CONTINUATION_TAIL_CHARS,
+) -> Dict[str, object]:
+    """把续写轮要回传的半截 assistant 输出压成有界的衔接消息。
+
+    依据消息（内联伪代码提示词、覆盖笔记）必须原样留在上下文；模型自己的长
+    输出没有必要全文回传，只需说明已输出多少、停在哪里。思维链同理——对续写
+    没有依据价值，却是序列化体量的隐形大头，直接移除。不压缩的话，续写轮
+    累计的长输出会把整轮推过 max_input_chars，触发 compact_messages 把依据
+    整组替换成记忆摘要。
+    """
+
+    bridge = dict(partial)
+    bridge.pop("finish_reason", None)
+    bridge.pop("truncated", None)
+    bridge.pop("reasoning_content", None)
+    content = str(bridge.get("content", ""))
+    if len(content) > tail_chars:
+        bridge["content"] = (
+            "〔衔接提示：以下是你上一轮回答的末尾 {tail} 字符；全文共 {total} 字符，"
+            "已完整展示给用户、未在此重复。请从末尾处继续，不要重复已输出内容。〕\n"
+            "{tail_text}"
+        ).format(
+            tail=tail_chars,
+            total=len(content),
+            tail_text=content[-tail_chars:],
+        )
+    return bridge
+
+
 def compact_messages(
     messages: Iterable[Dict[str, object]],
     max_chars: int,
@@ -1657,6 +1815,12 @@ def compact_messages(
 
     budget = max(4000, int(max_chars))
     source = [dict(message) for message in messages]
+    if sum(_context_message_size(message) for message in source) <= budget:
+        # 整轮序列化后已在预算内：原样发送。批处理分析轮的单条大提示词（内联
+        # record_file 完整伪代码）正是按预算设计的；无条件按 budget//2 逐条砍半
+        # 会凭空删除约 40% 伪代码并插入省略标记，模型只能如实拒答
+        # “伪代码已被移出上下文”。先查总量再决定是否压缩。
+        return source
     per_message = max(2000, budget // 2)
     for message in source:
         if isinstance(message.get("content"), str):
@@ -2062,10 +2226,7 @@ class CompatibleChatClient:
             on_reasoning,
         )
         if assistant.get("finish_reason") == "length":
-            yield (
-                "\n\n[回答已自动续写一次；剩余超长细节不再展开。"
-                "转换源码请以本地产物文件为准。]"
-            )
+            yield _length_finish_notice(work)
 
     def _continue_after_length(
         self,
@@ -2074,41 +2235,47 @@ class CompatibleChatClient:
         stop_event: threading.Event,
         on_reasoning: Optional[Callable[[str], None]],
     ) -> Iterator[str]:
-        """Continue once, asking the model to finish compactly without repetition."""
+        """长度截断时自动续写，直到模型收尾、达到续写轮数或字符上限。
 
-        if assistant.get("finish_reason") != "length" or stop_event.is_set():
-            return assistant
-        previous = dict(assistant)
-        previous.pop("finish_reason", None)
-        previous.pop("truncated", None)
-        work.append(previous)
-        work.append(
-            {
-                "role": "user",
-                "content": (
-                    "从刚才中断处继续，只补充尚未完成的结论。不要重复已有内容，"
-                    "不要展开完整源码或伪代码；控制在 2000 个中文字符以内。"
-                ),
-            }
-        )
-        yield "\n\n"
-        return (
-            yield from self._stream_turn(
+        续写不再限定字数、也不再禁止展开源码/伪代码——用户要求完整逻辑时
+        答案应在对话中直接输出；全局护栏只剩 max_output_chars（跨续写累计）、
+        max_output_tokens 与续写轮数。
+        """
+
+        continuations = 0
+        emitted_chars = 0
+        while (
+            assistant.get("finish_reason") == "length"
+            and not assistant.get("truncated")
+            and continuations < _MAX_LENGTH_CONTINUATIONS
+            and not stop_event.is_set()
+        ):
+            emitted_chars += len(str(assistant.get("content", "")))
+            work.append(_continuation_bridge_message(assistant))
+            work.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "从刚才中断处继续，完成尚未输出的剩余内容；"
+                        "不要重复已输出的部分。"
+                    ),
+                }
+            )
+            yield "\n\n"
+            continuations += 1
+            assistant = yield from self._stream_turn(
                 work,
                 stop_event,
                 tools=None,
                 on_reasoning=on_reasoning,
-                output_char_limit=min(
-                    6000,
-                    int(self.settings.max_output_chars),
+                output_char_limit=max(
+                    500,
+                    int(self.settings.max_output_chars) - emitted_chars,
                 ),
-                max_tokens=min(
-                    2400,
-                    int(self.settings.max_output_tokens),
-                ),
+                max_tokens=int(self.settings.max_output_tokens),
                 mark_length=False,
             )
-        )
+        return assistant
 
     def _stream_turn(
         self,
@@ -2124,8 +2291,11 @@ class CompatibleChatClient:
     ) -> Iterator[str]:
         """Stream one assistant turn and return its assembled message."""
 
+        # Materialize once: the payload builder consumes the iterable, and the
+        # truncation notice below needs to re-scan it for artifact paths.
+        message_list = list(messages)
         payload = self._chat_payload(
-            messages,
+            message_list,
             stream=True,
             tools=tools,
             max_tokens=max_tokens,
@@ -2158,7 +2328,7 @@ class CompatibleChatClient:
                     if text:
                         visible = text[:char_limit]
                         if len(text) > char_limit:
-                            visible += _OUTPUT_TRUNCATED
+                            visible += _output_truncated_notice(message_list)
                             assistant["content"] = visible
                             assistant["truncated"] = True
                         if emit_content:
@@ -2297,9 +2467,10 @@ class CompatibleChatClient:
                 self._active_response = None
 
         if truncated:
-            content_parts.append(_OUTPUT_TRUNCATED)
+            truncated_notice = _output_truncated_notice(message_list)
+            content_parts.append(truncated_notice)
             if emit_content:
-                yield _OUTPUT_TRUNCATED
+                yield truncated_notice
         elif mark_length and finish_reason in {"length", "model_context_window_exceeded"}:
             marker = (
                 "\n\n[模型因达到输出长度限制而停止。]"
@@ -3048,13 +3219,7 @@ class CompatibleChatClient:
                     work.append(
                         {
                             "role": "user",
-                            "content": (
-                                "覆盖笔记已保存。现在不要复述内部标签；仅依据全部覆盖笔记和"
-                                "仍在上下文中的原文，给出最终代码逻辑总结——必须详尽、面向过程："
-                                "按顺序的执行流程（每步消费/产出/回写）、关键接线端与簇的数据流、"
-                                "每个 Case/For/While 的控制结构、每个子 VI 的角色，并标注覆盖状态；"
-                                "未读区间只标注，不得推断。"
-                            ),
+                            "content": "覆盖笔记已保存。\n\n" + _FINAL_SYNTHESIS_PROMPT,
                         }
                     )
                     yield from self.stream(
@@ -3091,10 +3256,7 @@ class CompatibleChatClient:
                     on_reasoning,
                 )
                 if assistant.get("finish_reason") == "length":
-                    yield (
-                        "\n\n[回答已自动续写一次；剩余超长细节不再展开。"
-                        "转换源码请以本地产物文件为准。]"
-                    )
+                    yield _length_finish_notice(work)
                 return
 
             work.append(assistant)
@@ -3230,8 +3392,12 @@ class CompatibleChatClient:
             else:
                 jobs.append((report, []))
         total_limit = max(1000, int(self.settings.max_output_chars))
-        per_vi_limit = max(700, min(5000, total_limit // max(1, len(jobs))))
+        # 每 VI 预算不再封顶 5000 字符：主 VI 逻辑总结必须详尽，真正的护栏是
+        # max_output_chars 总量与每轮 max_tokens。
+        per_vi_limit = max(1200, total_limit // max(1, len(jobs)))
         emitted = 0
+        batch_artifact_paths: List[str] = []
+        batch_path_keys = set()
         short_request = _trim_middle(user_request, 1800)
         for index, (report, items) in enumerate(jobs, start=1):
             if stop_event.is_set() or emitted >= total_limit:
@@ -3246,6 +3412,17 @@ class CompatibleChatClient:
             )
             emitted += len(heading)
             yield heading
+            # 汇总本轮已知落盘路径，供批尾总量截断提示引用。
+            for artifact_value in [
+                str(report.get("report_file", "")).strip(),
+                *(str(item.get("record_file", "")).strip() for item in items),
+            ]:
+                if not artifact_value:
+                    continue
+                key = os.path.normcase(os.path.normpath(artifact_value))
+                if key not in batch_path_keys:
+                    batch_path_keys.add(key)
+                    batch_artifact_paths.append(artifact_value)
             metadata = {
                 key: value
                 for key, value in report.items()
@@ -3260,11 +3437,33 @@ class CompatibleChatClient:
                 }
                 for item in items
             ]
+            # 批量轮询没有 read_vi_section：把 record_file 里的完整伪代码内联进
+            # 提示词，模型才有依据一次性讲全代码逻辑，而不是宣称“继续读取”。
+            item_payload = model_items[0] if model_items else {}
+            full_pseudo = ""
+            record_path = str(item_payload.get("record_file", "")).strip()
+            if record_path and item_payload.get("ok"):
+                full_pseudo = self._read_record_pseudo(record_path)
+            items_budget = max(3000, self.settings.max_input_chars - 5000)
+            pseudo_header = (
+                "\n\n当前 VI 完整伪代码（来自 record_file；超过输入预算时中段省略，"
+                "省略部分依据伪代码大纲与上下文说明即可，不要再宣称需要继续读取）：\n"
+            )
+            if full_pseudo:
+                # 预览与全文二选一，避免提示词重复占预算。
+                item_payload["pseudo_preview"] = "（完整伪代码已附于提示词末尾）"
+                items_budget = 2500
             prompt = (
                 "用户原始请求：\n{}\n\n"
                 "这是第 {}/{} 个 VI 的独立轮询。只处理当前一个 VI；"
-                "用不超过 500 个中文字符说明成功/降级/失败、关键逻辑和产物路径。"
-                "禁止输出完整生成源码、完整伪代码或重复用户请求；源码已保存在本地路径。\n\n"
+                "本轮没有任何工具，也无法继续读取文件——下方提供的完整伪代码就是全部依据，"
+                "代码逻辑说明是本轮的最终交付物，必须在这一次回答中直接、完整地写出。"
+                "成功/降级/失败状态也要在对话中讲清；禁止以“继续读取/稍后核对/接下来将”"
+                "之类承诺收尾，文字必须保持为可直接交付的工程逻辑说明，"
+                "不得以“见产物路径/详见伪代码”代替或提前收束。"
+                "本地产物文件路径（record_file/report_file 等）附在说明末尾。"
+                "完整生成源码以本地文件为准、不逐字粘贴"
+                "（用户本轮明确要求在对话中输出全文时除外）；不要重复用户请求。\n\n"
                 "状态判定必须严格依据下方“当前 VI 结果”字段，不得改判：ok=false 或 pseudo_chars=0 ⇒ 失败"
                 "（含 skipped_due_to_labview_instability ⇒ 因 LabVIEW 不稳定跳过）；ok=true 且 degraded=true ⇒ 降级；"
                 "ok=true 且 degraded=false ⇒ 成功。若输出任何汇总计数，必须直接采用“任务元数据”里的 "
@@ -3282,39 +3481,138 @@ class CompatibleChatClient:
                 json.dumps(metadata, ensure_ascii=False, default=str),
                 _trim_middle(
                     json.dumps(model_items, ensure_ascii=False, default=str),
-                    max(3000, self.settings.max_input_chars - 5000),
+                    items_budget,
                 ),
             )
-            turn = self._stream_turn(
-                [
-                    {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION},
-                    {"role": "user", "content": prompt},
-                ],
-                stop_event,
-                tools=None,
-                on_reasoning=on_reasoning,
-                output_char_limit=min(per_vi_limit, total_limit - emitted),
-                max_tokens=min(1000, int(self.settings.max_output_tokens)),
-                mark_length=False,
-            )
+            # 指令部分统一附加总结组织、符号命名与事实接地规则；伪代码全文在规则之后内联，
+            # 模型先看到语义组织与命名约束，再看到编号密集的原文。
+            prompt += "\n\n" + _VI_FINAL_SUMMARY_RULES
+            if full_pseudo:
+                # 伪代码预算按真实序列化开销动态预留：_chat_payload 还会前置
+                # settings.system_prompt 与 TOOL_SYSTEM_INSTRUCTION，固定 -8000
+                # 没算这笔账，导致整轮真实体量超出预期、再次触发上下文压缩。
+                # 续写轮的预留见 _LENGTH_CONTINUATION_CONTEXT_RESERVE：衔接消息
+                # 压缩后每轮只追加约 tail+提示的量级，依据提示词才能整轮保留。
+                overhead = len(
+                    json.dumps(
+                        [
+                            {
+                                "role": "system",
+                                "content": self.settings.system_prompt,
+                            },
+                            {
+                                "role": "system",
+                                "content": TOOL_SYSTEM_INSTRUCTION,
+                            },
+                            {"role": "user", "content": prompt + pseudo_header},
+                        ],
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
+                pseudo_budget = max(
+                    3000,
+                    self.settings.max_input_chars
+                    - overhead
+                    - _LENGTH_CONTINUATION_CONTEXT_RESERVE,
+                )
+                prompt += pseudo_header + _trim_middle(
+                    full_pseudo,
+                    pseudo_budget,
+                )
+            # 代码逻辑要直接输出到对话：单轮触顶即自动续写，直到写完或预算耗尽。
+            turn_messages: List[Dict[str, object]] = [
+                {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION},
+                {"role": "user", "content": prompt},
+            ]
+            turn_budget = min(per_vi_limit, total_limit - emitted)
             last_assistant: Dict[str, object] = {}
-            while True:
-                try:
-                    chunk = next(turn)
-                except StopIteration as exc:
-                    if isinstance(exc.value, dict):
-                        last_assistant = exc.value
+            for _round in range(_MAX_LENGTH_CONTINUATIONS + 1):
+                if turn_budget <= 0 or stop_event.is_set() or emitted >= total_limit:
                     break
-                emitted += len(chunk)
-                yield chunk
-                if emitted >= total_limit:
+                turn = self._stream_turn(
+                    turn_messages,
+                    stop_event,
+                    tools=None,
+                    on_reasoning=on_reasoning,
+                    output_char_limit=turn_budget,
+                    # 每轮输出上限完全跟随设置：开思考（尤其 xhigh）时思考 token
+                    # 与正文共用该额度，固定 3000 会把正文压到千余 token，长 VI
+                    # 的详尽逻辑说明每轮触顶、续写轮耗尽后只能截断。
+                    max_tokens=int(self.settings.max_output_tokens),
+                    mark_length=False,
+                )
+                while True:
+                    try:
+                        chunk = next(turn)
+                    except StopIteration as exc:
+                        if isinstance(exc.value, dict):
+                            last_assistant = exc.value
+                        break
+                    emitted += len(chunk)
+                    turn_budget -= len(chunk)
+                    yield chunk
+                    if emitted >= total_limit:
+                        break
+                if (
+                    last_assistant.get("finish_reason") != "length"
+                    or last_assistant.get("truncated")
+                ):
                     break
-            if last_assistant.get("finish_reason") == "length":
-                notice = "\n[当前 VI 的模型说明已压缩；完整结果请查看上述本地产物路径。]\n"
+                turn_messages.append(_continuation_bridge_message(last_assistant))
+                turn_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "从刚才中断处继续，完成尚未输出的剩余代码逻辑；"
+                            "不要重复已输出的部分。"
+                        ),
+                    }
+                )
+            # 截断提示必须带真实落盘路径：模型可能在被截断前没来得及写出路径。
+            if (
+                last_assistant.get("finish_reason") == "length"
+                or last_assistant.get("truncated")
+            ):
+                vi_artifact_paths: List[str] = []
+                if items:
+                    record_file = str(items[0].get("record_file", "")).strip()
+                    if record_file:
+                        vi_artifact_paths.append(record_file)
+                report_file = str(report.get("report_file", "")).strip()
+                if report_file:
+                    vi_artifact_paths.append(report_file)
+                if vi_artifact_paths:
+                    notice = (
+                        "\n[当前 VI 的模型说明因长度上限被截断；"
+                        "完整伪代码与结果见本地文件：{}]\n"
+                    ).format("；".join(vi_artifact_paths))
+                else:
+                    notice = "\n[当前 VI 的模型说明因长度上限被截断。]\n"
                 emitted += len(notice)
                 yield notice
         if emitted >= total_limit:
-            yield _OUTPUT_TRUNCATED
+            if batch_artifact_paths:
+                yield (
+                    "\n\n[输出已达到桌面端长度上限，剩余内容已停止生成。"
+                    "完整结果见本地文件：{}。]"
+                ).format("；".join(batch_artifact_paths[:4]))
+            else:
+                yield _OUTPUT_TRUNCATED
+
+    @staticmethod
+    def _read_record_pseudo(record_path: str) -> str:
+        """读单 VI 提取记录里的完整伪代码；读不到就回退空串（继续用预览）。"""
+
+        try:
+            with open(record_path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        pseudo = payload.get("pseudo_code")
+        return pseudo.strip() if isinstance(pseudo, str) else ""
 
     @staticmethod
     def _execute_tool(
@@ -3347,31 +3645,170 @@ class CompatibleChatClient:
             pass
 
 
+# ---- 会话档案读写（防清档） ----
+# 曾出现“启动时读档失败被当成没有历史 → 新建空对话立即落盘，覆盖旧档”的整档丢失。
+# 读写两侧都加保护：
+# 读侧：主档在磁盘上却读不出来时，先回退 conversations.backup.json；没有备份则把
+#       坏档隔离为 conversations.corrupt-<时间戳>.json，绝不把“读失败”当“没有历史”。
+# 写侧：覆盖主档前，把磁盘上的最近好档轮转到 conversations.backup.json；若磁盘内容
+#       不是本进程认识的版本（另一实例或外部修改），先按 id/updated_at 合并外来对话
+#       再落盘，并把外来原件留证为 conversations.foreign.json。
+_CONVERSATION_FILE_LOCK = threading.Lock()
+_PRIMARY_IDENTITY: Dict[str, Tuple[int, int]] = {}
+_PRIMARY_FILENAME = "conversations.json"
+
+
+def _file_identity(path: Path) -> Optional[Tuple[int, int]]:
+    """Identity of an on-disk file as (mtime_ns, size); None when absent."""
+
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _remember_primary_identity(path: Path) -> None:
+    """Record the identity of the archive this process last saw on disk."""
+
+    with _CONVERSATION_FILE_LOCK:
+        identity = _file_identity(path)
+        if identity is not None:
+            _PRIMARY_IDENTITY[str(path)] = identity
+
+
+def _read_conversation_archive(path: Path) -> Optional[List[Dict[str, object]]]:
+    """Parse a conversation archive; None when missing/unreadable/not a list."""
+
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+def _copy_file(source: Path, target: Path) -> bool:
+    """Best-effort atomic byte copy; failure never blocks the caller."""
+
+    try:
+        temporary = target.with_suffix(target.suffix + ".tmp")
+        temporary.write_bytes(source.read_bytes())
+        temporary.replace(target)
+    except OSError:
+        return False
+    return True
+
+
+def _quarantine_corrupt_archive(path: Path) -> None:
+    """Move an unparseable archive aside instead of letting it be overwritten."""
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    try:
+        path.replace(path.with_name(
+            "{}.corrupt-{}.json".format(path.stem, stamp)
+        ))
+    except OSError:
+        return
+    log_event(
+        "会话档案 {} 无法解析，已隔离待人工恢复".format(path.name),
+        level="WARNING",
+    )
+
+
+def _merge_foreign_conversations(
+    conversations: List[Dict[str, object]],
+    foreign: List[Dict[str, object]],
+) -> List[Dict[str, object]]:
+    """Union two archives by conversation id, keeping the newer updated_at."""
+
+    def updated_at(value: object) -> float:
+        try:
+            return float(value or 0.0)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.0
+
+    merged: Dict[str, Dict[str, object]] = {}
+    for item in conversations:
+        if isinstance(item, dict) and item.get("id"):
+            merged[str(item["id"])] = item
+    for item in foreign:
+        if not (isinstance(item, dict) and item.get("id")):
+            continue
+        key = str(item["id"])
+        existing = merged.get(key)
+        if existing is None or updated_at(item.get("updated_at")) > updated_at(
+            existing.get("updated_at")
+        ):
+            merged[key] = item
+    result = list(merged.values())
+    result.sort(key=lambda item: updated_at(item.get("updated_at")), reverse=True)
+    return result
+
+
+def _protect_primary_before_write(
+    conversations: List[Dict[str, object]],
+    path: Path,
+) -> None:
+    """Guard the on-disk primary archive right before overwriting it.
+
+    正常单实例流程（磁盘内容仍是本进程上次写入/启动读到的版本）只轮转备份；
+    检测到外来写入时合并外来对话并留证，避免陈旧实例把新对话整档清掉。
+    """
+
+    identity = _file_identity(path)
+    if identity is None:
+        return  # 磁盘上尚无主档，首次写入无需保护
+    with _CONVERSATION_FILE_LOCK:
+        known = _PRIMARY_IDENTITY.get(str(path))
+    if known == identity:
+        _copy_file(path, path.with_name("conversations.backup.json"))
+        return
+    foreign = _read_conversation_archive(path)
+    if foreign is None:
+        _quarantine_corrupt_archive(path)
+        return
+    _copy_file(path, path.with_name("conversations.foreign.json"))
+    _copy_file(path, path.with_name("conversations.backup.json"))
+    conversations[:] = _merge_foreign_conversations(conversations, foreign)
+
+
 def load_conversations() -> List[Dict[str, object]]:
     root = app_data_dir()
-    primary = root / "conversations.json"
+    primary = root / _PRIMARY_FILENAME
     recovery = root / "conversations.recovery.json"
+    backup = root / "conversations.backup.json"
 
     # A recovery file is only written when the background writer could not be
     # joined during shutdown.  It must remain authoritative even when an older
     # in-flight primary write finishes afterward and receives a newer mtime.
-    try:
-        value = json.loads(recovery.read_text(encoding="utf-8"))
-        if isinstance(value, list):
-            try:
-                recovery.replace(primary)
-            except OSError:
-                pass
-            return value
-    except (OSError, ValueError, TypeError):
-        pass
+    value = _read_conversation_archive(recovery)
+    if value is not None:
+        try:
+            recovery.replace(primary)
+        except OSError:
+            pass
+        _remember_primary_identity(primary)
+        _copy_file(primary, backup)
+        return value
 
-    try:
-        value = json.loads(primary.read_text(encoding="utf-8"))
-        if isinstance(value, list):
+    value = _read_conversation_archive(primary)
+    if value is not None:
+        _remember_primary_identity(primary)
+        # 读档成功即轮转一份最近好档：此后主档无论被何种原因破坏，都有备份可回退。
+        _copy_file(primary, backup)
+        return value
+    if primary.exists():
+        # 主档在磁盘上却读不出来（损坏或被占用）：绝不当作“没有历史”返回空——
+        # 那会让随后的首次落盘把旧档覆盖掉。先回退最近好备份，没有备份则隔离坏档。
+        value = _read_conversation_archive(backup)
+        if value is not None:
+            log_event(
+                "conversations.json 无法读取，已从 conversations.backup.json 恢复",
+                level="WARNING",
+            )
+            _quarantine_corrupt_archive(primary)
             return value
-    except (OSError, ValueError, TypeError):
-        pass
+        _quarantine_corrupt_archive(primary)
     return []
 
 
@@ -3381,12 +3818,16 @@ def _save_conversation_file(
 ) -> None:
     path = app_data_dir() / filename
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.name == _PRIMARY_FILENAME:
+        _protect_primary_before_write(conversations, path)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
         json.dumps(conversations, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     temporary.replace(path)
+    if path.name == _PRIMARY_FILENAME:
+        _remember_primary_identity(path)
 
 
 def save_conversations(conversations: List[Dict[str, object]]) -> None:

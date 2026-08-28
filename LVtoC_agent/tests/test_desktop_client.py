@@ -567,6 +567,31 @@ def test_compact_messages_memory_keeps_old_constraints_and_local_paths():
     assert "x = 1\n" * 100 not in serialized
 
 
+def test_compact_messages_returns_fitting_conversation_verbatim():
+    # 预算内的对话必须原样放行：批处理分析轮的单条 user 提示词内联 ~29k
+    # 伪代码（真实案例两个 DCDC 映射 VI），整轮仍在 48000 预算内。旧实现
+    # 未查总预算就按 budget//2 逐条砍半，尾部伪代码被删并插入省略标记，
+    # 模型只能拒答“伪代码已被移出上下文”。
+    pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；\n" * 4800 + "TAIL_MARKER 框图结束"
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "system", "content": "宿主工具指令"},
+        {
+            "role": "user",
+            "content": "任务元数据：略\n当前 VI 完整伪代码：\n" + pseudo,
+        },
+    ]
+
+    compacted = compact_messages(messages, 48000)
+
+    user = next(m for m in compacted if m.get("role") == "user")
+    content = str(user["content"])
+    assert len(content) == len(str(messages[2]["content"]))
+    assert "HEAD_MARKER" in content
+    assert "TAIL_MARKER" in content
+    assert "中间内容已按上下文预算省略" not in content
+
+
 def test_stream_turn_stops_and_marks_overlong_output():
     long_chunk = {
         "choices": [

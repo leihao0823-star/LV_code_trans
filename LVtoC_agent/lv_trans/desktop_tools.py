@@ -60,6 +60,9 @@ _POLY_WRAPPER_RE = re.compile(
     re.IGNORECASE,
 )
 _MAX_TOOL_TEXT = 60000
+# 批量逐 VI 轮询不开放工具（无法 read_vi_section 翻页），伪代码预览必须足够长，
+# 模型才能把完整代码逻辑直接写进对话；总长仍受输入字符预算约束。
+_BATCH_PSEUDO_PREVIEW_CHARS = 12000
 _MAX_BATCH_SUMMARIES = 100
 _MAX_MODEL_TOOL_TEXT = 12000
 _MAX_SECTION_CHARS = 9000
@@ -1690,7 +1693,7 @@ class DesktopToolRegistry:
                     "subvi_info_chars": len(str(result.get("subvi_info", ""))),
                     "pseudo_preview": _trim_text(
                         str(result.get("pseudo_code", "")),
-                        limit=1200,
+                        limit=_BATCH_PSEUDO_PREVIEW_CHARS,
                     ),
                     "pseudo_outline": list(result.get("pseudo_outline", [])),
                     "errors": list(result.get("errors", [])),
@@ -2442,7 +2445,7 @@ class DesktopToolRegistry:
                     "subvi_info_chars": len(str(payload.get("subvi_info", ""))),
                     "pseudo_preview": _trim_text(
                         str(payload.get("pseudo_code", "")),
-                        limit=1200,
+                        limit=_BATCH_PSEUDO_PREVIEW_CHARS,
                     ),
                     "errors": list(payload.get("errors", [])),
                     "error_codes": list(payload.get("error_codes", [])),

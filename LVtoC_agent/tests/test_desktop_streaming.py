@@ -1,3 +1,4 @@
+import json
 import queue
 import threading
 import time
@@ -455,6 +456,104 @@ def test_recovery_snapshot_is_authoritative_and_promoted_to_primary():
         )
         save_conversation_recovery(recovery)
         assert load_conversations() == recovery
+
+
+def _names(folder):
+    return {path.name for path in Path(folder).iterdir()}
+
+
+def test_save_rotates_last_good_primary_to_backup():
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        first = [{"id": "a", "updated_at": 1.0, "messages": []}]
+        save_conversations(first)
+        second = [
+            {"id": "a", "updated_at": 2.0, "messages": []},
+            {"id": "b", "updated_at": 3.0, "messages": []},
+        ]
+        save_conversations(second)
+
+        backup = json.loads(
+            (Path(folder) / "conversations.backup.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert backup == first
+        primary = json.loads(
+            (Path(folder) / "conversations.json").read_text(encoding="utf-8")
+        )
+        assert {item["id"] for item in primary} == {"a", "b"}
+
+
+def test_load_restores_from_backup_and_quarantines_corrupt_primary():
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        good = [{"id": "c1", "updated_at": 10.0, "messages": []}]
+        save_conversations(good)
+        # 模拟一次正常重启：读档成功即建立最近好档备份
+        assert load_conversations() == good
+        # 模拟主档损坏：读档必须回退备份而不是返回空导致清档
+        (Path(folder) / "conversations.json").write_text(
+            "{not json", encoding="utf-8"
+        )
+
+        assert load_conversations() == good
+        names = _names(folder)
+        assert any(
+            name.startswith("conversations.corrupt-") for name in names
+        )
+        assert "conversations.backup.json" in names
+        # 坏档不再占据主档位置，随后首次落盘不会把它当外来内容合并
+        assert "conversations.json" not in names
+
+
+def test_load_without_backup_quarantines_corrupt_primary():
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        (Path(folder) / "conversations.json").write_text(
+            "not json", encoding="utf-8"
+        )
+
+        assert load_conversations() == []
+        names = _names(folder)
+        assert any(
+            name.startswith("conversations.corrupt-") for name in names
+        )
+        assert "conversations.json" not in names
+
+
+def test_save_merges_foreign_conversations_from_another_instance():
+    with TemporaryDirectory() as folder, patch(
+        "lv_trans.desktop_client.app_data_dir",
+        return_value=Path(folder),
+    ):
+        ours = [
+            {"id": "a", "updated_at": 5.0, "messages": []},
+            {"id": "b", "updated_at": 6.0, "messages": ["历史消息"]},
+        ]
+        save_conversations(ours)
+        time.sleep(0.02)
+        # 另一实例（陈旧列表 + 一条新对话）写入了主档
+        foreign = [
+            {"id": "a", "updated_at": 5.0, "messages": []},
+            {"id": "c", "updated_at": 9.0, "messages": []},
+        ]
+        (Path(folder) / "conversations.json").write_text(
+            json.dumps(foreign, ensure_ascii=False), encoding="utf-8"
+        )
+
+        # 本实例用陈旧列表再次保存：外来新对话必须保留，不得覆盖丢失
+        save_conversations(ours)
+        restored = load_conversations()
+        assert {item["id"] for item in restored} == {"a", "b", "c"}
+        assert restored[0]["id"] == "c"  # updated_at 最新者排前
+        assert (Path(folder) / "conversations.foreign.json").exists()
 
 
 def test_isolated_attachment_preparation_returns_text():

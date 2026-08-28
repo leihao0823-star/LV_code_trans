@@ -51,7 +51,10 @@ from lv_trans.desktop_client import (
     upsert_persisted_tool_memory,
 )
 from lv_trans.desktop_client import (
+    _CONTINUATION_TAIL_CHARS,
     _SECTION_STUB_HEADER,
+    _collect_artifact_paths,
+    _continuation_bridge_message,
     _fit_messages_to_budget,
     _is_refetchable_section,
     agent_may_self_read,
@@ -1827,6 +1830,36 @@ def test_compact_messages_memory_keeps_old_constraints_and_local_paths():
     assert "x = 1\n" * 100 not in serialized
 
 
+def test_compact_messages_returns_fitting_conversation_verbatim():
+    # 批处理分析轮的形状：单条 user 提示词内联 ~29k 伪代码（真实案例两个
+    # DCDC 映射 VI 各 29014/28951 字符），整轮序列化后仍在 48000 预算内。
+    # 回归：旧实现不查总预算就按 budget//2 逐条砍半，尾部约 40% 伪代码被删
+    # 并插入省略标记，模型只能如实拒答“伪代码已被移出上下文”。
+    pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；\n" * 4800 + "TAIL_MARKER 框图结束"
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "system", "content": "宿主工具指令"},
+        {
+            "role": "user",
+            "content": "任务元数据：略\n当前 VI 完整伪代码：\n" + pseudo,
+        },
+    ]
+
+    compacted = compact_messages(messages, 48000)
+
+    total = sum(
+        len(json.dumps(message, ensure_ascii=False, default=str))
+        for message in compacted
+    )
+    assert total <= 48000
+    user = next(m for m in compacted if m.get("role") == "user")
+    content = str(user["content"])
+    assert len(content) == len(str(messages[2]["content"]))
+    assert "HEAD_MARKER" in content
+    assert "TAIL_MARKER" in content
+    assert "中间内容已按上下文预算省略" not in content
+
+
 def test_stream_turn_stops_and_marks_overlong_output():
     long_chunk = {
         "choices": [
@@ -2117,6 +2150,490 @@ def test_agent_stream_continues_once_after_provider_length_finish():
     assert "第一部分" in text
     assert "补充结论" in text
     assert "达到输出长度限制" not in text
+
+
+def test_agent_stream_continues_multiple_rounds_until_model_finishes():
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    assistants = [
+        {"role": "assistant", "content": "第一段", "finish_reason": "length"},
+        {"role": "assistant", "content": "第二段", "finish_reason": "length"},
+        {"role": "assistant", "content": "收尾", "finish_reason": "stop"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ):
+        text = "".join(
+            client.agent_stream(
+                [{"role": "user", "content": "输出完整逻辑"}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "第一段" in text
+    assert "第二段" in text
+    assert "收尾" in text
+    assert "长度上限" not in text
+
+
+def test_agent_stream_length_notice_lists_artifact_paths():
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    record_file = r"D:\out\extract\000_demo.vi.json"
+    memory = (
+        "LV Agent 本地工具记忆：\n"
+        + json.dumps({"record_file": record_file}, ensure_ascii=False)
+    )
+    assistants = [
+        {"role": "assistant", "content": "长回答", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写一", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写二", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写三", "finish_reason": "length"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ):
+        text = "".join(
+            client.agent_stream(
+                [
+                    {
+                        "role": "system",
+                        "content": memory,
+                        "kind": "tool_memory",
+                        "hidden": True,
+                    },
+                    {"role": "user", "content": "输出完整逻辑"},
+                ],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "自动续写后仍未完成" in text
+    assert record_file in text
+
+
+def test_collect_artifact_paths_unescapes_json_windows_paths():
+    content = json.dumps(
+        {"record_file": r"D:\out\extract\000.vi.json", "report_file": ""}
+    )
+
+    assert _collect_artifact_paths(
+        [{"role": "tool", "content": content}]
+    ) == [r"D:\out\extract\000.vi.json"]
+
+
+def test_stream_batch_reports_length_notice_lists_record_file(tmp_path):
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    record_file = str(tmp_path / "extract" / "000_demo.vi.json")
+    report_file = str(tmp_path / "batch_inspect_report.json")
+    report = {
+        "tool": "inspect_vi_batch",
+        "ok": True,
+        "succeeded": 1,
+        "degraded_files": 0,
+        "failed": 0,
+        "results": [
+            {
+                "vi_path": r"C:\demo.vi",
+                "ok": True,
+                "degraded": False,
+                "pseudo_chars": 100,
+                "record_file": record_file,
+            }
+        ],
+        "report_file": report_file,
+    }
+    assistants = [
+        {"role": "assistant", "content": "VI 说明前半段", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写一", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写二", "finish_reason": "length"},
+        {"role": "assistant", "content": "续写三", "finish_reason": "length"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ):
+        text = "".join(
+            client._stream_batch_reports(
+                [report],
+                "解析这个 VI",
+                threading.Event(),
+                None,
+            )
+        )
+
+    assert "VI 1/1" in text
+    assert "VI 说明前半段" in text
+    assert "续写三" in text
+    assert "长度上限被截断" in text
+    assert record_file in text
+    assert report_file in text
+    assert "已压缩" not in text
+
+
+def test_stream_batch_reports_continues_vi_explanation_until_complete(tmp_path):
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    report = {
+        "tool": "inspect_vi_batch",
+        "ok": True,
+        "succeeded": 1,
+        "degraded_files": 0,
+        "failed": 0,
+        "results": [
+            {
+                "vi_path": r"C:\demo.vi",
+                "ok": True,
+                "degraded": False,
+                "pseudo_chars": 100,
+                "record_file": str(tmp_path / "extract" / "000_demo.vi.json"),
+            }
+        ],
+        "report_file": str(tmp_path / "batch_inspect_report.json"),
+    }
+    assistants = [
+        {"role": "assistant", "content": "执行流程前半段。", "finish_reason": "length"},
+        {"role": "assistant", "content": "执行流程后半段，说明完毕。", "finish_reason": "stop"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ) as fake_turn:
+        text = "".join(
+            client._stream_batch_reports(
+                [report],
+                "解析这个 VI，整理代码逻辑",
+                threading.Event(),
+                None,
+            )
+        )
+
+    assert "执行流程前半段" in text
+    assert "执行流程后半段" in text
+    assert "长度上限被截断" not in text
+    assert "已压缩" not in text
+    # 续写轮必须收到上一轮的半截回答与续写指令
+    second_messages = fake_turn.call_args_list[1][0][0]
+    assert second_messages[-1]["role"] == "user"
+    assert "剩余代码逻辑" in second_messages[-1]["content"]
+
+
+def test_stream_batch_reports_inlines_full_pseudo_from_record_file(tmp_path):
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    record_file = tmp_path / "extract" / "00001_demo.vi.json"
+    record_file.parent.mkdir(parents=True)
+    pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；\n" * 9000 + "TAIL_MARKER 框图结束"
+    record_file.write_text(
+        json.dumps(
+            {"vi_path": r"C:\demo.vi", "ok": True, "pseudo_code": pseudo},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    report = {
+        "tool": "inspect_vi_batch",
+        "ok": True,
+        "succeeded": 1,
+        "degraded_files": 0,
+        "failed": 0,
+        "results": [
+            {
+                "vi_path": r"C:\demo.vi",
+                "ok": True,
+                "degraded": False,
+                "pseudo_chars": len(pseudo),
+                "pseudo_preview": "HEAD_MARKER 框图开始\n…（预览）",
+                "record_file": str(record_file),
+            }
+        ],
+        "report_file": str(tmp_path / "batch_inspect_report.json"),
+    }
+    captured: List[Dict[str, object]] = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(
+            [{"role": "assistant", "content": "完整逻辑说明。", "finish_reason": "stop"}],
+            captured,
+        ),
+    ):
+        text = "".join(
+            client._stream_batch_reports(
+                [report],
+                "解析这个 VI，整理代码逻辑",
+                threading.Event(),
+                None,
+            )
+        )
+
+    assert "完整逻辑说明" in text
+    assert len(captured) >= 2
+    prompt = str(captured[1]["content"])
+    # record_file 全文内联：两端都要在（中段超预算时由 _trim_middle 保头保尾）
+    assert "HEAD_MARKER" in prompt
+    assert "TAIL_MARKER" in prompt
+    assert "当前 VI 完整伪代码" in prompt
+    # 没有工具可调：必须一次讲完，禁止“继续读取”式收尾
+    assert "本轮没有任何工具" in prompt
+    assert "继续读取" in prompt
+    # 预览让位给全文，同一内容不重复占预算
+    assert "（完整伪代码已附于提示词末尾）" in prompt
+    assert prompt.count("HEAD_MARKER") == 1
+    # 共享总结规则附于指令部分且位于伪代码全文之前，模型先按语义阶段组织，
+    # 再读取编号密集的原文，避免退回逐节点翻译。
+    from lv_trans.desktop_client import _VI_FINAL_SUMMARY_RULES
+
+    assert prompt.count(_VI_FINAL_SUMMARY_RULES) == 1
+    assert prompt.index(_VI_FINAL_SUMMARY_RULES) < prompt.index("当前 VI 完整伪代码")
+    assert "语义阶段" in prompt
+    assert "不得逐项翻译成独立步骤" in prompt
+    assert "按顺序的执行流程" not in prompt
+
+
+def test_stream_batch_reports_prompt_survives_compaction(tmp_path):
+    # 回归“提示词构建 → _chat_payload 前置 system → compact_messages”整条链：
+    # 旧实现按 budget//2 逐条砍半，~29k 伪代码在预算内也会被截去尾部，
+    # 模型随即以“伪代码已被移出上下文”拒答。构建层（动态预留）与压缩层
+    # （预算内原样放行）需同时成立，HEAD/TAIL 才都能到达模型。
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    record_file = tmp_path / "extract" / "00001_demo.vi.json"
+    record_file.parent.mkdir(parents=True)
+    pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；\n" * 4800 + "TAIL_MARKER 框图结束"
+    record_file.write_text(
+        json.dumps(
+            {"vi_path": r"C:\demo.vi", "ok": True, "pseudo_code": pseudo},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    report = {
+        "tool": "inspect_vi_batch",
+        "ok": True,
+        "succeeded": 1,
+        "degraded_files": 0,
+        "failed": 0,
+        "results": [
+            {
+                "vi_path": r"C:\demo.vi",
+                "ok": True,
+                "degraded": False,
+                "pseudo_chars": len(pseudo),
+                "pseudo_preview": "HEAD_MARKER 框图开始\n…（预览）",
+                "record_file": str(record_file),
+            }
+        ],
+        "report_file": str(tmp_path / "batch_inspect_report.json"),
+    }
+    captured: List[Dict[str, object]] = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(
+            [{"role": "assistant", "content": "完整逻辑说明。", "finish_reason": "stop"}],
+            captured,
+        ),
+    ):
+        text = "".join(
+            client._stream_batch_reports(
+                [report],
+                "解析这几个vi，整理代码逻辑",
+                threading.Event(),
+                None,
+            )
+        )
+
+    assert "完整逻辑说明" in text
+    prepared = compact_messages(
+        [{"role": "system", "content": client.settings.system_prompt}, *captured],
+        client.settings.max_input_chars,
+    )
+    prompt = str(
+        next(m for m in reversed(prepared) if m.get("role") == "user")["content"]
+    )
+    assert "当前 VI 完整伪代码" in prompt
+    assert "HEAD_MARKER" in prompt
+    assert "TAIL_MARKER" in prompt
+    assert "中间内容已按上下文预算省略" not in prompt
+
+
+def test_continuation_bridge_message_bounds_partial_and_drops_reasoning():
+    partial = {
+        "role": "assistant",
+        "content": "分" * 5000 + "TAIL_ANCHOR_END",
+        "reasoning_content": "思考" * 4000,
+        "finish_reason": "length",
+        "truncated": False,
+    }
+
+    bridge = _continuation_bridge_message(partial)
+
+    assert bridge["content"].endswith("TAIL_ANCHOR_END")
+    assert "衔接提示" in bridge["content"]
+    assert len(str(bridge["content"])) <= _CONTINUATION_TAIL_CHARS + 200
+    assert "reasoning_content" not in bridge
+    assert "finish_reason" not in bridge
+    assert "truncated" not in bridge
+    # 原消息不被就地改动
+    assert len(partial["content"]) == 5000 + len("TAIL_ANCHOR_END")
+    assert "reasoning_content" in partial
+
+    # 短输出原样透传，不给衔接提示加噪音
+    short = {"role": "assistant", "content": "执行流程前半段。", "finish_reason": "length"}
+    assert _continuation_bridge_message(short) == {
+        "role": "assistant",
+        "content": "执行流程前半段。",
+    }
+
+
+def test_stream_batch_reports_continuation_never_compacts_away_pseudo(tmp_path):
+    # 回归线上“VI 1/2 无法从中断处续写”：续写轮曾把整段半截输出全文回传，
+    # 多轮累计把整轮推过 max_input_chars，compact_messages 把携带伪代码的
+    # 提示词整组换成记忆摘要，模型只能以“伪代码已被移出上下文”拒答。
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    record_file = tmp_path / "extract" / "00001_demo.vi.json"
+    record_file.parent.mkdir(parents=True)
+    pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；" * 7000 + "TAIL_MARKER 框图结束"
+    record_file.write_text(
+        json.dumps(
+            {"vi_path": r"C:\demo.vi", "ok": True, "pseudo_code": pseudo},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    report = {
+        "tool": "inspect_vi_batch",
+        "ok": True,
+        "succeeded": 1,
+        "degraded_files": 0,
+        "failed": 0,
+        "results": [
+            {
+                "vi_path": r"C:\demo.vi",
+                "ok": True,
+                "degraded": False,
+                "pseudo_chars": len(pseudo),
+                "pseudo_preview": "HEAD_MARKER 框图开始\n…（预览）",
+                "record_file": str(record_file),
+            }
+        ],
+        "report_file": str(tmp_path / "batch_inspect_report.json"),
+    }
+    long_partial = {
+        "role": "assistant",
+        "content": "很长的逐段逻辑分析。" * 300 + "停在这里",
+        "reasoning_content": "推导" * 3000,
+        "finish_reason": "length",
+    }
+    assistants = [
+        dict(long_partial),
+        dict(long_partial),
+        dict(long_partial),
+        {"role": "assistant", "content": "逻辑说明收尾。", "finish_reason": "stop"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ) as fake_turn:
+        text = "".join(
+            client._stream_batch_reports(
+                [report],
+                "解析这个 VI，整理代码逻辑",
+                threading.Event(),
+                None,
+            )
+        )
+
+    assert "逻辑说明收尾" in text
+    assert len(fake_turn.call_args_list) == 4
+    final_messages = list(fake_turn.call_args_list[3][0][0])
+    # 伪代码提示词整轮保留：续写三轮后 HEAD/TAIL 仍原样在场
+    prompt = str(next(m for m in final_messages if m.get("role") == "user")["content"])
+    assert "HEAD_MARKER" in prompt
+    assert "TAIL_MARKER" in prompt
+    # 回传的半截输出全部压成有界衔接消息，思维链不再占用输入预算
+    bridged = [
+        m
+        for m in final_messages
+        if m.get("role") == "assistant"
+    ]
+    assert len(bridged) == 3
+    for message in bridged:
+        content = str(message["content"])
+        assert content.endswith("停在这里")
+        assert len(content) <= _CONTINUATION_TAIL_CHARS + 200
+        assert "reasoning_content" not in message
+    # 整轮仍落在输入预算内：compact_messages 走“预算内原样放行”路径，
+    # 不产生记忆摘要，也不中段截断伪代码提示词。
+    prepared = compact_messages(
+        [{"role": "system", "content": client.settings.system_prompt}, *final_messages],
+        client.settings.max_input_chars,
+    )
+    serialized = sum(len(json.dumps(m, ensure_ascii=False)) for m in prepared)
+    assert serialized <= client.settings.max_input_chars
+    assert not any(
+        str(m.get("content", "")).startswith("对话记忆摘要")
+        for m in prepared
+    )
+    kept_prompt = str(
+        next(m for m in prepared if m.get("role") == "user")["content"]
+    )
+    assert "HEAD_MARKER" in kept_prompt
+    assert "TAIL_MARKER" in kept_prompt
+
+
+def test_agent_stream_continuation_bridges_long_partial():
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    assistants = [
+        {
+            "role": "assistant",
+            "content": "逻辑" * 3000 + "停在这里",
+            "reasoning_content": "推导" * 2000,
+            "finish_reason": "length",
+        },
+        {"role": "assistant", "content": "续写收尾", "finish_reason": "stop"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_fake_stream_turn(assistants),
+    ) as fake_turn:
+        text = "".join(
+            client.agent_stream(
+                [{"role": "user", "content": "输出完整逻辑"}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "停在这里" in text
+    assert "续写收尾" in text
+    second_messages = list(fake_turn.call_args_list[1][0][0])
+    bridged = [m for m in second_messages if m.get("role") == "assistant"][-1]
+    assert str(bridged["content"]).endswith("停在这里")
+    assert len(str(bridged["content"])) <= _CONTINUATION_TAIL_CHARS + 200
+    assert "reasoning_content" not in bridged
+
+
+def test_output_budgets_no_longer_compress_vi_explanations():
+    import inspect
+
+    src = inspect.getsource(CompatibleChatClient._stream_batch_reports)
+    assert "500 个中文字符" not in src
+    assert "min(1000," not in src
+    assert "min(5000," not in src
+
+    cont_src = inspect.getsource(CompatibleChatClient._continue_after_length)
+    assert "2000 个中文字符" not in cont_src
+    assert "不要展开完整源码" not in cont_src
 
 
 def test_agent_stream_reports_auto_closed_labview_dialog_only_at_end():
@@ -3465,6 +3982,18 @@ def test_complete_analysis_cannot_finish_while_coverage_has_a_gap():
         for message in captured
         if message.get("role") == "user"
     )
+
+    from lv_trans.desktop_client import _VI_FINAL_SUMMARY_RULES
+
+    final_prompts = [
+        str(message.get("content", ""))
+        for message in captured
+        if message.get("role") == "user"
+        and "覆盖笔记已保存" in str(message.get("content", ""))
+    ]
+    assert len(final_prompts) == 1
+    assert _VI_FINAL_SUMMARY_RULES in final_prompts[0]
+    assert "按真实顺序列出每一步" not in final_prompts[0]
 
 
 # ===== tests/test_desktop_drop.py =====
@@ -5476,13 +6005,60 @@ def test_open_settings_surfaces_dialog_failure_and_ignores_busy(monkeypatch):
     assert "log" in calls
 
 
-# ---- 最终总结提示词要求过程化、详尽 ----
+# ---- 最终总结提示词按语义阶段组织，并保留事实覆盖 ----
 
-def test_final_synthesis_prompt_requires_procedural_sections():
-    from lv_trans.desktop_client import _FINAL_SYNTHESIS_PROMPT
+def test_final_synthesis_prompt_requires_semantic_sections():
+    from lv_trans.desktop_client import (
+        _FINAL_SYNTHESIS_PROMPT,
+        _VI_SUMMARY_ORGANIZATION_RULES,
+    )
 
-    for keyword in ("执行流程", "数据流", "控制结构", "子 VI 角色", "覆盖状态"):
-        assert keyword in _FINAL_SYNTHESIS_PROMPT
+    for keyword in (
+        "总体目的与输入输出契约",
+        "主数据流",
+        "语义阶段",
+        "关键控制与状态",
+        "关键子 VI 角色",
+        "输出落点与覆盖状态",
+        "LabVIEW 并行路径",
+        "不得逐项翻译成独立步骤",
+    ):
+        assert keyword in _VI_SUMMARY_ORGANIZATION_RULES
+    assert _VI_SUMMARY_ORGANIZATION_RULES in _FINAL_SYNTHESIS_PROMPT
+    assert "按真实顺序列出每一步" not in _FINAL_SYNTHESIS_PROMPT
+    assert "各子 VI/节点的调用次序" not in _FINAL_SYNTHESIS_PROMPT
+
+
+def test_symbol_lift_rules_block_bare_terminal_ids():
+    # 符号与事实守卫缺一不可：编号禁令、首次对照、命名分层
+    # （操作性强制/业务性需证据）、语义合并不丢行为事实，以及数值
+    # 守卫（组数≠迭代次数、多返回值节点按官方顺序对号——IP 34 对照
+    # 实验实测的两类漂移错误）；并须与组织规则共同接入最终提示词。
+    from lv_trans.desktop_client import (
+        _FINAL_SYNTHESIS_PROMPT,
+        _SYMBOL_LIFT_RULES,
+        _VI_FINAL_SUMMARY_RULES,
+        _VI_SUMMARY_ORGANIZATION_RULES,
+    )
+
+    for keyword in (
+        "ter_XXXX",
+        "reg_XXXX",
+        "「语义名（编号）」",
+        "操作性命名",
+        "业务性命名",
+        "禁止臆测业务含义",
+        "并入不等于省略",
+        "语义合并不得降低关键行为事实覆盖",
+        "数值事实守卫",
+        "“条数”不是迭代次数",
+        "不存在隐藏的模式或长度参数",
+        "最大值、最大值索引、最小值、最小值索引",
+    ):
+        assert keyword in _SYMBOL_LIFT_RULES
+    assert _VI_SUMMARY_ORGANIZATION_RULES in _VI_FINAL_SUMMARY_RULES
+    assert _SYMBOL_LIFT_RULES in _VI_FINAL_SUMMARY_RULES
+    assert _VI_FINAL_SUMMARY_RULES in _FINAL_SYNTHESIS_PROMPT
 
 
 # ---- 文件夹批量：一个 VI COM 中毒即停止后续开火 + 顶层断路器信号 ----
