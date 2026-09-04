@@ -57,6 +57,16 @@ def logic_tree_markdown_path(output_dir: Path, vi_stem: str) -> Path:
     return logic_tree_dir(output_dir) / f"{vi_stem}.vi_logic_tree.md"
 
 
+def subvi_analysis_dir(output_dir: Path) -> Path:
+    """Per-sub-VI isolated LLM analysis artifacts (fan-out summaries)."""
+    return cache_dir(output_dir) / "subvi_analysis"
+
+
+def subvi_analysis_path(output_dir: Path, safe_stem: str, pseudo_hash: str) -> Path:
+    """One cached analysis per (VI stem, pseudo content hash) revision."""
+    return subvi_analysis_dir(output_dir) / f"{safe_stem}.{pseudo_hash}.json"
+
+
 def quality_dir(output_dir: Path) -> Path:
     return cache_dir(output_dir) / "quality"
 

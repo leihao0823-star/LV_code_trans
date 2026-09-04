@@ -24,6 +24,7 @@ from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from .common.logger import log_event
 from .common.polymorphic import instance_paths
 from .concurrency import BrokeredAdvisorClient, ComExtractionBroker
+from .output_layout import logic_tree_dir
 from .parser.pseudocode_parser import PseudocodeParser
 from .pipeline.single_vi import SingleVIPipeline
 from .pipeline.subvi_cache import register_subvi_from_info
@@ -299,6 +300,10 @@ class DesktopToolRegistry:
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
         self._pseudo_source_cache: Dict[tuple, str] = {}
         self._subvi_info_cache: Dict[tuple, str] = {}
+        # 逻辑树遍历提取的子 VI 全文伪代码 / 提取记录（_path_key → …）：
+        # 子 Agent 分析的无 COM 伪代码来源；记录文件供跨会话兜底读取。
+        self._logic_tree_pseudo_by_path: Dict[str, str] = {}
+        self._logic_tree_record_by_path: Dict[str, str] = {}
         self._pseudo_total_chars: Dict[tuple, int] = {}
         self._pseudo_coverage: Dict[tuple, List[tuple[int, int]]] = {}
         self._inspected_paths: List[str] = []
@@ -992,6 +997,22 @@ class DesktopToolRegistry:
     def permission_mode(self) -> str:
         return self._permission_mode
 
+    def may_analyze_discovered_subvis(self) -> bool:
+        """Whether trusted discovered subVIs may be read without another prompt.
+
+        Elevated modes allow agent-initiated reads generally.  In ask mode this
+        remains narrowly scoped to a real parent→child edge whose parent has
+        already been approved; ``_validated_vi_path`` rechecks the exact path
+        before every tool execution.
+        """
+
+        if self._permission_mode in _AGENT_INITIATED_MODES:
+            return True
+        return any(
+            parent_key in self._approved_vi_paths and bool(children)
+            for parent_key, children in self._main_to_subvis.items()
+        )
+
     def auto_grant_checkpoint(self) -> int:
         return len(self._auto_granted_log)
 
@@ -1256,6 +1277,26 @@ class DesktopToolRegistry:
             if _path_key(Path(value)) not in done
         ]
 
+    def mark_subvi_analyzed(self, vi_path: Path, total_chars: int) -> None:
+        """子 Agent 已完整分析该子 VI：清 pending + 记满覆盖（视作已读全文）。
+
+        与 ``_record_inspection`` 的差别：不追加 ``subvi_paths`` 发现（独立分析
+        产物已含依赖摘要），但仍把路径计入已读，使 ``_pending_read_prompt`` 不再
+        催主上下文逐页读取该子 VI——完整结论由 fan-in 摘要提供。
+        """
+
+        value = str(vi_path)
+        if value not in self._inspected_paths:
+            self._inspected_paths.append(value)
+        total = max(0, int(total_chars))
+        if total <= 0:
+            return
+        try:
+            self._record_pseudocode_coverage(vi_path, total, 0, total)
+        except OSError:
+            # 文件已移走：仅保留已读标记，覆盖台账按无伪代码处理。
+            return
+
     def _read_vi_section(
         self,
         vi_path: Path,
@@ -1340,16 +1381,25 @@ class DesktopToolRegistry:
                 continue
 
     def _should_build_logic_tree(self, vi_path: Path) -> bool:
-        """Return whether this inspected VI is a root eligible for auto recursion."""
+        """Return whether this inspected VI is an authorized recursion root.
 
-        if self._permission_mode not in _AGENT_INITIATED_MODES:
+        Ask mode may recurse only below the exact VI the user already approved.
+        Descendants are resolved from the extracted call graph, so this does not
+        grant arbitrary sibling files or guessed paths.
+        """
+
+        path_key = _path_key(vi_path)
+        if self._permission_mode == VI_PERMISSION_ASK:
+            if path_key not in self._approved_vi_paths:
+                return False
+        elif self._permission_mode not in _AGENT_INITIATED_MODES:
             return False
         child_keys = {
             child_key
             for children in self._main_to_subvis.values()
             for child_key in children
         }
-        return _path_key(vi_path) not in child_keys
+        return path_key not in child_keys
 
     def _build_logic_tree(
         self,
@@ -1364,11 +1414,14 @@ class DesktopToolRegistry:
 
         max_restarts = _batch_max_restarts()
         restarts_used = 0
+        run_id = "desktop-logic-{}".format(time.time_ns())
+        records_dir = logic_tree_dir(self.output_root) / run_id / "extract"
+        record_index = 0
 
         def extract_child(path: Path):
             """Extract one child, recovering a poisoned shared COM session once."""
 
-            nonlocal restarts_used
+            nonlocal restarts_used, record_index
             retried = False
             while True:
                 try:
@@ -1394,24 +1447,45 @@ class DesktopToolRegistry:
                     }
 
                 if not _labview_instability_in_result(probe):
-                    return artifact
+                    break
                 if retried or restarts_used >= max_restarts:
-                    return artifact
+                    break
 
                 reason = "recursive extract instability: {}".format(
                     ",".join(probe["error_codes"]) or "COM_TIMEOUT"
                 )
                 restarts_used += 1
                 if not self._restart_shared_agent(agent, reason):
-                    return artifact
+                    break
                 retried = True
+
+            payload = self._register_tree_extraction(path, artifact)
+            if payload is not None:
+                try:
+                    records_dir.mkdir(parents=True, exist_ok=True)
+                    record_path = self._write_extract_record(
+                        records_dir, record_index, path, payload
+                    )
+                except OSError as exc:
+                    log_event(
+                        "logic tree extract record failed for {}: {}".format(
+                            path, exc
+                        ),
+                        level="WARNING",
+                    )
+                else:
+                    self._logic_tree_record_by_path[_path_key(path)] = str(
+                        record_path
+                    )
+                record_index += 1
+            return artifact
 
         try:
             tree = RecursiveParseCoordinator(self.output_root).parse_recursively(
                 RecursiveParseRequest(
                     main_vi_path=str(vi_path),
                     project_root=vi_path.parent,
-                    run_id="desktop-logic-{}".format(time.time_ns()),
+                    run_id=run_id,
                     pseudo_by_path={str(vi_path): result.pseudo_code},
                     subvi_by_path={str(vi_path): result.subvi_info},
                     extract_fn=extract_child,
@@ -1446,6 +1520,52 @@ class DesktopToolRegistry:
                 "truncated_reason": tree.truncated_reason,
             },
         }
+
+    def _register_tree_extraction(
+        self,
+        vi_path: Path,
+        artifact: Any,
+    ) -> Dict[str, Any] | None:
+        """登记逻辑树子节点提取物：后续读取零 COM，子 Agent 由此取伪代码。
+
+        树遍历拿到的子 VI 伪代码此前用后即弃，再读同一路径会重新进 COM。这里按
+        ``_inspect_vi`` 成功缓存同形登记；但刻意不调 ``_record_inspection`` ——
+        不把子 VI 记成"已读"（pending / 覆盖语义留给真实读取决定）。失败返回
+        None，不污染缓存。
+        """
+
+        pseudo = str(getattr(artifact, "pseudo_code", "") or "")
+        if not pseudo:
+            return None
+        try:
+            cache_key = self._inspection_cache_key(vi_path)
+        except OSError:
+            return None
+        subvi_info = str(getattr(artifact, "subvi_info", "") or "")
+        errors = list(getattr(artifact, "errors", []) or [])
+        payload = {
+            "tool": "inspect_vi",
+            "vi_path": str(vi_path),
+            "ok": True,
+            "degraded": bool(errors),
+            "subvi_paths": discover_existing_subvi_paths(vi_path, pseudo),
+            "pseudo_outline": build_pseudocode_outline(pseudo),
+            "pseudo_total_chars": len(pseudo),
+            "pseudo_code": _trim_text(pseudo),
+            "subvi_info": _trim_text(subvi_info),
+            # 子节点不再单独建树——递归树由根一次建成，节点统一在其中持有。
+            "logic_tree": {},
+            "errors": errors,
+            "error_codes": list(getattr(artifact, "error_codes", []) or []),
+            "canceled": False,
+        }
+        # setdefault：主上下文若已真实 inspect 过同一文件，保留原条目
+        # （同源内容，真实读取语义优先）。
+        self._inspect_cache.setdefault(cache_key, payload)
+        self._pseudo_source_cache.setdefault(cache_key, pseudo)
+        self._subvi_info_cache.setdefault(cache_key, subvi_info)
+        self._logic_tree_pseudo_by_path[_path_key(vi_path)] = pseudo
+        return payload
 
     def _inspect_vi(
         self,
@@ -1925,16 +2045,59 @@ class DesktopToolRegistry:
         # 预检失败项（未授权/不存在）并入结果，不计入 COM 循环。
         summaries = pre_failed + summaries
         failed += len(pre_failed)
+
+        # 与 inspect_vi_folder 对齐：提取后补确定性解析（AST/IR/依赖）。
+        # 解析失败只降级 + 计 parse_failed，不翻转提取侧 ok/succeeded。
+        parse_results, aggregate, parse_report_path = self._parse_extract_records(
+            summaries,
+            batch_dir=batch_dir,
+            run_id=stamp,
+            progress_tool="inspect_vi_batch",
+        )
+        parse_by_path = {
+            _path_key(Path(value.vi_path)): value for value in parse_results
+        }
+        for summary in summaries:
+            parsed = parse_by_path.get(_path_key(Path(summary["vi_path"])))
+            if parsed is None:
+                continue
+            summary["agent_parse"] = {
+                "status": parsed.status.value,
+                "ast_ops": parsed.ast_operations,
+                "dependencies": list(parsed.dependencies),
+                "ir_hash": parsed.ir_hash,
+                "ir_file": parsed.ir_artifact.path if parsed.ir_artifact else "",
+                "summary_file": (
+                    parsed.summary_artifact.path if parsed.summary_artifact else ""
+                ),
+                "diagnostics": [
+                    diagnostic.message for diagnostic in parsed.diagnostics[:3]
+                ],
+            }
+            if parsed.status.value != "succeeded":
+                summary["degraded"] = bool(summary.get("ok"))
+
+        degraded = sum(
+            1 for value in summaries if value.get("ok") and value.get("degraded")
+        )
+        parse_failed = sum(
+            1
+            for value in parse_results
+            if value.status.value not in {"succeeded", "canceled"}
+        )
         report = {
             "tool": "inspect_vi_batch",
-            "ok": failed == 0 and not self._stopped(),
-            "degraded": degraded > 0 or failed > 0,
+            "ok": failed == 0 and parse_failed == 0 and not self._stopped(),
+            "degraded": degraded > 0 or failed > 0 or parse_failed > 0,
             "canceled": self._stopped(),
             "total_files": len(vi_path_values),
             "processed_files": len(summaries),
             "succeeded": succeeded,
             "degraded_files": degraded,
             "failed": failed,
+            "parse_failed": parse_failed,
+            "parallelism": aggregate.usage.get("parallelism", {}),
+            "agent_report_file": str(parse_report_path),
             "results": summaries,
             "batch_dir": str(batch_dir),
             "labview_circuit_open": labview_unstable,

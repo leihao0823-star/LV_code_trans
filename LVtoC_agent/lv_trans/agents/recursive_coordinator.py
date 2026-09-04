@@ -251,6 +251,7 @@ class RecursiveParseCoordinator:
                     subvi_info,
                     index,
                     pending.path,
+                    dependencies=result.dependencies,
                 )
                 for child in child_paths:
                     queue.append(
@@ -298,27 +299,48 @@ class RecursiveParseCoordinator:
         subvi_info: str,
         index: ViIndex,
         parent_path: Path,
+        dependencies: list[str] | None = None,
     ) -> list[Path]:
-        """Resolve indexed callees and register direct absolute/relative file hits."""
+        """Resolve indexed callees and register direct absolute/relative file hits.
+
+        ``dependencies`` are the AST-extracted callee paths from the parse
+        result. They are merged ahead of the regex candidates: paths in
+        ``subvi_info`` text break on embedded spaces, and callees outside
+        ``project_root`` are absent from the index, so the AST dependencies
+        are often the only reliable source.
+        """
 
         graph = parse_call_graph(subvi_info)
         resolved = {
             _path_key(path): path
             for path in resolve_callees(graph, index, parent_path)
         }
+        raw_candidates: list[str] = []
+        for dep in dependencies or []:
+            text = str(dep or "").strip()
+            if text and text not in raw_candidates:
+                raw_candidates.append(text)
         for raw in graph.callee_paths:
+            if raw not in raw_candidates:
+                raw_candidates.append(raw)
+        for raw in raw_candidates:
             candidate = Path(raw)
+            candidates = [candidate]
             if not candidate.is_absolute():
-                candidate = parent_path.parent / candidate
-            if not candidate.is_file():
+                candidates = [
+                    parent_path.parent / candidate,
+                    parent_path.parent / candidate.name,
+                ]
+            hit = next((item for item in candidates if item.is_file()), None)
+            if hit is None or hit.suffix.lower() != ".vi":
                 continue
-            candidate = candidate.resolve()
-            key = _path_key(candidate)
+            hit = hit.resolve()
+            key = _path_key(hit)
             if key == _path_key(parent_path):
                 continue
-            index.by_path.setdefault(key, candidate)
-            index.by_name_key.setdefault(candidate.stem.lower(), candidate)
-            resolved[key] = candidate
+            index.by_path.setdefault(key, hit)
+            index.by_name_key.setdefault(hit.stem.lower(), hit)
+            resolved[key] = hit
         return list(resolved.values())
 
     @staticmethod

@@ -72,6 +72,61 @@ VI_PERMISSION_ASK = "ask"
 VI_PERMISSION_AUTO = "auto"
 VI_PERMISSION_FULL = "full"
 DEFAULT_VI_PERMISSION_MODE = VI_PERMISSION_ASK
+
+_TOOL_MEMORY_HISTORY_FIELDS = (
+    "kind",
+    "memory_key",
+    "tool_name",
+    "local_path",
+    "target",
+    "ok",
+    "degraded",
+    "cached",
+    "vi_name",
+    "subvi_paths",
+    "logic_tree_paths",
+    "logic_tree_file",
+    "compact_summary",
+    "critical_facts",
+    "fact_capture_complete",
+    "polish_status",
+    "degradation_reasons",
+    "analysis_file",
+    "coverage_complete",
+    "pseudo_total_chars",
+)
+
+
+def project_request_history(
+    messages: List[Dict[str, object]],
+    current_request_id: str,
+) -> List[Dict[str, object]]:
+    """Project durable conversation state into one provider request."""
+
+    history: List[Dict[str, object]] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        if (
+            item.get("role") == "assistant"
+            and str(item.get("request_id", "")) == current_request_id
+        ):
+            continue
+        record: Dict[str, object] = {
+            "role": str(item.get("role")),
+            "content": str(item.get("content", "")),
+        }
+        if item.get("kind") == "tool_memory":
+            for key in _TOOL_MEMORY_HISTORY_FIELDS:
+                value = item.get(key)
+                if isinstance(value, list):
+                    record[key] = copy.deepcopy(value)
+                elif isinstance(value, dict):
+                    record[key] = copy.deepcopy(value)
+                else:
+                    record[key] = value
+        history.append(record)
+    return history
 VI_PERMISSION_OPTIONS = {
     VI_PERMISSION_ASK: (
         "请求批准",
@@ -1746,6 +1801,38 @@ class LVAgentDesktop:
         self._send()
         return "break"
 
+    def _apply_conversation_access_policy(
+        self,
+        conversation: Dict[str, object],
+        tool_registry: DesktopToolRegistry,
+    ) -> None:
+        """把会话的 VI 访问策略下发到按请求重建的工具注册表。
+
+        注册表每次请求新建，构造默认值是“请求批准 + 空已批集合”；若不下发，
+        UI 里选择的“完全访问权限/替我审批”和历史批准对注册表不可见，表现为
+        子 VI 读取一律 PermissionError(VI_NOT_AUTHORIZED)，系统提示也停留在
+        “请求批准”口径。必须与 authorize_from_messages 的调用顺序一致：
+        先下发策略，客户端随后按消息上下文重建 allowed 集合。
+        """
+
+        tool_registry.set_permission_mode(
+            normalize_vi_permission_mode(
+                conversation.get("vi_permission_mode")
+            )
+        )
+        tool_registry.set_user_approved_paths(
+            [
+                str(value).strip()
+                for value in conversation.get("approved_vi_paths", [])
+                if str(value).strip()
+            ],
+            [
+                str(value).strip()
+                for value in conversation.get("approved_vi_folders", [])
+                if str(value).strip()
+            ],
+        )
+
     def _prepare_vi_access_approvals(
         self,
         conversation: Dict[str, object],
@@ -1919,6 +2006,26 @@ class LVAgentDesktop:
             self._open_settings()
             return
 
+        # 发送前先落权限策略：新引用的 VI 路径按 ask/auto/full 决定弹窗或自动
+        # 放行，并写入会话的 vi_permission_mode / approved_vi_paths。必须运行在
+        # UI 线程（弹窗是模态 Toplevel）；_start_request 再把结果下发到注册表。
+        selected_vi_paths = [
+            path
+            for path in attachments
+            if str(path).lower().endswith(".vi")
+        ]
+        selected_vi_folders = [
+            Path(str(item["path"]))
+            for item in vi_folders
+            if item.get("path")
+        ]
+        self._prepare_vi_access_approvals(
+            conversation,
+            raw_text,
+            selected_vi_paths,
+            selected_vi_folders,
+        )
+
         settings_snapshot = copy.deepcopy(self.settings)
         request_id = uuid.uuid4().hex
         runtime.begin(request_id, settings_snapshot)
@@ -2083,32 +2190,10 @@ class LVAgentDesktop:
             conversation["updated_at"] = time.time()
             conversation.pop("draft", None)
 
-            history = []
-            for item in messages:
-                if not isinstance(item, dict):
-                    continue
-                if (
-                    item.get("role") == "assistant"
-                    and str(item.get("request_id", ""))
-                    == runtime.current_request_id
-                ):
-                    continue
-                record = {
-                    "role": str(item.get("role")),
-                    "content": str(item.get("content", "")),
-                }
-                if item.get("kind") == "tool_memory":
-                    for key in (
-                        "kind",
-                        "memory_key",
-                        "tool_name",
-                        "local_path",
-                        "target",
-                        "ok",
-                        "degraded",
-                    ):
-                        record[key] = item.get(key)
-                history.append(record)
+            history = project_request_history(
+                messages,
+                runtime.current_request_id,
+            )
         runtime.pending_text = ""
         runtime.pending_attachments = []
         runtime.pending_vi_folders = []
@@ -2125,6 +2210,10 @@ class LVAgentDesktop:
                 request_id,
                 request,
             ),
+        )
+        self._apply_conversation_access_policy(
+            conversation,
+            runtime.tool_registry,
         )
         runtime.status = "queued"
         self._persist()
@@ -2346,7 +2435,9 @@ class LVAgentDesktop:
             "read_vi_section": "续读 VI 伪代码",
             "convert_vi": "转换 VI",
             "inspect_vi_folder": "批量读取文件夹",
+            "inspect_vi_batch": "批量读取 VI",
             "convert_vi_folder": "批量转换文件夹",
+            "subvi_agent_analysis": "子Agent解析子VI",
         }
         label = labels.get(name, "执行本地工具")
         if phase == "start":

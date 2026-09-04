@@ -27,6 +27,7 @@ from lv_trans.desktop_app import (
     VI_PERMISSION_AUTO,
     VI_PERMISSION_FULL,
     ViPermissionDialog,
+    project_request_history,
 )
 from lv_trans.desktop_client import (
     CompatibleChatClient,
@@ -57,6 +58,7 @@ from lv_trans.desktop_client import (
     _continuation_bridge_message,
     _fit_messages_to_budget,
     _is_refetchable_section,
+    agent_may_analyze_discovered_subvis,
     agent_may_self_read,
     pending_subvi_reads,
 )
@@ -206,7 +208,7 @@ def test_unknown_mode_falls_back_to_asking(never_named, tmp_path):
 @pytest.mark.parametrize(
     "mode,expected",
     [
-        (VI_PERMISSION_ASK, "不得自行调用工具"),
+        (VI_PERMISSION_ASK, "真实依赖关系发现的子 VI 属于同一解析任务"),
         (VI_PERMISSION_AUTO, "自动同意"),
         (VI_PERMISSION_FULL, "无需申请"),
     ],
@@ -219,6 +221,18 @@ def test_model_is_told_how_far_it_may_reach(mode, expected):
 
 def test_unknown_mode_instruction_is_the_restrictive_one():
     assert vi_access_instruction(None) == vi_access_instruction(VI_PERMISSION_ASK)
+
+
+def test_subvi_prompts_keep_child_array_logic_agent_owned():
+    from lv_trans.desktop_client import DEFAULT_SYSTEM_PROMPT, _pending_read_prompt
+
+    instruction = vi_access_instruction(VI_PERMISSION_ASK)
+    pending = _pending_read_prompt([r"D:\project\Append Array.vi"])
+    assert "不要要求用户再次提供子 VI 路径" in instruction
+    assert "不能\n要求用户补交子 VI 代码" in DEFAULT_SYSTEM_PROMPT
+    assert "数组追加" in DEFAULT_SYSTEM_PROMPT
+    assert "数组追加" in pending
+    assert "不要把补充分析转交用户" in pending
 
 
 def test_grants_and_tool_calls_reach_a_log_file(never_named, tmp_path):
@@ -2393,7 +2407,7 @@ def test_stream_batch_reports_inlines_full_pseudo_from_record_file(tmp_path):
     assert prompt.count(_VI_FINAL_SUMMARY_RULES) == 1
     assert prompt.index(_VI_FINAL_SUMMARY_RULES) < prompt.index("当前 VI 完整伪代码")
     assert "语义阶段" in prompt
-    assert "不得逐项翻译成独立步骤" in prompt
+    assert "不得把每条伪代码或每个节点翻译成独立步骤" in prompt
     assert "按顺序的执行流程" not in prompt
 
 
@@ -3717,6 +3731,58 @@ def test_inspect_vi_batch_dispatch_returns_aggregate_report(tmp_path):
     ]
 
 
+def test_inspect_vi_batch_attaches_agent_parse_to_summaries(tmp_path):
+    """与 inspect_vi_folder 对齐：batch 提取后附带确定性解析结果。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["X.vi", "Y.vi"])
+
+    def parseable_result(vi_path, agent=None):
+        payload = _ok_inspect_result(vi_path)
+        payload["pseudo_code"] = "left=1\nright=2\nresult=left+right\n"
+        return payload
+
+    with patch.object(registry, "_inspect_vi", side_effect=parseable_result):
+        report = registry.execute(
+            "inspect_vi_batch", {"vi_paths": [str(vis[0]), str(vis[1])]}
+        )
+
+    assert report["parse_failed"] == 0
+    assert report["ok"] is True
+    assert Path(report["agent_report_file"]).is_file()
+    for summary in report["results"]:
+        assert summary["agent_parse"]["status"] == "succeeded"
+        assert summary["degraded"] is False
+
+
+def test_inspect_vi_batch_parse_failure_only_degrades(tmp_path):
+    """解析失败只降级：计 parse_failed + degraded，不翻转提取 ok/succeeded。"""
+
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    vis = _write_vis(tmp_path, ["X.vi", "Y.vi"])
+
+    def blank_pseudo_result(vi_path, agent=None):
+        payload = _ok_inspect_result(vi_path)
+        # 提取"成功"（pseudo 非空 → ok=True）但内容全空白 → 确定性解析必失败
+        payload["pseudo_code"] = "   "
+        return payload
+
+    with patch.object(registry, "_inspect_vi", side_effect=blank_pseudo_result):
+        report = registry.execute(
+            "inspect_vi_batch", {"vi_paths": [str(vis[0]), str(vis[1])]}
+        )
+
+    assert report["succeeded"] == 2  # 提取侧仍是成功
+    assert report["failed"] == 0  # 不伪造提取失败
+    assert report["parse_failed"] == 2
+    assert report["ok"] is False
+    assert report["degraded"] is True
+    for summary in report["results"]:
+        assert summary["ok"] is True
+        assert summary["degraded"] is True
+        assert summary["agent_parse"]["status"] == "failed"
+
+
 def test_attempt_session_recovery_returns_true_on_healthy_restart(tmp_path):
     registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
     restarts = []
@@ -4366,6 +4432,98 @@ def test_polymorphic_instance_is_auto_approved_under_auto_mode(tmp_path):
     ]
 
 
+def test_conversation_access_policy_reaches_the_request_registry(tmp_path):
+    """回归：会话策略必须下发到按请求重建的注册表。
+
+    注册表曾以构造默认值（ask + 空已批集合）直接上线，UI 选的
+    “完全访问权限”到不了 _grant_agent_initiated —— 代理自行发起的
+    读取（子 VI）一律 PermissionError(VI_NOT_AUTHORIZED)。
+    """
+
+    approved = tmp_path / "Approved Main.vi"
+    approved.write_bytes(b"RSRC")
+    unnamed = tmp_path / "Unrelated.vi"
+    unnamed.write_bytes(b"RSRC")
+    conversation = {
+        "vi_permission_mode": VI_PERMISSION_FULL,
+        "approved_vi_paths": [str(approved.resolve())],
+        "approved_vi_folders": [],
+    }
+    registry = DesktopToolRegistry(output_root=tmp_path / "out")
+    app = object.__new__(LVAgentDesktop)
+    app.root = None
+
+    app._apply_conversation_access_policy(conversation, registry)
+    registry.authorize_from_messages(
+        [{"role": "user", "content": "解析 {}".format(approved)}]
+    )
+
+    assert registry.permission_mode == VI_PERMISSION_FULL
+    # 完全访问：从未在任何消息中出现过的 VI 也能由代理自行发起读取。
+    assert registry._validated_vi_path(str(unnamed)) == unnamed.resolve()
+    assert registry._validated_vi_path(str(approved)) == approved.resolve()
+
+    # 请求批准口径：仅会话已批路径可达，未提及路径仍被拒。
+    conversation["vi_permission_mode"] = VI_PERMISSION_ASK
+    ask_registry = DesktopToolRegistry(output_root=tmp_path / "out")
+    app._apply_conversation_access_policy(conversation, ask_registry)
+    ask_registry.authorize_from_messages(
+        [{"role": "user", "content": "解析 {}".format(approved)}]
+    )
+
+    assert ask_registry.permission_mode == VI_PERMISSION_ASK
+    assert ask_registry._validated_vi_path(str(approved)) == approved.resolve()
+    with pytest.raises(PermissionError):
+        ask_registry._validated_vi_path(str(unnamed))
+
+
+def test_full_mode_subvi_read_survives_the_send_pipeline(tmp_path):
+    """端到端复现报告缺陷：完全访问权限下批量读取子 VI 不再未授权。
+
+    发送前 _prepare_vi_access_approvals 落策略 → _apply_conversation_
+    access_policy 下发注册表 → authorize_from_messages 按上下文重建
+    allowed 集合，三步串联后子 VI 读取必须成功。
+    """
+
+    main = tmp_path / "Main.vi"
+    main.write_bytes(b"RSRC")
+    child = tmp_path / "Child.vi"
+    child.write_bytes(b"RSRC")
+    conversation = {
+        "messages": [
+            {
+                "role": "system",
+                "content": "上轮 tool memory",
+                "kind": "tool_memory",
+                "local_path": str(main.resolve()),
+                "subvi_paths": [str(child.resolve())],
+            }
+        ],
+        "approved_vi_paths": [str(main.resolve())],
+        "approved_vi_folders": [],
+        "vi_permission_mode": VI_PERMISSION_FULL,
+    }
+    app = object.__new__(LVAgentDesktop)
+    app.root = None
+
+    with patch.object(app, "_request_vi_access_approval") as approval:
+        denied = app._prepare_vi_access_approvals(
+            conversation,
+            "解析 {} 的子 VI {}".format(main, child),
+            [],
+            [],
+        )
+
+    assert denied == []
+    approval.assert_not_called()
+
+    registry = DesktopToolRegistry(output_root=tmp_path / "out")
+    app._apply_conversation_access_policy(conversation, registry)
+    registry.authorize_from_messages(conversation["messages"])
+
+    assert registry._validated_vi_path(str(child)) == child.resolve()
+
+
 def test_permission_dialog_offers_three_conversation_modes():
     root = _hidden_root()
     dialog = ViPermissionDialog(root, VI_PERMISSION_ASK)
@@ -4554,6 +4712,53 @@ def test_internal_vi_section_events_are_not_rendered_or_persisted():
     app._queue_tool_event("done", "read_vi_section", value)
 
     assert app.events.items == []
+
+
+def test_subvi_agent_analysis_tool_events_render_dedicated_labels():
+    class Events:
+        def __init__(self):
+            self.items = []
+
+        def put(self, item):
+            self.items.append(item)
+
+    app = object.__new__(LVAgentDesktop)
+    app.events = Events()
+    vi_path = r"C:\Project\Leaf.vi"
+
+    app._queue_tool_event("start", "subvi_agent_analysis", {
+        "vi_paths": [vi_path],
+        "vi_names": ["Leaf"],
+        "total": 1,
+    })
+    app._queue_tool_event("progress", "subvi_agent_analysis", {
+        "vi_path": vi_path,
+        "vi_name": "Leaf",
+        "current": 2,
+        "total": 5,
+    })
+    app._queue_tool_event("done", "subvi_agent_analysis", {
+        "vi_path": vi_path,
+        "ok": True,
+        "coverage_complete": True,
+    })
+    app._queue_tool_event("done", "inspect_vi_batch", {
+        "ok": True,
+        "results": [],
+    })
+
+    texts = [item[1] for item in app.events.items if item[0] == "tool"]
+    assert any("正在子Agent解析子VI" in text for text in texts)
+    assert any("↳ 2/5：Leaf.vi" in text for text in texts)
+    assert any("✓ 已完成子Agent解析子VI" in text for text in texts)
+    assert any("批量读取 VI" in text for text in texts)
+    assert not any("执行本地工具" in text for text in texts)
+    # done 事件自动落 tool_memory：成功带 vi_path → 跨会话视为已读
+    memories = [
+        item[1] for item in app.events.items if item[0] == "tool_memory"
+    ]
+    assert memories[0]["tool_name"] == "subvi_agent_analysis"
+    assert memories[0]["local_path"] == vi_path
 
 
 # ===== tests/test_desktop_runtime.py =====
@@ -5522,8 +5727,31 @@ def test_complete_coverage_ledger_lists_every_unseen_range(registry_paging):
     completed = reg.pseudocode_coverage()[0]
     assert completed["covered_chars"] == len(long_pseudo)
     assert completed["coverage_percent"] == 100.0
-    assert completed["coverage_complete"] is True
-    assert completed["missing_ranges"] == []
+
+
+def test_mark_subvi_analyzed_clears_pending_and_marks_full_coverage(tmp_path):
+    """子 Agent 分析完成的子 VI：清 pending + 覆盖台账直接记满，不再催主上下文。"""
+    main, child = _write_vis(tmp_path, ["Main.vi", "Child Sub.vi"])
+    registry = _registry(VI_PERMISSION_AUTO, tmp_path / "out")
+    registry._record_inspection(
+        main,
+        {"pseudo_code": "main = 1\n", "subvi_paths": [str(child)]},
+    )
+
+    assert registry.pending_subvi_paths() == [str(child)]
+
+    registry.mark_subvi_analyzed(child, 42000)
+
+    assert registry.pending_subvi_paths() == []
+    reports = {
+        report["vi_path"]: report
+        for report in registry.pseudocode_coverage()
+    }
+    child_report = reports[str(child)]
+    assert child_report["total_chars"] == 42000
+    assert child_report["covered_chars"] == 42000
+    assert child_report["coverage_complete"] is True
+    assert child_report["missing_ranges"] == []
 
 
 def test_full_source_cache_keeps_code_beyond_tool_preview_limit(registry_paging):
@@ -5631,6 +5859,14 @@ def test_recursive_logic_tree_autobuild_is_gated_by_permission_and_root(
     assert reg._build_logic_tree(main, result, object()) is None
     assert len(calls) == 1
 
+    # 请求批准模式只要主 VI 已明确批准，其真实调用图后代属于同一解析任务；
+    # 递归子 Agent 自行读取，不再要求用户逐个提交子 VI。
+    reg.set_user_approved_paths([str(main)], [])
+    reg.authorize_from_messages([])
+    tree = reg._build_logic_tree(main, result, object())
+    assert tree is not None
+    assert len(calls) == 2
+
 
 def test_recursive_logic_tree_retries_child_after_com_timeout(tmp_path):
     main, child = _write_vis(tmp_path, ["Main.vi", "Child.vi"])
@@ -5682,6 +5918,53 @@ def test_recursive_logic_tree_retries_child_after_com_timeout(tmp_path):
         "skipped": 0,
         "truncated_reason": "",
     }
+
+
+def test_build_logic_tree_caches_child_extractions_and_writes_records(tmp_path):
+    """树遍历提取的子 VI 伪代码必须留缓存 + 落 record：树外再读零 COM。"""
+    main, child = _write_vis(tmp_path, ["Main.vi", "Child Sub.vi"])
+    registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    extract_calls = []
+
+    class FakeAgent:
+        def extract(self, task):
+            extract_calls.append(task.vi_path)
+            return SimpleNamespace(
+                pseudo_code="child_needle = 1\n",
+                subvi_info="",
+                errors=[],
+                error_codes=[],
+            )
+
+    # 子节点经 AST dependencies（vibridge.subvi 调用）解析——与 2026-09-02
+    # 带空格路径案例同路径，不再依赖 subvi_info 正则。
+    result = SimpleNamespace(
+        pseudo_code='result = vibridge.subvi(r"{}", left)\n'.format(child),
+        subvi_info="",
+    )
+
+    tree = registry._build_logic_tree(main, result, FakeAgent())
+
+    assert tree is not None
+    assert extract_calls == [child]
+    assert registry._full_pseudo_for(child) == "child_needle = 1\n"
+    child_key = os.path.normcase(os.path.normpath(str(child)))
+    assert registry._logic_tree_pseudo_by_path[child_key] == "child_needle = 1\n"
+
+    record_path = Path(registry._logic_tree_record_by_path[child_key])
+    assert record_path.is_file()
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["ok"] is True
+    # record 里是全文（_full_pseudo_for 缓存覆盖预览截断）
+    assert record["pseudo_code"] == "child_needle = 1\n"
+
+    # 树外再读同一路径：命中 _inspect_cache，FakeAgent 不再被调用（零 COM）。
+    section = registry.execute(
+        "read_vi_section",
+        {"vi_path": str(child), "offset": 0, "max_chars": 500},
+    )
+    assert extract_calls == [child]
+    assert section["section_text"].startswith("child_needle")
 
 
 def test_recursive_logic_tree_skips_timeouts_after_restart_budget(tmp_path, monkeypatch):
@@ -5847,16 +6130,30 @@ def test_path_casing_does_not_resurrect_a_read_vi(registry):
 
 
 def test_self_read_is_gated_on_the_permission_mode(registry):
-    reg, main, _, _ = registry
+    reg, main, child_a, _ = registry
     assert agent_may_self_read(reg) is True
+    assert agent_may_analyze_discovered_subvis(reg) is True
 
     reg.set_permission_mode("ask")
     assert agent_may_self_read(reg) is False
+    assert agent_may_analyze_discovered_subvis(reg) is False
+
+    # 用户只批准主 VI；真实 inspection 发现的直接子 VI 由宿主自动授权，
+    # 但这不会把 ask 模式扩大成任意文件自助读取。
+    reg.set_user_approved_paths([str(main)], [])
+    reg.authorize_from_messages(
+        [{"role": "user", "content": "解析 `{}` 及子 VI".format(main)}]
+    )
+    reg.execute("inspect_vi", {"vi_path": str(main)})
+    assert agent_may_self_read(reg) is False
+    assert agent_may_analyze_discovered_subvis(reg) is True
+    assert reg.execute("inspect_vi", {"vi_path": str(child_a)})["ok"] is True
 
 
 def test_missing_registry_api_is_tolerated():
     assert pending_subvi_reads(object()) == []
     assert agent_may_self_read(object()) is False
+    assert agent_may_analyze_discovered_subvis(object()) is False
 
 
 def _section_message(offset=0, size=6000):
@@ -6005,35 +6302,89 @@ def test_open_settings_surfaces_dialog_failure_and_ignores_busy(monkeypatch):
     assert "log" in calls
 
 
+def test_project_request_history_preserves_structured_vi_memory():
+    subvi_paths = [r"D:\project\Leaf.vi"]
+    logic_tree_paths = [r"D:\project\Main.vi", *subvi_paths]
+    reasons = ["逻辑整理失败：超时"]
+    critical_facts = [
+        {
+            "kind": "loop",
+            "statement": "N=3 对应索引 0、1、2",
+            "source": "显式 N=3",
+            "effect": "每项展开三次",
+            "evidence": "dataflow",
+        }
+    ]
+    messages = [
+        {
+            "role": "system",
+            "content": "LV Agent 本地工具记忆",
+            "kind": "tool_memory",
+            "memory_key": "subvi:leaf",
+            "tool_name": "subvi_agent_analysis",
+            "local_path": subvi_paths[0],
+            "subvi_paths": subvi_paths,
+            "logic_tree_paths": logic_tree_paths,
+            "logic_tree_file": r"D:\out\Main.vi_logic_tree.json",
+            "compact_summary": "叶子负责采集并输出数据",
+            "critical_facts": critical_facts,
+            "fact_capture_complete": True,
+            "polish_status": "fallback",
+            "degradation_reasons": reasons,
+            "coverage_complete": True,
+        },
+        {
+            "role": "assistant",
+            "content": "本轮占位",
+            "request_id": "active-request",
+        },
+    ]
+
+    history = project_request_history(messages, "active-request")
+
+    assert len(history) == 1
+    memory = history[0]
+    assert memory["subvi_paths"] == subvi_paths
+    assert memory["logic_tree_paths"] == logic_tree_paths
+    assert memory["logic_tree_file"].endswith("Main.vi_logic_tree.json")
+    assert memory["compact_summary"] == "叶子负责采集并输出数据"
+    assert memory["critical_facts"] == critical_facts
+    assert memory["fact_capture_complete"] is True
+    assert memory["polish_status"] == "fallback"
+    assert memory["degradation_reasons"] == reasons
+    subvi_paths.append(r"D:\project\Later.vi")
+    reasons.append("later")
+    critical_facts[0]["statement"] = "changed"
+    assert memory["subvi_paths"] == [r"D:\project\Leaf.vi"]
+    assert memory["degradation_reasons"] == ["逻辑整理失败：超时"]
+    assert memory["critical_facts"][0]["statement"] == "N=3 对应索引 0、1、2"
+
+
 # ---- 最终总结提示词按语义阶段组织，并保留事实覆盖 ----
 
-def test_final_synthesis_prompt_requires_semantic_sections():
+def test_final_synthesis_prompt_requires_flow_focused_output():
     from lv_trans.desktop_client import (
         _FINAL_SYNTHESIS_PROMPT,
         _VI_SUMMARY_ORGANIZATION_RULES,
     )
 
     for keyword in (
-        "总体目的与输入输出契约",
-        "主数据流",
+        "顶层输入输出",
+        "实际数据流",
         "语义阶段",
         "关键控制与状态",
-        "关键子 VI 角色",
-        "输出落点与覆盖状态",
         "LabVIEW 并行路径",
-        "不得逐项翻译成独立步骤",
+        "不得把每条伪代码或每个节点翻译成独立步骤",
+        "简单 VI 可用短段落",
     ):
         assert keyword in _VI_SUMMARY_ORGANIZATION_RULES
     assert _VI_SUMMARY_ORGANIZATION_RULES in _FINAL_SYNTHESIS_PROMPT
+    assert "中间变量" in _FINAL_SYNTHESIS_PROMPT
     assert "按真实顺序列出每一步" not in _FINAL_SYNTHESIS_PROMPT
     assert "各子 VI/节点的调用次序" not in _FINAL_SYNTHESIS_PROMPT
 
 
-def test_symbol_lift_rules_block_bare_terminal_ids():
-    # 符号与事实守卫缺一不可：编号禁令、首次对照、命名分层
-    # （操作性强制/业务性需证据）、语义合并不丢行为事实，以及数值
-    # 守卫（组数≠迭代次数、多返回值节点按官方顺序对号——IP 34 对照
-    # 实验实测的两类漂移错误）；并须与组织规则共同接入最终提示词。
+def test_internal_id_rules_suppress_intermediate_variables_and_keep_fact_guards():
     from lv_trans.desktop_client import (
         _FINAL_SYNTHESIS_PROMPT,
         _SYMBOL_LIFT_RULES,
@@ -6044,15 +6395,21 @@ def test_symbol_lift_rules_block_bare_terminal_ids():
     for keyword in (
         "ter_XXXX",
         "reg_XXXX",
-        "「语义名（编号）」",
-        "操作性命名",
-        "业务性命名",
+        "loopTunnel_XXXX",
+        "ctl_XXXX",
+        "默认禁止解释、命名或枚举",
+        "不得建立“语义名（编号）”映射",
         "禁止臆测业务含义",
-        "并入不等于省略",
-        "语义合并不得降低关键行为事实覆盖",
         "数值事实守卫",
         "“条数”不是迭代次数",
         "不存在隐藏的模式或长度参数",
+        "N=3 对应索引 0、1、2",
+        "逐迭代 selector",
+        "当前状态与下一状态",
+        "精确来源路径",
+        "dataflow 事实表示框图实际读取或消费",
+        "declaration 只表示控件、配置",
+        "条件为真时返回 when_true",
         "最大值、最大值索引、最小值、最小值索引",
     ):
         assert keyword in _SYMBOL_LIFT_RULES

@@ -120,3 +120,60 @@ def test_recursive_parse_skips_missing_extraction_and_continues_siblings(tmp_pat
     assert nodes["Left.vi"].status == AgentStatus.SKIPPED.value
     assert nodes["Left.vi"].skipped_reason == "missing_extraction"
     assert nodes["Right.vi"].status == AgentStatus.SUCCEEDED.value
+
+
+def test_resolve_callees_merges_parse_dependencies_with_spaces(tmp_path: Path):
+    """回归：subvi_info 解析不出时，AST 依赖必须兜底进子节点遍历。
+
+    2026-09-02 Mapping_Trans 案例：根 VI 解析结果的 dependencies 里有
+    4 个带空格的完整路径，但 _resolve_callees 只信 subvi_info 正则，
+    树只长出根节点（total=1, resolved_children=[]）。
+    """
+
+    project = tmp_path / "Download model"
+    project.mkdir()
+    main = _make_vi(project, "Main.vi")
+    child = _make_vi(project, "Child Sub.vi")
+    main_pseudo = 'result = vibridge.subvi(r"{}", left, right)\n'.format(child)
+    request = RecursiveParseRequest(
+        main_vi_path=str(main),
+        project_root=project,
+        run_id="recursive-test",
+        pseudo_by_path={str(main): main_pseudo, str(child): PSEUDO},
+        # subvi_info 完全不含路径：子节点只能来自 AST dependencies。
+        subvi_by_path={str(main): "无引用文本", str(child): ""},
+    )
+
+    tree = RecursiveParseCoordinator(tmp_path / "agent-output").parse_recursively(request)
+
+    nodes = {Path(node.vi_path).name: node for node in tree.nodes_by_path.values()}
+    assert set(nodes) == {"Main.vi", "Child Sub.vi"}
+    assert nodes["Child Sub.vi"].depth == 1
+    assert str(child) in nodes["Main.vi"].resolved_children
+    assert nodes["Child Sub.vi"].status == AgentStatus.SUCCEEDED.value
+
+
+def test_recursive_parse_resolves_children_outside_project_root(tmp_path: Path):
+    """跨目录子 VI 不在 project_root 索引内，只能靠依赖直连解析。"""
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    external = tmp_path / "StarSim FPGA"
+    external.mkdir()
+    main = _make_vi(project, "Main.vi")
+    child = _make_vi(external, "External Child.vi")
+    main_pseudo = 'result = vibridge.subvi(r"{}", left, right)\n'.format(child)
+    request = RecursiveParseRequest(
+        main_vi_path=str(main),
+        project_root=project,
+        run_id="recursive-test",
+        pseudo_by_path={str(main): main_pseudo, str(child): PSEUDO},
+        subvi_by_path={str(main): "", str(child): ""},
+    )
+
+    tree = RecursiveParseCoordinator(tmp_path / "agent-output").parse_recursively(request)
+
+    nodes = {Path(node.vi_path).name: node for node in tree.nodes_by_path.values()}
+    assert set(nodes) == {"Main.vi", "External Child.vi"}
+    assert nodes["External Child.vi"].depth == 1
+    assert nodes["External Child.vi"].status == AgentStatus.SUCCEEDED.value

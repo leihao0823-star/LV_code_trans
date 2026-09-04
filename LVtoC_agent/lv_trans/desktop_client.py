@@ -34,6 +34,11 @@ from .desktop_tools import (
 )
 from .common.logger import log_event
 from .desktop_secrets import protect_secret, unprotect_secret
+from .desktop_subvi_analysis import (
+    ChildAnalysisSummary,
+    SubVIAnalysisJob,
+    SubVIAnalysisRunner,
+)
 from lv_trans.llm.contracts import (
     EffortLevel,
     ProviderType,
@@ -45,9 +50,9 @@ from lv_trans.llm.secrets import get_secret_store
 
 DEFAULT_SYSTEM_PROMPT = """你是 LV Agent，一个面向 LabVIEW 工程师的 VI 分析与转换助手。
 你帮助用户理解 VI 数据流；仅在用户明确要求时，才把 VI 迁移为 Python 或 C。
-回答时优先保持 LabVIEW 的类型、执行顺序、循环、移位寄存器、状态机和错误线语义。
-当用户要求“整理/解析代码逻辑”时，回答必须是面向过程的详尽说明——按顺序的执行流程、关键数据流、
-每个 Case/For/While 的控制结构、各子 VI 的角色——而不是控件/簇字段清单或“详见伪代码”式的概述。
+回答时优先保持 LabVIEW 的类型、数据依赖、并行执行、循环、移位寄存器、状态机和错误线语义。
+当用户要求“整理/解析代码逻辑”时，围绕产生顶层输出或外部副作用的主要数据流，以及会改变路径、状态或
+结果的控制逻辑作答；允许说明顶层输入/输出接口，但不要解释中间变量、内部接线或提取器生成的编号。
 桌面宿主提供 inspect_vi、convert_vi、inspect_vi_folder、convert_vi_folder，以及按路径列表批量处理的
 inspect_vi_batch、convert_vi_batch 本地工具。用户给出本地 .vi 路径后，
 桌面端会先请求本地文件访问审批；只有用户批准后才能调用工具。回答 VI 内部逻辑前必须先调用 inspect_vi。
@@ -61,8 +66,10 @@ inspect_vi_batch、convert_vi_batch 本地工具。用户给出本地 .vi 路径
 每个 VI 全文落盘并附 pseudo_outline）；模型仍逐个分析每个 VI，不要把多个 VI 的逻辑混为一谈。
 工具结果是本地事实，应明确区分成功、降级和错误状态。不要声称无法访问已经由工具授权的路径，
 也不要假装读取或运行用户没有明确提供或未批准访问的 VI。工具记忆中的 subvi_paths 是主 VI
-解析得到的直接依赖关系；读取子 VI 时必须逐字使用其中的真实绝对路径，禁止把文件名拼到主 VI
-目录或搜索结果目录。不要把名称相近的 VI 当作同一个文件，也不要把直接依赖误称为完整递归依赖。
+解析得到的直接依赖关系；已获宿主授权的子 VI 必须由 Agent 自行读取、独立分析并向上汇总，不能
+要求用户补交子 VI 代码或解释其内部数组追加、拼接、编码逻辑。读取时必须逐字使用真实绝对路径，
+禁止把文件名拼到主 VI 目录或搜索结果目录。不要把名称相近的 VI 当作同一个文件，也不要把直接
+依赖误称为完整递归依赖。
 读取子 VI 内部内容是否需要用户批准，以本轮访问策略为准。生成源码已写入本地产物时，引用文件路径并总结，
 不要在对话中重复输出整份源码或整段伪代码；但用户在本轮明确要求“直接输出完整源码/完整伪代码”时，
 必须在对话中完整输出，不得只给路径或摘要。
@@ -82,7 +89,7 @@ TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 严格按用户当前一轮的意图行动：“解析、读取、检查、解释、说明”只能检查 VI，不能转换。
 仅当当前一轮明确要求转换并明确指定 Python 或 C 时才允许使用转换工具；未指定目标语言时先询问，不能自行选择。
 不得把文件名、路径文本或历史轮次中的转换要求当作当前转换授权。
-多 VI 结果逐个说明；引用本地产物路径，不复述完整源码或整段伪代码——但主 VI 的代码逻辑总结必须详尽（执行顺序、数据流、控制结构、子 VI 角色），“简洁”不适用于此。用户在本轮明确要求在对话中直接输出完整源码/完整伪代码时，必须完整输出，不得降级为只给路径或摘要。
+多 VI 结果先由隔离分析整理为紧凑逻辑，再围绕主 VI 的实际流程进行整合；不要按文件、控件或节点机械堆叠。默认不复述完整源码、整段伪代码、中间变量、内部接线或提取器编号。用户在本轮明确要求在对话中直接输出完整源码/完整伪代码时，必须完整输出，不得降级为只给路径或摘要。
 批量总结中每个 VI 的状态必须严格依据其工具结果字段，严禁主观改判：ok=false 或 pseudo_chars=0 ⇒ “失败”；ok=true 且 degraded=true ⇒ “降级”；ok=true 且 degraded=false ⇒ “成功”。不得把 ok=false 的 VI 标为成功或降级。任何汇总计数（成功/降级/失败数）必须直接采用任务元数据中的 succeeded/degraded_files/failed，不得自行清点或推断；ok=false 且标注 skipped_due_to_labview_instability 的 VI 计为“因 LabVIEW 不稳定跳过”。
 inspect_vi 返回的 pseudo_code 只是开头预览，字段 chars 是全文长度；pseudo_outline 是全文的
 索引，每项 o=字符偏移、k=类型(control/indicator/field/subvi/poly_subvi/case/forloop/whileloop)、
@@ -102,7 +109,9 @@ read_vi_section 是内部读取步骤；不要在给用户的内容中展示工�
 VI_ACCESS_INSTRUCTIONS = {
     "ask": (
         "本轮访问策略为“请求批准”：只能读取宿主已授权的 VI。"
-        "需要读取其他 VI 时，向用户说明原因并请他提供路径或批准，不得自行调用工具。"
+        "已批准 VI 通过真实依赖关系发现的子 VI 属于同一解析任务，宿主会按父子关系再次校验；"
+        "发现后应直接读取和分析，不要要求用户再次提供子 VI 路径、批准或解释内部代码。"
+        "只有与已批准 VI 无真实依赖关系的其他文件才需要另行批准。"
     ),
     "auto": (
         "本轮访问策略为“替我审批”：你对本地 VI 的读取申请由宿主自动同意，无需再向用户请求批准。"
@@ -209,9 +218,28 @@ def _coverage_final_prompt(
 
 
 def agent_may_self_read(tool_registry: Any) -> bool:
-    """Whether this conversation's policy lets the agent start reads itself."""
+    """Whether this conversation's policy lets the agent start arbitrary reads."""
 
     return str(getattr(tool_registry, "permission_mode", "ask")) in {"auto", "full"}
+
+
+def agent_may_analyze_discovered_subvis(tool_registry: Any) -> bool:
+    """Whether trusted discovered subVIs may be analyzed without user follow-up.
+
+    Ask mode remains safe because the registry only returns true for a real
+    parent→child edge below an already approved VI, and tool execution validates
+    the exact path again.  Missing/third-party registries stay deny-by-default.
+    """
+
+    if agent_may_self_read(tool_registry):
+        return True
+    checker = getattr(tool_registry, "may_analyze_discovered_subvis", None)
+    if not callable(checker):
+        return False
+    try:
+        return bool(checker())
+    except Exception:
+        return False
 
 
 def pending_subvi_reads(
@@ -274,8 +302,165 @@ def _pending_read_prompt(pending: List[str]) -> str:
         names += " 等 {} 个".format(len(pending))
     return (
         "还有未解析的子 VI：{}。若回答需要它们的内部逻辑，现在直接调用 inspect_vi 读取"
-        "（本轮策略已允许，无需再申请）；确实不需要就直接给出结论，不要停下来等我催。"
+        "（宿主已按真实父子依赖放行，无需再向用户申请或索要代码）。子 VI 内部的数组追加、"
+        "拼接或编码必须自行解析；确实不影响当前结论时才能省略，不要把补充分析转交用户。"
     ).format(names)
+
+
+_DIGEST_INTERNAL_ID_RE = re.compile(
+    r"\b(?:ter|reg|loopTunnel|ctl)_[A-Za-z0-9_]+\b"
+)
+
+
+def _clean_digest_text(value: object, limit: int = 480) -> str:
+    """Bound model-visible facts and remove extractor-generated identifiers."""
+
+    text = _DIGEST_INTERNAL_ID_RE.sub("", str(value or ""))
+    text = re.sub(r"[ \t]{2,}", " ", text).strip(" \t,，;；:：()（）")
+    return text[:limit]
+
+
+def _critical_fact_lines(raw_facts: object, limit: int = 2400) -> List[str]:
+    """Render complete critical facts, preserving provenance within a budget."""
+
+    if not isinstance(raw_facts, list):
+        return []
+    lines: List[str] = []
+    used = 0
+    for raw in raw_facts[:16]:
+        if not isinstance(raw, dict):
+            continue
+        evidence = str(raw.get("evidence") or "").strip().lower()
+        if evidence not in {"dataflow", "declaration"}:
+            continue
+        statement = _clean_digest_text(raw.get("statement"))
+        if not statement:
+            continue
+        source = _clean_digest_text(raw.get("source")) or "未单独命名"
+        effect = _clean_digest_text(raw.get("effect")) or "见事实描述"
+        evidence_label = "框图数据流" if evidence == "dataflow" else "配置声明"
+        line = "  - [{}] {}；来源：{}；作用：{}".format(
+            evidence_label,
+            statement,
+            source,
+            effect,
+        )
+        addition = len(line) + (1 if lines else 0)
+        if used + addition > limit:
+            break
+        lines.append(line)
+        used += addition
+    return lines
+
+
+def _final_synthesis_message(base_prompt: str, subvi_digest: str) -> str:
+    """把子 Agent fan-in 摘要（主 VI + 子 VI）拼进最终综合提示。"""
+
+    if not subvi_digest:
+        return base_prompt
+    return (
+        base_prompt
+        + "\n\n[已完成的 VI 独立整理结果]\n"
+        "下列条目仅代表本轮实际成功或降级完成的 VI；未列出的失败、跳过、未读取或环截断"
+        "节点不得推断内部行为。请使用精简逻辑整合主 VI 的实际流程，并逐项保留所给关键事实"
+        "中的来源、精确数值、循环边界、selector/状态迁移及作用；配置声明只能表述为声明，"
+        "不能改写成实际数据流驱动。不要扩写为中间变量、内部接线或逐节点说明。\n"
+        + subvi_digest
+    )
+
+
+def _latest_logic_tree_file(messages: Iterable[Dict[str, object]]) -> str:
+    """最近一次确定性递归逻辑树的 JSON 产物路径（无树返回空串）。"""
+
+    for message in reversed(list(messages)):
+        if not isinstance(message, dict) or message.get("kind") != "tool_memory":
+            continue
+        tree_file = str(message.get("logic_tree_file") or "").strip()
+        if tree_file:
+            return tree_file
+    return ""
+
+
+def _logic_tree_child_nodes(tree_file: str) -> List[Dict[str, Any]]:
+    """树 JSON 里 depth>0 且解析成功的子节点（主 VI 仍由主上下文自己读）。"""
+
+    try:
+        data = json.loads(Path(tree_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    nodes = data.get("nodes_by_path") if isinstance(data, dict) else None
+    if not isinstance(nodes, dict):
+        return []
+    children: List[Dict[str, Any]] = []
+    for node in nodes.values():
+        if not isinstance(node, dict):
+            continue
+        path = str(node.get("vi_path") or "").strip()
+        try:
+            depth = int(node.get("depth") or 0)
+        except (TypeError, ValueError):
+            depth = 0
+        if not path or depth <= 0:
+            continue
+        if str(node.get("status") or "") not in {"succeeded", "degraded"}:
+            continue
+        children.append(node)
+    return children
+
+
+def _subvi_analyzed_keys(messages: Iterable[Dict[str, object]]) -> set:
+    """已由子 Agent 独立分析过的路径键（其 tool_memory.local_path）。"""
+
+    keys = set()
+    for message in messages:
+        if not isinstance(message, dict) or message.get("kind") != "tool_memory":
+            continue
+        if str(message.get("tool_name") or "") != "subvi_agent_analysis":
+            continue
+        local_path = str(message.get("local_path") or "").strip()
+        if local_path:
+            keys.add(os.path.normcase(os.path.normpath(local_path)))
+    return keys
+
+
+def _logic_tree_root_node(tree_file: str) -> Dict[str, Any]:
+    """树 JSON 里 depth==0 的根节点（主 VI）；无树/无根返回空 dict。"""
+
+    try:
+        data = json.loads(Path(tree_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    nodes = data.get("nodes_by_path") if isinstance(data, dict) else None
+    if not isinstance(nodes, dict):
+        return {}
+    for node in nodes.values():
+        if not isinstance(node, dict):
+            continue
+        try:
+            depth = int(node.get("depth") or 0)
+        except (TypeError, ValueError):
+            depth = 0
+        if depth == 0 and str(node.get("status") or "") in {
+            "succeeded",
+            "degraded",
+        }:
+            return node
+    return {}
+
+
+def _latest_inspected_vi_path(messages: Iterable[Dict[str, object]]) -> str:
+    """最近一次读取过（tool_memory.local_path）的 VI：无树时的主 VI 候选。"""
+
+    for message in reversed(list(messages)):
+        if not isinstance(message, dict) or message.get("kind") != "tool_memory":
+            continue
+        if str(message.get("tool_name") or "") == "subvi_agent_analysis":
+            # 子分析记忆的 local_path 可能是任意子 VI，不能当主 VI 候选。
+            continue
+        local_path = str(message.get("local_path") or "").strip()
+        if local_path.lower().endswith(".vi"):
+            return local_path
+    return ""
 
 
 def announces_pending_tool_work(text: str) -> bool:
@@ -332,59 +517,50 @@ _LENGTH_CONTINUATION_CONTEXT_RESERVE = 4000
 # 串行调用。最终正文应以工程目的和语义阶段为骨架，仅在影响输出、状态或控制路径时展开细节。
 _VI_SUMMARY_ORGANIZATION_RULES = (
     "总结组织规则（最终总结必须遵守）：\n"
-    "- 总体目的与输入输出契约：先概括 VI 接收哪些主要输入、完成什么操作性处理、形成哪些"
-    "主要输出或副作用；不要把面板共存但未参与主流程的控件/簇字段逐项抄成清单。\n"
-    "- 主数据流：按数据依赖和处理目的归并为语义阶段，每个阶段说明“输入来源 → 关键变换 → "
-    "输出或回写去向”；无独立工程含义的端子、节点和伪代码语句不得逐项翻译成独立步骤。\n"
+    "- 顶层输入输出：允许简要说明主 VI 接收的主要输入以及形成的主要输出或外部副作用；"
+    "不要把未参与主流程的控件、簇字段或端子抄成清单。\n"
+    "- 实际数据流：按数据依赖和处理目的归并为少量语义阶段，说明输入来源、关键变换和"
+    "输出/回写去向；不得把每条伪代码或每个节点翻译成独立步骤。\n"
     "- LabVIEW 并行路径按并行、汇合和依赖关系说明；只有存在真实数据依赖时才描述先后，"
-    "不得把框图节点顺序臆造成统一的串行执行次序。\n"
-    "- 关键控制与状态：只展开会改变结果或路径的 Case、For、While、自动索引、移位寄存器、"
-    "错误或降级路径，同时保留选择条件、循环边界、反馈值和最终回写。\n"
-    "- 关键子 VI 角色：说明子 VI 在当前语义阶段负责什么、主要输入从哪里来、结果送到哪里；"
-    "不按调用节点逐项复述。\n"
-    "- 输出落点与覆盖状态：说明最终输出如何形成，并区分已完整读取、仅有确定性逻辑树/子 Agent "
-    "摘要和仍有未读区间的 VI；未读部分只标区间，不推断内部行为。"
+    "不得把框图或提取节点顺序臆造成统一串行流程。\n"
+    "- 关键控制与状态：只展开会改变路径、状态、结果或外部作用的 Case、For、While、"
+    "自动索引、移位寄存器及错误/降级路径，并保留有事实依据的条件、边界和回写。\n"
+    "- 子 VI 按其对当前语义阶段的实际作用整合，不按文件或调用节点逐项堆叠；简单 VI 可用"
+    "短段落，确有多个独立阶段时才使用少量 Markdown 小标题。\n"
+    "- 仅在存在未读、失败或降级时说明覆盖状态；未读部分只报告范围，不推断内部行为。"
 )
 
-# 符号层：伪代码用 ter_/reg_/loopTunnel_/ctl_ 等提取器编号命名中间接线端；不加约束时
-# 模型会把编号原样搬进正文，输出读起来像 IR 转储。规则要求首次出现建立「语义名（编号）」
-# 对照、此后只用语义名；语义名必须可由已读伪代码推导（操作性命名强制、业务性命名需有
-# label/常量/注释支撑），防止润色演变成业务臆测。
-# 数值层：实测（IP 34 对照实验，2026-08）发现单轮长伪代码解析存在漂移型事实错误——
-# 把“三组通道”误当迭代次数、把 Array Max & Min 的返回值臆测成索引；这些数值都能从
-# 伪代码直接读出，必须接地到原文而不是靠结构直觉。
+# 提取器编号和中间接线不是用户面对的工程逻辑。最终正文默认完全抑制这些实现细节；
+# 仅当用户明确要求伪代码/产物定位时，才可把它们作为回查线索而非逻辑主体。
+# 数值事实守卫保留对长伪代码采样漂移的具体反例。
 _SYMBOL_LIFT_RULES = (
-    "符号命名与事实接地规则（最终总结必须遵守）：\n"
-    "- 伪代码中的 ter_XXXX / reg_XXXX / loopTunnel_XXXX / ctl_XXXX 是提取器生成的内部"
-    "接线端编号，不是 LabVIEW 工程词汇；正文禁止裸用编号指代数据。\n"
-    "- 每根关键线只在首次出现时用「语义名（编号）」建立一次对照，例如"
-    "“init_head 输出数组（ter_2764）”，此后一律只用语义名；面板控件、簇字段、"
-    "子 VI 一律用其 label 原名，不加 ctl_/ter_ 前缀。\n"
-    "- 语义名按该线的来源与去向起，分两层：操作性命名（来自哪个控件/常量/子 VI 输出、"
-    "经过什么操作、送往哪里，如“IP Index 第 1 段，偏移 0–17”“累计结果移位寄存器”）"
-    "必须给出；业务性命名仅当伪代码中的 label、常量名或注释直接支撑时才允许，"
-    "无依据时改用位置性描述（如“偏移 18–35 的子数组”），禁止臆测业务含义。\n"
-    "- 无独立语义的临时中间量并入所在语义阶段，不单独点名；但并入不等于省略——"
-    "该量中会改变输出、状态或控制路径的计算与去向仍要交代清楚。\n"
-    "- 语义合并不得降低关键行为事实覆盖，也不与“禁止推断未读内容”冲突：命名的对象是"
-    "已读伪代码中的事实；仅当需要标注未读区间、供回查记录文件时才可出现编号，"
-    "且必须带语义名。\n"
-    "- 数值事实守卫：循环迭代次数、数组长度、偏移量等可直接读出的数值必须以伪代码"
-    "原文为准——自动索引 For 循环中多条并行送入的索引数组各长 L 时，循环迭代 L 次"
-    "（每轮同时取各数组的第 i 个元素），索引数组的“条数”不是迭代次数；"
-    "viarray.build_array(a, b, c) 等调用的每个参数都是元素或输入值"
-    "（如 build_array(3,0,x) 的结果即 [3,0,x]），不存在隐藏的模式或长度参数，"
-    "禁止把首参臆测为模式；Array Max & Min 等多返回值节点按 LabVIEW 官方返回顺序"
-    "对号（最大值、最大值索引、最小值、最小值索引），禁止臆测各返回线的含义。"
+    "中间量抑制与事实接地规则（最终总结必须遵守）：\n"
+    "- 默认禁止解释、命名或枚举 ter_XXXX / reg_XXXX / loopTunnel_XXXX / ctl_XXXX 等"
+    "提取器内部编号、内部接线和无独立意义的临时变量；不得建立“语义名（编号）”映射。\n"
+    "- 只有用户明确要求定位伪代码或本地产物时，才可把内部编号作为回查信息；即使如此也"
+    "不得让编号取代实际功能、数据流和控制逻辑。\n"
+    "- 语义合并不得丢失会改变输出、状态、控制路径或外部作用的计算与去向；业务含义只有"
+    "在 label、常量名、注释或已读子 VI 逻辑直接支撑时才可陈述，禁止臆测业务含义。删除"
+    "内部编号后仍须保留计数器、selector、累加器、当前状态与下一状态等语义角色。\n"
+    "- 关键值即使只经传递决定数组容量、通道编号、起始偏移、循环边界、分支或下一状态，"
+    "也必须保留精确来源路径、数值和作用；For 的次数需说明来自显式 N、自动索引长度还是"
+    "停止条件。N=3 对应索引 0、1、2，逐迭代 selector 或状态变化不得压成模糊表述。\n"
+    "- dataflow 事实表示框图实际读取或消费，可描述因果作用；declaration 只表示控件、配置"
+    "字段或默认值存在，不得写成当前路径的驱动条件。\n"
+    "- 数值事实守卫：自动索引 For 循环中多条并行索引数组各长 L 时，循环迭代 L 次，索引"
+    "数组的“条数”不是迭代次数；viarray.build_array(a, b, c) 的每个参数都是元素或输入值，"
+    "不存在隐藏的模式或长度参数；vilogic.Select(condition, when_true, when_false) 条件为真"
+    "时返回 when_true，否则返回 when_false；Array Max & Min 的官方输出顺序是最大值、"
+    "最大值索引、最小值、最小值索引，禁止根据结构直觉改判。"
 )
 
 _VI_FINAL_SUMMARY_RULES = _VI_SUMMARY_ORGANIZATION_RULES + "\n\n" + _SYMBOL_LIFT_RULES
 
 _FINAL_SYNTHESIS_PROMPT = (
-    "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI、子 VI 结果和"
-    "全部[覆盖笔记]，给出详尽、清晰、面向工程逻辑的中文总结。不要复述内部读取计划，"
-    "不要用控件/簇字段清单或节点级伪代码翻译代替逻辑说明；分节使用 Markdown 小标题。"
-    "上述禁止推断仅针对未读内容，依据[覆盖笔记]如实陈述已读事实不在此列。\n\n"
+    "内部读取阶段已结束。现在禁止继续调用任何工具；请仅根据已取得的主 VI、子 VI 整理结果"
+    "和全部[覆盖笔记]，直接给出面向工程逻辑的中文结论。正文聚焦顶层接口、实际功能、主要"
+    "数据流以及改变结果的控制/状态逻辑；不要复述读取过程、覆盖清单、中间变量、内部接线、"
+    "提取器编号或节点级伪代码。未读内容不得推断；已读事实可以如实整合。\n\n"
     + _VI_FINAL_SUMMARY_RULES
 )
 
@@ -1226,15 +1402,25 @@ def persisted_tool_memory(
     logic_tree_text = "（无确定性递归逻辑树）"
     if logic_tree_summary:
         logic_tree_text = _trim_middle(logic_tree_summary, min(3000, max(800, max_chars // 2)))
-    compact_limit = max(1200, int(max_chars) - len(relation_text) - len(logic_tree_text) - 520)
+    fact_lines = _critical_fact_lines(result.get("critical_facts"), limit=2200)
+    fact_text = "\n".join(fact_lines) if fact_lines else "（无结构化关键事实）"
+    compact_limit = max(
+        800,
+        int(max_chars)
+        - len(relation_text)
+        - len(logic_tree_text)
+        - len(fact_text)
+        - 620,
+    )
     content = (
         "{}\n"
         "工具：{}\n"
         "路径：{}\n"
         "目标：{}\n"
         "状态：{}\n"
-        "直接子 VI（读取其内容仍需用户审批）：{}\n"
+        "直接子 VI（由 Agent 按本轮策略自行读取；宿主仍校验真实依赖与权限）：{}\n"
         "递归子 VI 逻辑树（由确定性子 Agent 产物提供，未逐段读取原文）：{}\n"
+        "关键事实（配置声明不得当作数据流驱动）：\n{}\n"
         "压缩结果：{}"
     ).format(
         _TOOL_MEMORY_HEADER,
@@ -1244,9 +1430,10 @@ def persisted_tool_memory(
         state,
         relation_text,
         logic_tree_text,
+        fact_text,
         tool_result_text(dict(result), max_chars=compact_limit),
     )
-    return {
+    memory: Dict[str, object] = {
         "role": "system",
         "content": _trim_middle(content, max(1200, int(max_chars))),
         "hidden": True,
@@ -1261,6 +1448,26 @@ def persisted_tool_memory(
         "logic_tree_paths": logic_tree_paths,
         "logic_tree_file": str(logic_tree.get("logic_tree_file") or ""),
     }
+    for key in (
+        "cached",
+        "vi_name",
+        "compact_summary",
+        "critical_facts",
+        "fact_capture_complete",
+        "polish_status",
+        "degradation_reasons",
+        "analysis_file",
+        "coverage_complete",
+        "pseudo_total_chars",
+    ):
+        value = result.get(key)
+        if isinstance(value, list):
+            memory[key] = list(value)
+        elif isinstance(value, dict):
+            memory[key] = dict(value)
+        elif value is not None:
+            memory[key] = value
+    return memory
 
 
 def upsert_persisted_tool_memory(
@@ -1629,6 +1836,40 @@ def _conversation_groups(
     return groups
 
 
+def _compact_tool_memory_content(
+    message: Dict[str, object],
+    limit: int,
+) -> str:
+    """Rebuild oversized tool memory around facts instead of middle-trimming it."""
+
+    chunks = [_TOOL_MEMORY_HEADER]
+    path = _clean_digest_text(message.get("local_path"), limit=600)
+    if path:
+        chunks.append("路径：" + path)
+    fact_lines = _critical_fact_lines(
+        message.get("critical_facts"),
+        limit=max(0, limit - sum(len(chunk) for chunk in chunks) - 60),
+    )
+    if fact_lines:
+        chunks.append("关键事实：\n" + "\n".join(fact_lines))
+    summary_limit = max(0, limit - sum(len(chunk) for chunk in chunks) - 20)
+    summary = _clean_digest_text(
+        message.get("compact_summary"),
+        limit=min(1200, summary_limit),
+    )
+    if summary:
+        chunks.append("精简逻辑：" + summary)
+    kept: List[str] = []
+    used = 0
+    for chunk in chunks:
+        addition = len(chunk) + (1 if kept else 0)
+        if used + addition > limit:
+            continue
+        kept.append(chunk)
+        used += addition
+    return "\n".join(kept)
+
+
 def _memory_snippet(message: Dict[str, object], limit: int = 420) -> str:
     """Extract decisions, paths and outcomes without retaining bulky payloads."""
 
@@ -1663,10 +1904,29 @@ def _memory_snippet(message: Dict[str, object], limit: int = 420) -> str:
         if plain:
             important.append(plain)
     details = "；".join(important)
+    path_text = ""
     if paths:
         unique_paths = list(dict.fromkeys(path.strip() for path in paths))
-        details += "；相关路径：" + "，".join(unique_paths[:4])
-    return _trim_middle(details, limit)
+        path_text = "相关路径：" + "，".join(unique_paths[:4])
+    fact_lines = _critical_fact_lines(message.get("critical_facts"), limit=max(0, limit - 30))
+    chunks: List[str] = []
+    if fact_lines:
+        chunks.append("关键事实：" + "；".join(line.strip(" -") for line in fact_lines))
+    if details:
+        chunks.append(details)
+    if path_text:
+        chunks.append(path_text)
+    kept: List[str] = []
+    used = 0
+    for chunk in chunks:
+        addition = len(chunk) + (1 if kept else 0)
+        if used + addition > limit:
+            continue
+        kept.append(chunk)
+        used += addition
+    if kept:
+        return "；".join(kept)
+    return _trim_middle(details or path_text, limit)
 
 
 def _summarize_omitted_messages(
@@ -1744,7 +2004,13 @@ def _fit_messages_to_budget(
         new_limit = max(220, len(current) - reduction)
         if new_limit >= len(current):
             break
-        messages[index]["content"] = _trim_middle(current, new_limit)
+        if messages[index].get("kind") == "tool_memory":
+            messages[index]["content"] = _compact_tool_memory_content(
+                messages[index],
+                new_limit,
+            )
+        else:
+            messages[index]["content"] = _trim_middle(current, new_limit)
     return messages
 
 
@@ -1830,7 +2096,13 @@ def compact_messages(
                     _safe_tool_json(content),
                     max_chars=per_message,
                 )
-            message["content"] = _trim_middle(content, per_message)
+            if message.get("kind") == "tool_memory" and len(content) > per_message:
+                message["content"] = _compact_tool_memory_content(
+                    message,
+                    per_message,
+                )
+            else:
+                message["content"] = _trim_middle(content, per_message)
         if isinstance(message.get("reasoning_content"), str):
             message["reasoning_content"] = _trim_middle(
                 str(message["reasoning_content"]),
@@ -1862,8 +2134,8 @@ def compact_messages(
         if retained_memories_reversed and retained_memory_size + size > memory_budget:
             break
         if size > memory_budget:
-            memory["content"] = _trim_middle(
-                str(memory.get("content", "")),
+            memory["content"] = _compact_tool_memory_content(
+                memory,
                 max(400, memory_budget - 240),
             )
             size = _context_message_size(memory)
@@ -2946,6 +3218,17 @@ class CompatibleChatClient:
                     "请基于已成功取得的内容作答，并明确标注未读取部分。]"
                 )
 
+        # Fan-out：每个子 VI 一个隔离子 Agent 完整读取，摘要注入最终综合。
+        # ask 模式仅允许已批准父 VI 的真实子节点；宿主仍逐路径校验。
+        subvi_digest = self._run_subvi_analysis_phase(
+            tool_registry,
+            work,
+            stop_event,
+            on_tool,
+            complete_analysis_requested=complete_analysis_requested,
+            execute_turn_tool=execute_turn_tool,
+        )
+
         nudges_used = 0
         executed_any_tool = False
         tool_rounds = 0
@@ -2959,7 +3242,7 @@ class CompatibleChatClient:
         nested_descent = bool(
             complete_analysis_requested
             and not has_logic_tree
-            and agent_may_self_read(tool_registry)
+            and agent_may_analyze_discovered_subvis(tool_registry)
         )
         agent_round_limit = (
             _MAX_NESTED_SUBVI_AGENT_ROUNDS
@@ -2993,6 +3276,7 @@ class CompatibleChatClient:
                 defer_content = bool(
                     local_action_completed
                     or executed_any_tool
+                    or bool(subvi_digest)
                     or (
                         available_tools
                         and (
@@ -3033,6 +3317,16 @@ class CompatibleChatClient:
                 if "HTTP 400" not in str(exc) and "HTTP 422" not in str(exc):
                     raise
                 if local_action_completed:
+                    if subvi_digest:
+                        work.append(
+                            {
+                                "role": "user",
+                                "content": _final_synthesis_message(
+                                    _FINAL_SYNTHESIS_PROMPT,
+                                    subvi_digest,
+                                ),
+                            }
+                        )
                     yield from self.stream(
                         work,
                         stop_event,
@@ -3098,6 +3392,16 @@ class CompatibleChatClient:
                         + "\n\n[LV Agent 桌面宿主已执行文件夹批量转换，以下是工具结果：]\n"
                         + "\n".join(folder_results)
                     )
+                if subvi_digest:
+                    work.append(
+                        {
+                            "role": "user",
+                            "content": _final_synthesis_message(
+                                _FINAL_SYNTHESIS_PROMPT,
+                                subvi_digest,
+                            ),
+                        }
+                    )
                 yield from self.stream(
                     work,
                     stop_event,
@@ -3124,10 +3428,13 @@ class CompatibleChatClient:
                 work.append(
                     {
                         "role": "user",
-                        "content": _coverage_final_prompt(
-                            tool_registry,
-                            complete_analysis_requested,
-                            coverage_notes_pending(),
+                        "content": _final_synthesis_message(
+                            _coverage_final_prompt(
+                                tool_registry,
+                                complete_analysis_requested,
+                                coverage_notes_pending(),
+                            ),
+                            subvi_digest,
                         ),
                     }
                 )
@@ -3182,7 +3489,7 @@ class CompatibleChatClient:
                     else []
                 )
                 coverage_required = bool(coverage_pending) or coverage_notes_pending()
-                structural = bool(pending) and agent_may_self_read(tool_registry)
+                structural = bool(pending) and agent_may_analyze_discovered_subvis(tool_registry)
                 announced = announces_pending_tool_work(
                     str(assistant.get("content", ""))
                 )
@@ -3219,7 +3526,10 @@ class CompatibleChatClient:
                     work.append(
                         {
                             "role": "user",
-                            "content": "覆盖笔记已保存。\n\n" + _FINAL_SYNTHESIS_PROMPT,
+                            "content": _final_synthesis_message(
+                                "覆盖笔记已保存。\n\n" + _FINAL_SYNTHESIS_PROMPT,
+                                subvi_digest,
+                            ),
                         }
                     )
                     yield from self.stream(
@@ -3233,10 +3543,30 @@ class CompatibleChatClient:
                     work.append(
                         {
                             "role": "user",
-                            "content": _coverage_final_prompt(
-                                tool_registry,
-                                complete_analysis_requested,
-                                coverage_notes_pending(),
+                            "content": _final_synthesis_message(
+                                _coverage_final_prompt(
+                                    tool_registry,
+                                    complete_analysis_requested,
+                                    coverage_notes_pending(),
+                                ),
+                                subvi_digest,
+                            ),
+                        }
+                    )
+                    yield from self.stream(
+                        work,
+                        stop_event,
+                        on_reasoning=on_reasoning,
+                    )
+                    return
+                if subvi_digest:
+                    work.append(assistant)
+                    work.append(
+                        {
+                            "role": "user",
+                            "content": _final_synthesis_message(
+                                _FINAL_SYNTHESIS_PROMPT,
+                                subvi_digest,
                             ),
                         }
                     )
@@ -3262,6 +3592,7 @@ class CompatibleChatClient:
             work.append(assistant)
             tool_rounds += 1
             budget_reached = False
+            subvi_inputs_changed = False
             for call in calls:
                 if stop_event.is_set():
                     return
@@ -3313,6 +3644,24 @@ class CompatibleChatClient:
                     tool_message["coverage_note_pending"] = True
                 work.append(tool_message)
                 remember_tool_result(call.name, result)
+                if (
+                    call.name in {"inspect_vi", "inspect_vi_batch", "inspect_vi_folder"}
+                    and bool(result.get("ok"))
+                ):
+                    subvi_inputs_changed = True
+            if subvi_inputs_changed and complete_analysis_requested:
+                # 首次 inspect 主 VI 后，递归树/子 VI 伪代码才进入 registry 与
+                # tool_memory；同轮立即执行隔离分析，避免把子 VI 逻辑留到下一次请求。
+                refreshed_digest = self._run_subvi_analysis_phase(
+                    tool_registry,
+                    work,
+                    stop_event,
+                    on_tool,
+                    complete_analysis_requested=True,
+                    execute_turn_tool=execute_turn_tool,
+                )
+                if refreshed_digest:
+                    subvi_digest = refreshed_digest
             if (
                 tool_rounds >= tool_round_limit
                 or tool_calls_executed >= tool_call_limit
@@ -3323,10 +3672,13 @@ class CompatibleChatClient:
                 work.append(
                     {
                         "role": "user",
-                        "content": _coverage_final_prompt(
-                            tool_registry,
-                            complete_analysis_requested,
-                            coverage_notes_pending(),
+                        "content": _final_synthesis_message(
+                            _coverage_final_prompt(
+                                tool_registry,
+                                complete_analysis_requested,
+                                coverage_notes_pending(),
+                            ),
+                            subvi_digest,
                         ),
                     }
                 )
@@ -3334,10 +3686,13 @@ class CompatibleChatClient:
         work.append(
             {
                 "role": "user",
-                "content": _coverage_final_prompt(
-                    tool_registry,
-                    complete_analysis_requested,
-                    coverage_notes_pending(),
+                "content": _final_synthesis_message(
+                    _coverage_final_prompt(
+                        tool_registry,
+                        complete_analysis_requested,
+                        coverage_notes_pending(),
+                    ),
+                    subvi_digest,
                 ),
             }
         )
@@ -3347,6 +3702,605 @@ class CompatibleChatClient:
             on_reasoning=on_reasoning,
         )
         return
+
+    def _subvi_analysis_materials(
+        self,
+        tool_registry: Any,
+        vi_path: str,
+    ) -> tuple[str, str, List[str]]:
+        """Return cached pseudo-code, interface text, and a label-only outline."""
+
+        path = Path(vi_path)
+        key = os.path.normcase(os.path.normpath(vi_path))
+        pseudo = ""
+        subvi_info = ""
+        outline: List[str] = []
+
+        tree_pseudo = getattr(tool_registry, "_logic_tree_pseudo_by_path", None)
+        if isinstance(tree_pseudo, dict):
+            pseudo = str(tree_pseudo.get(key) or "")
+
+        cache_key = None
+        cache_key_reader = getattr(tool_registry, "_inspection_cache_key", None)
+        if callable(cache_key_reader):
+            try:
+                cache_key = cache_key_reader(path)
+            except (OSError, TypeError, ValueError):
+                cache_key = None
+        if cache_key is not None:
+            info_cache = getattr(tool_registry, "_subvi_info_cache", None)
+            if isinstance(info_cache, dict):
+                subvi_info = str(info_cache.get(cache_key) or "")
+            inspect_cache = getattr(tool_registry, "_inspect_cache", None)
+            if isinstance(inspect_cache, dict):
+                payload = inspect_cache.get(cache_key)
+                if isinstance(payload, dict):
+                    outline = self._normalized_pseudo_outline(
+                        payload.get("pseudo_outline")
+                    )
+                    if not subvi_info:
+                        subvi_info = str(payload.get("subvi_info") or "")
+
+        if not pseudo.strip():
+            reader = getattr(tool_registry, "_full_pseudo_for", None)
+            if callable(reader):
+                try:
+                    pseudo = str(reader(path) or "")
+                except Exception:  # noqa: BLE001 - cache miss falls through
+                    pseudo = ""
+
+        records = getattr(tool_registry, "_logic_tree_record_by_path", None)
+        if isinstance(records, dict):
+            record_file = str(records.get(key) or "")
+            if record_file:
+                record = self._read_record_payload(record_file)
+                if not pseudo.strip():
+                    pseudo = str(record.get("pseudo_code") or "")
+                if not subvi_info:
+                    subvi_info = str(record.get("subvi_info") or "")
+                if not outline:
+                    outline = self._normalized_pseudo_outline(
+                        record.get("pseudo_outline")
+                    )
+        return pseudo, subvi_info, outline
+
+    def _subvi_pseudo_text(self, tool_registry: Any, vi_path: str) -> str:
+        """Backward-compatible pseudo-code accessor for existing callers."""
+
+        return self._subvi_analysis_materials(tool_registry, vi_path)[0]
+
+    @staticmethod
+    def _normalized_pseudo_outline(raw_outline: Any) -> List[str]:
+        """Drop offsets and extractor IDs from a model-facing pseudo-code outline."""
+
+        if not isinstance(raw_outline, list):
+            return []
+        values: List[str] = []
+        for item in raw_outline:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("k") or item.get("kind") or "").strip()
+            name = str(item.get("n") or item.get("name") or "").strip()
+            name = re.sub(
+                r"\b(?:ter|reg|loopTunnel|ctl)_[A-Za-z0-9_]+\b",
+                "",
+                name,
+            ).strip(" -:：()（）")
+            if kind and name:
+                line = "- {}：{}".format(kind, name)
+            elif kind:
+                line = "- {}".format(kind)
+            elif name:
+                line = "- {}".format(name)
+            else:
+                continue
+            if line not in values:
+                values.append(line)
+            if len(values) >= 40:
+                break
+        return values
+
+    @staticmethod
+    def _offer_subvi_job(
+        jobs: List[SubVIAnalysisJob],
+        vi_path: str,
+        pseudo: str,
+        *,
+        subvi_info: str = "",
+        outline: Optional[List[str]] = None,
+        vi_name: str = "",
+        depth: int = 1,
+        child_paths: Optional[List[str]] = None,
+        child_summaries: Optional[List[ChildAnalysisSummary]] = None,
+    ) -> bool:
+        """Queue one complete job; leaf-first runner owns cache resolution."""
+
+        if not str(pseudo).strip():
+            return False
+        jobs.append(
+            SubVIAnalysisJob(
+                vi_path=vi_path,
+                pseudo_code=str(pseudo),
+                subvi_info=str(subvi_info or ""),
+                outline=list(outline or []),
+                vi_name=vi_name,
+                depth=depth,
+                child_paths=list(child_paths or []),
+                child_summaries=list(child_summaries or []),
+            )
+        )
+        return True
+
+    def _collect_subvi_analysis_jobs(
+        self,
+        tool_registry: Any,
+        work: List[Dict[str, object]],
+        stop_event: threading.Event,
+        on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
+        execute_turn_tool: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    ) -> List[SubVIAnalysisJob]:
+        """Collect complete VI jobs; the runner resolves caches leaf-first."""
+
+        jobs: List[SubVIAnalysisJob] = []
+
+        tree_file = _latest_logic_tree_file(work)
+        extract_paths: List[str] = []
+        # 冷缓存节点在批量提取后仍要还原树里的深度/直接子节点/接口，
+        # 否则中间父节点会被当成无子叶子，摘要传播链在重启后断裂。
+        extract_nodes: Dict[str, Dict[str, Any]] = {}
+        tree_children = _logic_tree_child_nodes(tree_file) if tree_file else []
+        if tree_children:
+            for node in tree_children:
+                vi_path = str(node["vi_path"])
+                pseudo, subvi_info, outline = self._subvi_analysis_materials(
+                    tool_registry,
+                    vi_path,
+                )
+                if not pseudo.strip():
+                    extract_paths.append(vi_path)
+                    extract_nodes[vi_path] = node
+                    continue
+                try:
+                    depth = int(node.get("depth") or 1)
+                except (TypeError, ValueError):
+                    depth = 1
+                if not subvi_info and isinstance(node.get("interface"), dict):
+                    subvi_info = json.dumps(
+                        node["interface"],
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                self._offer_subvi_job(
+                    jobs,
+                    vi_path,
+                    pseudo,
+                    subvi_info=subvi_info,
+                    outline=outline,
+                    vi_name=str(node.get("vi_name") or ""),
+                    depth=depth,
+                    child_paths=[
+                        str(item).strip()
+                        for item in node.get("resolved_children") or []
+                        if str(item).strip()
+                    ],
+                )
+        elif not stop_event.is_set():
+            # Case A：无树或树无可用子节点 → pending 子 VI 先批量提取，
+            # 走断路器/重启逻辑；提取失败的留给 nudge 兜底。
+            extract_paths.extend(pending_subvi_reads(tool_registry, work))
+
+        # 主 VI 材料先解析：冷根节点并入同一批量提取，而不是被静默跳过，
+        # 否则最终综合只剩子 VI 清单、缺少主 VI 自身的流程与输出装配。
+        root = _logic_tree_root_node(tree_file) if tree_file else {}
+        if root:
+            main_path = str(root.get("vi_path") or "")
+            main_name = str(root.get("vi_name") or "")
+        else:
+            main_path = (
+                _latest_inspected_vi_path(work) if not tree_children else ""
+            )
+            main_name = ""
+        main_pseudo = ""
+        main_subvi_info = ""
+        main_outline: List[str] = []
+        if main_path:
+            (
+                main_pseudo,
+                main_subvi_info,
+                main_outline,
+            ) = self._subvi_analysis_materials(tool_registry, main_path)
+            if not main_subvi_info and isinstance(root.get("interface"), dict):
+                main_subvi_info = json.dumps(
+                    root["interface"],
+                    ensure_ascii=False,
+                    default=str,
+                )
+            if (
+                not main_pseudo.strip()
+                and tree_children
+                and main_path not in extract_nodes
+            ):
+                extract_paths.append(main_path)
+                extract_nodes[main_path] = root
+
+        if extract_paths and not stop_event.is_set():
+            self._notify_tool(
+                on_tool, "start", "inspect_vi_batch", {"vi_paths": extract_paths}
+            )
+            report = execute_turn_tool(
+                "inspect_vi_batch", {"vi_paths": extract_paths}
+            )
+            self._notify_tool(on_tool, "done", "inspect_vi_batch", report)
+            # 批量结果可能按响应上限截断，完整清单存放在 report_file。
+            for summary in self._full_batch_results(report):
+                if not isinstance(summary, dict) or not summary.get("ok"):
+                    continue
+                vi_path = str(summary.get("vi_path") or "").strip()
+                if not vi_path:
+                    continue
+                node = extract_nodes.get(vi_path) or {}
+                pseudo, subvi_info, outline = self._subvi_analysis_materials(
+                    tool_registry,
+                    vi_path,
+                )
+                if not pseudo.strip():
+                    record_file = str(summary.get("record_file") or "")
+                    record = (
+                        self._read_record_payload(record_file)
+                        if record_file
+                        else {}
+                    )
+                    pseudo = str(record.get("pseudo_code") or "")
+                    subvi_info = subvi_info or str(
+                        record.get("subvi_info") or summary.get("subvi_info") or ""
+                    )
+                    outline = outline or self._normalized_pseudo_outline(
+                        record.get("pseudo_outline")
+                        or summary.get("pseudo_outline")
+                    )
+                subvi_info = subvi_info or str(summary.get("subvi_info") or "")
+                outline = outline or self._normalized_pseudo_outline(
+                    summary.get("pseudo_outline")
+                )
+                if not subvi_info and isinstance(node.get("interface"), dict):
+                    subvi_info = json.dumps(
+                        node["interface"],
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                if not pseudo.strip():
+                    continue
+                if root and vi_path == main_path:
+                    # 冷根节点提取成功：仍按 depth=0 携带全部直接子节点。
+                    self._offer_subvi_job(
+                        jobs,
+                        vi_path,
+                        pseudo,
+                        subvi_info=subvi_info,
+                        outline=outline,
+                        vi_name=main_name,
+                        depth=0,
+                        child_paths=[
+                            str(item).strip()
+                            for item in root.get("resolved_children") or []
+                            if str(item).strip()
+                        ],
+                    )
+                    continue
+                try:
+                    depth = int(node.get("depth") or 1)
+                except (TypeError, ValueError):
+                    depth = 1
+                self._offer_subvi_job(
+                    jobs,
+                    vi_path,
+                    pseudo,
+                    subvi_info=subvi_info,
+                    outline=outline,
+                    vi_name=str(node.get("vi_name") or ""),
+                    depth=depth,
+                    child_paths=[
+                        str(item).strip()
+                        for item in node.get("resolved_children") or []
+                        if str(item).strip()
+                    ],
+                )
+
+        # 主 VI：同样交给隔离子 Agent 完整读取（depth=0 → 叶子优先排序下
+        # 最后执行，携带全部子节点精简摘要），主 agent 只消费摘要做总体分析。
+        # 冷根节点已在上面随批量提取入队，这里只处理材料已可用的暖根。
+        if main_path and main_pseudo.strip():
+            main_children = (
+                [
+                    str(item).strip()
+                    for item in root.get("resolved_children") or []
+                    if str(item).strip()
+                ]
+                if root
+                else [job.vi_path for job in jobs]
+            )
+            self._offer_subvi_job(
+                jobs,
+                main_path,
+                main_pseudo,
+                subvi_info=main_subvi_info,
+                outline=main_outline,
+                vi_name=main_name,
+                depth=0,
+                child_paths=main_children,
+            )
+        return jobs
+
+    def _run_subvi_analysis_phase(
+        self,
+        tool_registry: Any,
+        work: List[Dict[str, object]],
+        stop_event: threading.Event,
+        on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
+        *,
+        complete_analysis_requested: bool,
+        execute_turn_tool: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    ) -> str:
+        """Fan-out：每个 VI（主 VI + 子 VI）一个隔离子 Agent 完整读取并摘要。
+
+        主 agent 只消费 fan-in 摘要做总体分析——主上下文不再分页长伪代码
+        （分页笔记会被会话压缩丢弃）。门控：auto/full + 完整解析请求 +
+        有可分析对象；ask 模式直接返回，维持现有「提示用户」行为。
+        失败/取消 VI 不标记已读，留给 nudge 兜底。
+        返回有界 digest（空串表示本阶段未产出）。
+        """
+
+        if stop_event.is_set() or not complete_analysis_requested:
+            return ""
+        if not agent_may_analyze_discovered_subvis(tool_registry):
+            return ""
+        try:
+            jobs = self._collect_subvi_analysis_jobs(
+                tool_registry, work, stop_event, on_tool, execute_turn_tool
+            )
+        except Exception as exc:  # noqa: BLE001 - fan-out 失败不阻断主流程
+            log_event(
+                "subvi analysis collection failed: {}: {}".format(
+                    type(exc).__name__, exc
+                ),
+                level="WARNING",
+            )
+            return ""
+
+        digest_entries: List[tuple[int, str, str]] = []
+        if jobs:
+            def on_progress(stage: str, payload: Dict[str, Any]) -> None:
+                if stage == "page":
+                    self._notify_tool(
+                        on_tool,
+                        "progress",
+                        "subvi_agent_analysis",
+                        {
+                            "vi_path": payload.get("vi_path", ""),
+                            "vi_name": payload.get("vi_name", ""),
+                            "current": payload.get("current", 1),
+                            "total": payload.get("total", 1),
+                        },
+                    )
+
+            runner = SubVIAnalysisRunner(
+                self,
+                getattr(tool_registry, "output_root", "output/desktop_agent"),
+                on_progress=on_progress,
+            )
+            self._notify_tool(
+                on_tool,
+                "start",
+                "subvi_agent_analysis",
+                {
+                    "vi_paths": [job.vi_path for job in jobs],
+                    "vi_names": [job.vi_name for job in jobs],
+                    "total": len(jobs),
+                },
+            )
+            try:
+                outcomes = runner.analyze_many(jobs, stop_event=stop_event)
+            except Exception as exc:  # noqa: BLE001 - 已完成的 VI 仍可 fan-in
+                log_event(
+                    "subvi analysis phase failed: {}: {}".format(
+                        type(exc).__name__, exc
+                    ),
+                    level="WARNING",
+                )
+                outcomes = []
+            for outcome in outcomes:
+                entry = self._subvi_digest_entry(outcome)
+                if entry:
+                    try:
+                        depth = int(outcome.job.depth)
+                    except (TypeError, ValueError, AttributeError):
+                        depth = 1
+                    name = outcome.job.vi_name or Path(outcome.job.vi_path).stem
+                    digest_entries.append((depth, name, entry))
+                self._fan_in_subvi_analysis(
+                    tool_registry,
+                    work,
+                    on_tool,
+                    outcome,
+                    quiet=bool(getattr(outcome, "cached", False)),
+                )
+
+        if not digest_entries:
+            return ""
+        limit = max(
+            3000, int(getattr(self.settings, "max_input_chars", 48000)) // 4
+        )
+        return self._budget_subvi_digest_entries(digest_entries, limit)
+
+    @staticmethod
+    def _budget_subvi_digest_entries(
+        entries: List[tuple[int, str, str]],
+        limit: int,
+    ) -> str:
+        """Keep prioritized VI entries whole and name any omitted entries."""
+
+        ordered = sorted(entries, key=lambda item: (item[0], item[1].lower()))
+        kept: List[str] = []
+        omitted: List[str] = []
+        used = 0
+        for _depth, name, entry in ordered:
+            addition = len(entry) + (2 if kept else 0)
+            if used + addition <= limit:
+                kept.append(entry)
+                used += addition
+            else:
+                omitted.append(name)
+        if omitted:
+            prefix = "- 因上下文预算省略的 VI 条目："
+            while True:
+                available = max(0, limit - used - (2 if kept else 0) - len(prefix))
+                visible: List[str] = []
+                names_used = 0
+                for name in omitted:
+                    addition = len(name) + (1 if visible else 0)
+                    if names_used + addition > available:
+                        break
+                    visible.append(name)
+                    names_used += addition
+                hidden_count = len(omitted) - len(visible)
+                suffix = "等 {} 个".format(len(omitted)) if hidden_count else ""
+                name_text = "、".join(visible)
+                if suffix:
+                    name_text = (name_text + "，" if name_text else "") + suffix
+                note = prefix + name_text
+                addition = len(note) + (2 if kept else 0)
+                if name_text and used + addition <= limit:
+                    kept.append(note)
+                    break
+                if not kept:
+                    break
+                removed = kept.pop()
+                used -= len(removed) + (2 if kept else 0)
+                removed_name = next(
+                    (
+                        name
+                        for _depth, name, entry in ordered
+                        if entry == removed
+                    ),
+                    "其他 VI",
+                )
+                omitted.insert(0, removed_name)
+        return "\n\n".join(kept)
+
+    @staticmethod
+    def _subvi_digest_entry(outcome: Any) -> str:
+        """Render parent-safe compact logic plus provenance-preserving facts."""
+
+        if outcome.status not in {"succeeded", "degraded"}:
+            return ""
+        fact_lines = _critical_fact_lines(
+            getattr(outcome, "critical_facts", []),
+            limit=2200,
+        )
+        if not str(outcome.compact_summary or "").strip() and not fact_lines:
+            return ""
+        name = outcome.job.vi_name or Path(outcome.job.vi_path).stem
+        try:
+            depth = int(outcome.job.depth)
+        except (TypeError, ValueError, AttributeError):
+            depth = 1
+        role = "主 VI" if depth == 0 else "子 VI"
+        status_note = ""
+        reasons = getattr(outcome, "degradation_reasons", []) or []
+        if outcome.status == "degraded":
+            detail = "；".join(
+                _clean_digest_text(item, limit=240)
+                for item in reasons[:2]
+                if str(item).strip()
+            )
+            status_note = "，降级{}".format("：" + detail if detail else "")
+        elif not bool(getattr(outcome, "coverage_complete", True)):
+            status_note = "，覆盖不完整"
+        if not bool(getattr(outcome, "fact_capture_complete", False)):
+            status_note += "，关键事实捕获不完整"
+        entry = "- {}（{}{}）".format(name, role, status_note)
+        facts_text = ""
+        if fact_lines:
+            facts_text = "\n  关键事实：\n" + "\n".join(fact_lines)
+        body_limit = max(0, 3000 - len(entry) - len(facts_text) - 2)
+        body = _clean_digest_text(outcome.compact_summary, limit=min(2000, body_limit))
+        if body:
+            entry += "：" + body
+        entry += facts_text
+        return entry
+
+    def _fan_in_subvi_analysis(
+        self,
+        tool_registry: Any,
+        work: List[Dict[str, object]],
+        on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
+        outcome: Any,
+        *,
+        quiet: bool = False,
+    ) -> None:
+        """成功 VI：清 pending/覆盖门 + 双通道记忆（registry + work/tool_memory）。
+
+        ``quiet=True`` 用于产物缓存命中：只做标记与记忆，不重复发 UI 事件。
+        """
+
+        succeeded = outcome.status in {"succeeded", "degraded"}
+        payload: Dict[str, Any] = {
+            "tool": "subvi_agent_analysis",
+            "vi_name": outcome.job.vi_name,
+            "canceled": outcome.status == "canceled",
+        }
+        if succeeded:
+            payload.update(
+                {
+                    "vi_path": outcome.job.vi_path,
+                    "ok": True,
+                    "degraded": outcome.status == "degraded",
+                    "cached": bool(getattr(outcome, "cached", False)),
+                    "pseudo_total_chars": int(outcome.total_chars),
+                    "coverage_complete": bool(outcome.coverage_complete),
+                    "analysis_file": outcome.artifact_path,
+                    "compact_summary": outcome.compact_summary,
+                    "critical_facts": [
+                        dict(item)
+                        for item in getattr(outcome, "critical_facts", []) or []
+                        if isinstance(item, dict)
+                    ][:16],
+                    "fact_capture_complete": bool(
+                        getattr(outcome, "fact_capture_complete", False)
+                    ),
+                    "polish_status": str(
+                        getattr(outcome, "polish_status", "not_run")
+                    ),
+                    "degradation_reasons": list(
+                        getattr(outcome, "degradation_reasons", []) or []
+                    )[:8],
+                }
+            )
+        else:
+            # 失败/取消不带 vi_path：done 事件会把它落成 tool_memory.local_path
+            # 而被视作已读，切断 nudge 兜底——失败的子 VI 必须保持 pending。
+            payload.update(
+                {
+                    "ok": False,
+                    "error": str(outcome.error or "子 VI 独立分析未完成"),
+                }
+            )
+        if not quiet:
+            self._notify_tool(on_tool, "done", "subvi_agent_analysis", payload)
+        if not succeeded:
+            return
+        marker = getattr(tool_registry, "mark_subvi_analyzed", None)
+        if callable(marker):
+            try:
+                marker(Path(outcome.job.vi_path), int(outcome.total_chars))
+            except Exception:  # noqa: BLE001 - 标记失败不影响摘要注入
+                pass
+        memory_payload = dict(payload)
+        memory_payload.pop("analysis_file", None)
+        memory = persisted_tool_memory("subvi_agent_analysis", memory_payload)
+        if outcome.artifact_path:
+            memory["analysis_file"] = outcome.artifact_path
+        upsert_persisted_tool_memory(work, memory)
 
     @staticmethod
     def _full_batch_results(report: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -3392,8 +4346,7 @@ class CompatibleChatClient:
             else:
                 jobs.append((report, []))
         total_limit = max(1000, int(self.settings.max_output_chars))
-        # 每 VI 预算不再封顶 5000 字符：主 VI 逻辑总结必须详尽，真正的护栏是
-        # max_output_chars 总量与每轮 max_tokens。
+        # 每 VI 输出受全局字符预算和每轮 token 预算共同约束；简单 VI 不强制写长。
         per_vi_limit = max(1200, total_limit // max(1, len(jobs)))
         emitted = 0
         batch_artifact_paths: List[str] = []
@@ -3601,16 +4554,21 @@ class CompatibleChatClient:
                 yield _OUTPUT_TRUNCATED
 
     @staticmethod
-    def _read_record_pseudo(record_path: str) -> str:
-        """读单 VI 提取记录里的完整伪代码；读不到就回退空串（继续用预览）。"""
+    def _read_record_payload(record_path: str) -> Dict[str, Any]:
+        """Read one persisted extraction record without invoking LabVIEW."""
 
         try:
             with open(record_path, "r", encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, ValueError):
-            return ""
-        if not isinstance(payload, dict):
-            return ""
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _read_record_pseudo(record_path: str) -> str:
+        """Read complete pseudo-code from one persisted extraction record."""
+
+        payload = CompatibleChatClient._read_record_payload(record_path)
         pseudo = payload.get("pseudo_code")
         return pseudo.strip() if isinstance(pseudo, str) else ""
 

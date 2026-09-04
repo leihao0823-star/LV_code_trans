@@ -63,7 +63,10 @@ def _extract_vi_paths(text: str) -> list[str]:
     patterns = [
         r"['\"]([^'\"]+\.vi)['\"]",
         r"(?:SubVI|子VI|调用|Call|Reference)\s*[:：]\s*([^\s'\"]+\.vi)",
-        r"([A-Za-z]:[^\s'\"]+\.vi)",
+        # 绝对路径容忍空格（Download model\Mapping Trans\…）：习语与
+        # desktop_tools._BARE_VI_PATH_RE 一致——惰性量词 + 右边界断言，
+        # 线性无回溯爆炸，且不会把 .vix 之类后缀误当 .vi。
+        r"""(?<![\w])([A-Za-z]:[\\/][^\r\n<>|"?*`]*?\.vi)(?=$|[^A-Za-z0-9_.\\/])""",
     ]
     seen: set[str] = set()
     for pat in patterns:

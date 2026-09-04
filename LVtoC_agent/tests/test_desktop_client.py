@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -11,10 +12,12 @@ import pytest
 
 from lv_trans.desktop.action_policy import AgentMode
 from lv_trans.desktop_tools import DesktopToolRegistry
+from lv_trans.desktop_subvi_analysis import SubVIAnalysisJob, SubVIAnalysisOutcome
 from lv_trans.desktop_client import (
     CompatibleChatClient,
     MODEL_PROVIDER_PRESETS,
     ModelSettings,
+    _latest_inspected_vi_path,
     apply_known_model,
     assistant_message_from_payload,
     compact_messages,
@@ -567,6 +570,42 @@ def test_compact_messages_memory_keeps_old_constraints_and_local_paths():
     assert "x = 1\n" * 100 not in serialized
 
 
+def test_compact_messages_preserves_structured_critical_facts():
+    memory = persisted_tool_memory(
+        "subvi_agent_analysis",
+        {
+            "vi_path": r"D:\Project\Leaf.vi",
+            "ok": True,
+            "compact_summary": "构造角度映射",
+            "critical_facts": [
+                {
+                    "kind": "branch",
+                    "statement": "i=0、1 时 selector=-1，i=2 时使用原值",
+                    "source": "显式 N=3",
+                    "effect": "仅最后一次循环保留原 selector",
+                    "evidence": "dataflow",
+                }
+            ],
+            "fact_capture_complete": True,
+        },
+    )
+    memory["content"] = str(memory["content"]) + "x" * 12000
+    messages = [
+        {"role": "system", "content": "rules"},
+        memory,
+        {"role": "user", "content": "old" + "y" * 12000},
+        {"role": "assistant", "content": "old answer" + "z" * 12000},
+        {"role": "user", "content": "继续输出结论"},
+    ]
+
+    compacted = compact_messages(messages, 5000)
+    serialized = json.dumps(compacted, ensure_ascii=False)
+
+    assert "i=0、1 时 selector=-1，i=2 时使用原值" in serialized
+    assert "仅最后一次循环保留原 selector" in serialized
+    assert "构造角度映射" in serialized
+
+
 def test_compact_messages_returns_fitting_conversation_verbatim():
     # 预算内的对话必须原样放行：批处理分析轮的单条 user 提示词内联 ~29k
     # 伪代码（真实案例两个 DCDC 映射 VI），整轮仍在 48000 预算内。旧实现
@@ -659,6 +698,131 @@ def _fake_stream_turn(responses, captured=None):
         return generate()
 
     return stream_turn
+
+
+def test_agent_stream_refreshes_subvi_analysis_after_first_inspect():
+    """主 VI 首次 inspect 生成递归材料后，同轮立即运行子 VI fan-out。"""
+
+    class InspectRegistry(_FakeToolRegistry):
+        permission_mode = "ask"
+
+        def schemas(self):
+            return [{"type": "function", "function": {"name": "inspect_vi"}}]
+
+        @staticmethod
+        def may_analyze_discovered_subvis():
+            return True
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            return {
+                "tool": name,
+                "ok": True,
+                "vi_path": str(arguments.get("vi_path") or ""),
+            }
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = InspectRegistry()
+    calls = []
+    phase_calls = []
+
+    def run_phase(_registry, work, *_args, **_kwargs):
+        phase_calls.append(len(work))
+        if len(phase_calls) == 2:
+            work.append(
+                {
+                    "role": "system",
+                    "content": "子 VI 负责追加式数组编码",
+                    "kind": "tool_memory",
+                    "compact_summary": "子 VI 负责追加式数组编码",
+                }
+            )
+            return "- Append Array（子 VI）：负责追加式数组编码"
+        return ""
+
+    assistants = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-inspect",
+                    "type": "function",
+                    "function": {
+                        "name": "inspect_vi",
+                        "arguments": '{"vi_path":"D:\\\\Main.vi"}',
+                    },
+                }
+            ],
+        },
+        {"role": "assistant", "content": "主上下文初稿（不应展示）"},
+        {"role": "assistant", "content": "已完成主 VI 与子 VI 逻辑解析"},
+    ]
+    with patch.object(
+        client,
+        "_run_subvi_analysis_phase",
+        side_effect=run_phase,
+    ), patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(assistants, calls),
+    ):
+        chunks = list(
+            client.agent_stream(
+                [{"role": "user", "content": "完整解析 D:\\Main.vi 及所有子 VI"}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "已完成主 VI 与子 VI 逻辑解析" in "".join(chunks)
+    assert len(phase_calls) == 2
+    second_turn_text = "".join(
+        str(item.get("content") or "") for item in calls[1]
+    )
+    assert "子 VI 负责追加式数组编码" in second_turn_text
+
+
+def test_agent_stream_forces_final_synthesis_after_direct_draft():
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    calls = []
+    digest = (
+        "- Leaf（子 VI）：生成三项映射\n"
+        "  关键事实：\n"
+        "  - [框图数据流] i=0、1 时 selector=-1，i=2 时使用原值；"
+        "来源：N=3；作用：仅最后一次保留原 selector"
+    )
+    replies = [
+        {"role": "assistant", "content": "主上下文初稿（不应展示）"},
+        {"role": "assistant", "content": "最终综合保留三次 selector 变化"},
+    ]
+
+    with patch.object(
+        client,
+        "_run_subvi_analysis_phase",
+        return_value=digest,
+    ), patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(replies, calls),
+    ):
+        chunks = list(
+            client.agent_stream(
+                [{"role": "user", "content": "完整解析这个 VI，包括所有子 VI"}],
+                threading.Event(),
+                registry,
+            )
+        )
+
+    visible = "".join(chunks)
+    assert "最终综合保留三次 selector 变化" in visible
+    assert "主上下文初稿" not in visible
+    assert len(calls) == 2
+    final_request = "".join(str(item.get("content")) for item in calls[-1])
+    assert final_request.count("[已完成的 VI 独立整理结果]") == 1
+    assert "i=0、1 时 selector=-1" in final_request
+    assert "配置声明只能表述为声明" in final_request
 
 
 def test_agent_stream_executes_native_tool_call_and_returns_final_text():
@@ -1306,4 +1470,939 @@ def test_agent_stream_converts_selected_folder_before_batched_model_analysis():
                 "recursive": True,
             },
         ),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 子 VI 独立分析（fan-out/fan-in）阶段
+# ---------------------------------------------------------------------------
+
+
+class _SubviToolRegistry:
+    """Fan-out 阶段最小注册表：权限模式 + 树伪代码缓存 + execute 记录。"""
+
+    def __init__(self, output_root, permission_mode="auto", pseudo_by_path=None):
+        self.permission_mode = permission_mode
+        self.output_root = Path(output_root)
+        # 与真实注册表一致：键走 normcase(normpath) 归一
+        self._logic_tree_pseudo_by_path = {
+            os.path.normcase(os.path.normpath(str(key))): value
+            for key, value in (pseudo_by_path or {}).items()
+        }
+        self.executed = []
+        self.marked = []
+
+    def authorize_from_messages(self, _messages):
+        pass
+
+    def schemas(self):
+        return []
+
+    def may_analyze_discovered_subvis(self):
+        # 测试树中的伪代码只来自确定性递归发现，等价于真实注册表的父→子授权。
+        return bool(self._logic_tree_pseudo_by_path)
+
+    def execute(self, name, arguments):
+        self.executed.append((name, arguments))
+        if name == "inspect_vi_batch":
+            vi_paths = [str(item) for item in arguments.get("vi_paths", [])]
+            return {
+                "tool": name,
+                "ok": True,
+                "results": [
+                    {"vi_path": path, "ok": True} for path in vi_paths
+                ],
+            }
+        return {"tool": name, "ok": True}
+
+    def mark_subvi_analyzed(self, vi_path, total_chars):
+        self.marked.append((Path(vi_path).name, int(total_chars)))
+
+
+def _write_logic_tree(tmp_path: Path, main_vi: Path, child: Path) -> Path:
+    tree_file = (
+        tmp_path
+        / "out"
+        / ".lv_trans"
+        / "logic_tree"
+        / "Main.vi_logic_tree.json"
+    )
+    tree_file.parent.mkdir(parents=True, exist_ok=True)
+    tree_file.write_text(
+        json.dumps(
+            {
+                "nodes_by_path": {
+                    str(main_vi): {
+                        "vi_path": str(main_vi),
+                        "vi_name": "Main",
+                        "depth": 0,
+                        "status": "succeeded",
+                        "resolved_children": [str(child)],
+                    },
+                    str(child): {
+                        "vi_path": str(child),
+                        "vi_name": "Leaf",
+                        "depth": 1,
+                        "status": "succeeded",
+                        "resolved_children": [],
+                    },
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return tree_file
+
+
+def _subvi_conversation(tree_file: Path):
+    return [
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "logic_tree_file": str(tree_file),
+            "logic_tree_paths": [],
+        },
+        {"role": "user", "content": "完整解析这个 VI，包括所有子 VI"},
+    ]
+
+
+_TOOL_CALL_ASSISTANT = {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {
+                "name": "inspect_vi",
+                "arguments": '{"vi_path": "D:\\\\demo.vi"}',
+            },
+        }
+    ],
+}
+
+
+def _grounded_vi_reply(body, facts=None):
+    return {
+        "content": "{}\n【关键事实台账】{}".format(
+            body,
+            json.dumps(facts or [], ensure_ascii=False),
+        )
+    }
+
+
+def _polished_vi_reply(body, compact):
+    return {"content": "{}\n【精简摘要】{}".format(body, compact)}
+
+
+def _call_log_stream_turn(replies, calls):
+    """按「每次调用一份消息快照」记录（区分主上下文轮与子 Agent 轮）。"""
+
+    iterator = iter(replies)
+
+    def stream_turn(messages, _stop_event, **_kwargs):
+        calls.append([dict(message) for message in messages])
+        assistant = next(iterator)
+        if isinstance(assistant, Exception):
+            raise assistant
+
+        def generate():
+            content = str(assistant.get("content", ""))
+            if content:
+                yield content
+            return assistant
+
+        return generate()
+
+    return stream_turn
+
+
+def test_subvi_materials_include_interface_and_label_only_outline(tmp_path):
+    vi = tmp_path / "Leaf.vi"
+    vi.write_bytes(b"RSRC")
+    cache_key = (str(vi), 1, 4)
+
+    class Registry:
+        _logic_tree_pseudo_by_path = {
+            os.path.normcase(os.path.normpath(str(vi))): "result = input\n"
+        }
+        _subvi_info_cache = {cache_key: "输入：input；输出：result"}
+        _inspect_cache = {
+            cache_key: {
+                "pseudo_outline": [
+                    {"o": 120, "k": "control", "n": "Input ctl_001"},
+                    {"o": 260, "k": "indicator", "n": "Result ter_002"},
+                ]
+            }
+        }
+
+        @staticmethod
+        def _inspection_cache_key(_path):
+            return cache_key
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    pseudo, subvi_info, outline = client._subvi_analysis_materials(
+        Registry(),
+        str(vi),
+    )
+
+    assert pseudo == "result = input\n"
+    assert subvi_info == "输入：input；输出：result"
+    assert outline == ["- control：Input", "- indicator：Result"]
+    assert all("120" not in item and "260" not in item for item in outline)
+    assert all("ctl_" not in item and "ter_" not in item for item in outline)
+
+
+def test_subvi_digest_uses_only_compact_logic():
+    job = SubVIAnalysisJob(
+        vi_path=r"D:\project\Leaf.vi",
+        pseudo_code="x = 1",
+        vi_name="Leaf",
+        depth=1,
+    )
+    outcome = SubVIAnalysisOutcome(
+        job=job,
+        status="degraded",
+        summary="FULL_SECRET ter_1234",
+        compact_summary="读取输入并输出结果",
+        critical_facts=[
+            {
+                "kind": "branch",
+                "statement": "前两次 selector=-1，最后一次使用原值 reg_42",
+                "source": "显式 N=3 与 i==2",
+                "effect": "仅索引 2 保留原 selector",
+                "evidence": "dataflow",
+            },
+            {
+                "kind": "declaration",
+                "statement": "PWMTypeForCode 已声明",
+                "source": "Target_Constants.PWMTypeForCode",
+                "effect": "未证明驱动当前路径",
+                "evidence": "declaration",
+            },
+        ],
+        fact_capture_complete=True,
+        polish_status="fallback",
+        degradation_reasons=["逻辑整理失败：超时"],
+        coverage_complete=True,
+        artifact_path=r"D:\secret\analysis.json",
+    )
+
+    digest = CompatibleChatClient._subvi_digest_entry(outcome)
+
+    assert "读取输入并输出结果" in digest
+    assert "逻辑整理失败：超时" in digest
+    assert "前两次 selector=-1，最后一次使用原值" in digest
+    assert "[框图数据流]" in digest
+    assert "[配置声明]" in digest
+    assert "未证明驱动当前路径" in digest
+    assert "reg_42" not in digest
+    assert "FULL_SECRET" not in digest
+    assert "ter_1234" not in digest
+    assert "analysis.json" not in digest
+    assert not digest.startswith("###")
+
+
+def test_subvi_digest_budget_keeps_complete_prioritized_entries():
+    entries = [
+        (2, "Leaf", "- Leaf（子 VI）：" + "L" * 70),
+        (0, "Root", "- Root（主 VI）：关键事实 A"),
+        (1, "Direct", "- Direct（子 VI）：关键事实 B"),
+    ]
+
+    digest = CompatibleChatClient._budget_subvi_digest_entries(entries, 100)
+
+    assert "Root（主 VI）" in digest
+    assert "Direct（子 VI）" in digest
+    assert "Leaf（子 VI）" not in digest
+    assert "因上下文预算省略的 VI 条目：Leaf" in digest
+    assert "LLL" not in digest
+
+
+def test_subvi_fan_in_persists_polish_state_without_exposing_artifact_path(tmp_path):
+    vi = tmp_path / "Leaf.vi"
+    vi.write_bytes(b"RSRC")
+    artifact_path = str(tmp_path / "secret" / "analysis.json")
+    outcome = SubVIAnalysisOutcome(
+        job=SubVIAnalysisJob(
+            vi_path=str(vi),
+            pseudo_code="x = 1",
+            vi_name="Leaf",
+        ),
+        status="degraded",
+        summary="grounded fallback",
+        compact_summary="叶子输出结果",
+        critical_facts=[
+            {
+                "kind": "channel",
+                "statement": "通道数为 30",
+                "source": "targetInfo.Analog.PWM",
+                "effect": "决定输出容量",
+                "evidence": "dataflow",
+            }
+        ],
+        fact_capture_complete=True,
+        polish_status="fallback",
+        degradation_reasons=["逻辑整理失败：超时"],
+        coverage_complete=True,
+        total_chars=5,
+        artifact_path=artifact_path,
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _SubviToolRegistry(tmp_path / "out")
+    work = []
+
+    client._fan_in_subvi_analysis(registry, work, None, outcome, quiet=True)
+
+    assert len(work) == 1
+    memory = work[0]
+    assert memory["compact_summary"] == "叶子输出结果"
+    assert memory["critical_facts"][0]["source"] == "targetInfo.Analog.PWM"
+    assert memory["fact_capture_complete"] is True
+    assert "通道数为 30" in str(memory["content"])
+    assert memory["polish_status"] == "fallback"
+    assert memory["degradation_reasons"] == ["逻辑整理失败：超时"]
+    assert memory["analysis_file"] == artifact_path
+    assert artifact_path not in str(memory["content"])
+
+
+def test_latest_inspected_vi_path_ignores_subvi_analysis_memory():
+    """子分析记忆的 local_path 可能是任意子 VI，不能当无树场景的主 VI 候选。"""
+
+    messages = [
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "tool_name": "subvi_agent_analysis",
+            "local_path": r"D:\project\Leaf.vi",
+        },
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "tool_name": "inspect_vi",
+            "local_path": r"D:\project\Main.vi",
+        },
+    ]
+
+    assert _latest_inspected_vi_path(messages) == r"D:\project\Main.vi"
+    assert _latest_inspected_vi_path(messages[:1]) == ""
+
+
+class _ColdBatchRegistry(_SubviToolRegistry):
+    """冷注册表：批量提取写 record 文件，响应按上限截断。"""
+
+    def __init__(self, output_root):
+        super().__init__(output_root)
+        self.report_file = Path(output_root) / "records" / "batch.json"
+
+    def execute(self, name, arguments):
+        self.executed.append((name, arguments))
+        if name != "inspect_vi_batch":
+            return {"tool": name, "ok": True}
+        results = []
+        self.report_file.parent.mkdir(parents=True, exist_ok=True)
+        for path in [str(item) for item in arguments.get("vi_paths", [])]:
+            record = self.report_file.parent / (Path(path).stem + "_record.json")
+            record.write_text(
+                json.dumps(
+                    {
+                        "pseudo_code": "value = {}\n".format(Path(path).stem),
+                        "subvi_info": "接口：{}".format(Path(path).stem),
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            results.append(
+                {"vi_path": path, "ok": True, "record_file": str(record)}
+            )
+        self.report_file.write_text(
+            json.dumps({"results": results}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        # 响应里只保留第一项并声明截断：消费方必须回读 report_file 补全。
+        return {
+            "tool": name,
+            "ok": True,
+            "results": results[:1],
+            "report_file": str(self.report_file),
+            "omitted_from_response": len(results) - 1,
+        }
+
+
+def test_collect_jobs_restores_topology_from_truncated_batch(tmp_path):
+    """重启后冷缓存：批量提取恢复的节点仍带树深度/子节点，冷根节点不丢失。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    mid = tmp_path / "Mid.vi"
+    mid.write_bytes(b"RSRC")
+    leaf = tmp_path / "Leaf.vi"
+    leaf.write_bytes(b"RSRC")
+    tree_file = _write_logic_tree(tmp_path, main_vi, mid)
+    data = json.loads(tree_file.read_text(encoding="utf-8"))
+    data["nodes_by_path"][str(main_vi)]["resolved_children"] = [str(mid)]
+    data["nodes_by_path"][str(mid)]["vi_name"] = "Mid"
+    data["nodes_by_path"][str(mid)]["resolved_children"] = [str(leaf)]
+    data["nodes_by_path"][str(leaf)] = {
+        "vi_path": str(leaf),
+        "vi_name": "Leaf",
+        "depth": 2,
+        "status": "succeeded",
+        "resolved_children": [],
+    }
+    tree_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    registry = _ColdBatchRegistry(tmp_path / "out")
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+
+    jobs = client._collect_subvi_analysis_jobs(
+        registry,
+        _subvi_conversation(tree_file),
+        threading.Event(),
+        None,
+        registry.execute,
+    )
+
+    # 冷根节点并入批量提取，而不是被静默跳过
+    assert [name for name, _ in registry.executed] == ["inspect_vi_batch"]
+    batch_paths = [
+        str(item) for item in registry.executed[0][1]["vi_paths"]
+    ]
+    assert set(batch_paths) == {str(main_vi), str(mid), str(leaf)}
+    # 截断的批量结果从 report_file 补全：全部节点都进入分析队列
+    jobs_by_path = {job.vi_path: job for job in jobs}
+    assert set(jobs_by_path) == {str(main_vi), str(mid), str(leaf)}
+    root_job = jobs_by_path[str(main_vi)]
+    assert root_job.depth == 0
+    assert root_job.child_paths == [str(mid)]
+    assert root_job.vi_name == "Main"
+    assert "value = Main" in root_job.pseudo_code
+    # 中间父节点保留树的深度与直接子节点，接口材料随 record 恢复
+    mid_job = jobs_by_path[str(mid)]
+    assert mid_job.depth == 1
+    assert mid_job.child_paths == [str(leaf)]
+    assert mid_job.vi_name == "Mid"
+    assert "接口：Mid" in mid_job.subvi_info
+    assert jobs_by_path[str(leaf)].depth == 2
+    assert jobs_by_path[str(leaf)].child_paths == []
+
+
+def test_agent_stream_fans_out_subvi_analysis_and_injects_digest(tmp_path):
+    """auto 模式 + 完整解析请求：子 Agent 先跑，摘要进入最终综合提示。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    pseudo = "channel = 1\n" * 40
+    tree_file = _write_logic_tree(tmp_path, main_vi, child)
+    registry = _SubviToolRegistry(
+        tmp_path / "out", pseudo_by_path={str(child): pseudo}
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    events = []
+    replies = [
+        _grounded_vi_reply("读取配置并初始化通道。"),
+        _polished_vi_reply("初始化输入通道。", "叶子负责通道初始化"),
+        _TOOL_CALL_ASSISTANT,
+        {"role": "assistant", "content": "最终总结"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(replies, calls),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+                on_tool=lambda phase, name, value: events.append(
+                    (phase, name, value)
+                ),
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert len(calls) == 4  # 子 Agent 事实综合 + 润色 + 主上下文 2 轮
+    # fan-out 事件：start/done 都用 subvi_agent_analysis 工具名
+    phases = [(phase, name) for phase, name, _ in events]
+    assert ("start", "subvi_agent_analysis") in phases
+    assert ("done", "subvi_agent_analysis") in phases
+    assert registry.marked == [("Leaf.vi", len(pseudo))]
+    # 成功产物落盘且覆盖完整
+    artifacts = list(
+        (tmp_path / "out" / ".lv_trans" / "subvi_analysis").glob("*.json")
+    )
+    assert len(artifacts) == 1
+    artifact = json.loads(artifacts[0].read_text(encoding="utf-8"))
+    assert artifact["status"] == "succeeded"
+    assert artifact["coverage"]["coverage_complete"] is True
+    # 第 1 次调用是子 Agent 自己的会话（含伪代码全文）
+    assert "channel = 1" in "".join(
+        str(item.get("content")) for item in calls[0]
+    )
+    # 最终综合 user 消息带上了 fan-in 摘要
+    synthesis_text = "".join(
+        str(item.get("content")) for item in calls[-1]
+    )
+    assert "[已完成的 VI 独立整理结果]" in synthesis_text
+    assert "叶子负责通道初始化" in synthesis_text
+    assert "覆盖 100%" not in synthesis_text
+    assert "完整产物：" not in synthesis_text
+
+
+def test_agent_stream_ask_mode_analyzes_trusted_subvi_without_user_followup(tmp_path):
+    """ask 模式下，已批准主 VI 的真实树节点仍由子 Agent 自行分析。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    pseudo = "channel = 1\n" * 40
+    tree_file = _write_logic_tree(tmp_path, main_vi, child)
+    registry = _SubviToolRegistry(
+        tmp_path / "out",
+        permission_mode="ask",
+        pseudo_by_path={str(child): pseudo},
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    events = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("读取子 VI 并确认数组追加逻辑。"),
+                _polished_vi_reply(
+                    "子 VI 按输入顺序追加数组元素。",
+                    "子 VI 负责数组追加编码",
+                ),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+                on_tool=lambda phase, name, value: events.append(
+                    (phase, name, value)
+                ),
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert len(calls) == 4
+    assert ("start", "subvi_agent_analysis") in [
+        (phase, name) for phase, name, _ in events
+    ]
+    assert registry.marked == [("Leaf.vi", len(pseudo))]
+    # 根 VI 材料在测试注册表中故意保持冷缓存；收集阶段会尝试批量恢复，
+    # 但子 VI 已从可信逻辑树缓存自行完成分析，不需要用户追加代码。
+    assert registry.executed == [
+        ("inspect_vi_batch", {"vi_paths": [str(main_vi)]})
+    ]
+    synthesis_text = "".join(
+        str(item.get("content")) for item in calls[-1]
+    )
+    assert "子 VI 负责数组追加编码" in synthesis_text
+    assert "不要要求用户再次提供子 VI 路径" in synthesis_text
+
+
+def test_agent_stream_subvi_fanout_falls_back_to_pending_batch(tmp_path):
+    """无逻辑树（Case A）：pending 子 VI 先批量提取再进入子 Agent。"""
+
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    pseudo = "value = 2\n" * 30
+    registry = _SubviToolRegistry(
+        tmp_path / "out", pseudo_by_path={str(child): pseudo}
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    events = []
+    messages = [
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "subvi_paths": [str(child)],
+        },
+        {"role": "user", "content": "完整解析这个 VI，包括所有子 VI"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("读取输入并执行数值计算。"),
+                _polished_vi_reply("执行数值计算。", "叶子负责数值计算"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                messages,
+                threading.Event(),
+                registry,
+                on_tool=lambda phase, name, value: events.append(
+                    (phase, name, value)
+                ),
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert ("inspect_vi_batch", {"vi_paths": [str(child)]}) in registry.executed
+    phases = [(phase, name) for phase, name, _ in events]
+    assert ("start", "inspect_vi_batch") in phases
+    assert ("done", "subvi_agent_analysis") in phases
+    synthesis_text = "".join(
+        str(item.get("content")) for item in calls[-1]
+    )
+    assert "叶子负责数值计算" in synthesis_text
+    assert registry.marked == [("Leaf.vi", len(pseudo))]
+
+
+def test_agent_stream_subvi_failure_keeps_nudge_fallback(tmp_path):
+    """子 Agent 失败的 VI 不落 local_path：pending 仍在，nudge 兜底可用。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    pseudo = "value = 3\n" * 30
+    tree_file = _write_logic_tree(tmp_path, main_vi, child)
+    registry = _SubviToolRegistry(
+        tmp_path / "out", pseudo_by_path={str(child): pseudo}
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    events = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                # 子 Agent 两轮全失败（重试一次后放弃）→ failed
+                RuntimeError("route reset a"),
+                RuntimeError("route reset b"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            [],
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+                on_tool=lambda phase, name, value: events.append(
+                    (phase, name, value)
+                ),
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert registry.marked == []  # 失败不标记已读
+    done_payloads = [
+        value
+        for phase, name, value in events
+        if phase == "done" and name == "subvi_agent_analysis"
+    ]
+    assert len(done_payloads) == 1
+    assert done_payloads[0]["ok"] is False
+    assert "vi_path" not in done_payloads[0]  # 关键：不带路径 → 不清除 pending
+    # 失败记录落成 tool_memory 后 pending 仍包含该子 VI（nudge 兜底）
+    memory = persisted_tool_memory(
+        "subvi_agent_analysis", done_payloads[0]
+    )
+    assert memory["local_path"] == ""
+    from lv_trans.desktop_client import pending_subvi_reads
+
+    conversation = [
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "subvi_paths": [str(child)],
+        },
+        memory,
+    ]
+    assert pending_subvi_reads(registry, conversation) == [str(child)]
+    # 对照：成功记录会清 pending
+    ok_memory = persisted_tool_memory(
+        "subvi_agent_analysis",
+        {
+            "tool": "subvi_agent_analysis",
+            "vi_path": str(child),
+            "ok": True,
+        },
+    )
+    assert pending_subvi_reads(registry, [ok_memory]) == []
+
+
+def test_agent_stream_subvi_fanout_hits_cache_on_second_ask(tmp_path):
+    """同一伪代码二次询问命中产物缓存：子 Agent 零新模型调用。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    pseudo = "value = 4\n" * 30
+    tree_file = _write_logic_tree(tmp_path, main_vi, child)
+    registry = _SubviToolRegistry(
+        tmp_path / "out", pseudo_by_path={str(child): pseudo}
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+
+    first_calls = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("缓存事实草稿。"),
+                _polished_vi_reply("缓存整理正文。", "缓存摘要内容"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "第一次总结"},
+            ],
+            first_calls,
+        ),
+    ):
+        list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+            )
+        )
+
+    second_calls = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "第二次总结"},
+            ],
+            second_calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "第二次总结" in "".join(chunks)
+    # 第二轮只有主上下文 2 次调用：子 Agent 走缓存零调用
+    assert len(second_calls) == 2
+    assert len(first_calls) == 4
+    synthesis_text = "".join(
+        str(item.get("content")) for item in second_calls[-1]
+    )
+    assert "缓存摘要内容" in synthesis_text  # 缓存摘要仍注入最终综合
+
+
+def test_agent_stream_analyzes_main_vi_last_with_child_summaries(tmp_path):
+    """主 VI 也走隔离子 Agent：叶子先跑，主 VI 汇总时携带子节点精简摘要。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    main_pseudo = "main = 1\n" * 30
+    child_pseudo = "leaf = 2\n" * 30
+    tree_file = _write_logic_tree(tmp_path, main_vi, child)
+    registry = _SubviToolRegistry(
+        tmp_path / "out",
+        pseudo_by_path={str(main_vi): main_pseudo, str(child): child_pseudo},
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("叶子事实草稿。"),
+                _polished_vi_reply("叶子整理正文。", "叶子负责通道初始化"),
+                _grounded_vi_reply("主 VI 使用子 VI 完成配置。"),
+                _polished_vi_reply("主 VI 完成配置。", "主VI整合通道配置"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert len(calls) == 6  # Leaf 两轮 → Main 两轮 → 主上下文 2 轮
+    main_round_text = "".join(
+        str(item.get("content")) for item in calls[2]
+    )
+    assert "叶子负责通道初始化" in main_round_text  # 子摘要喂给了主 VI 汇总
+    # 叶子优先：主 VI 在子 VI 之后标记
+    assert registry.marked == [
+        ("Leaf.vi", len(child_pseudo)),
+        ("Main.vi", len(main_pseudo)),
+    ]
+    artifacts = list(
+        (tmp_path / "out" / ".lv_trans" / "subvi_analysis").glob("*.json")
+    )
+    assert len(artifacts) == 2
+    synthesis_text = "".join(
+        str(item.get("content")) for item in calls[-1]
+    )
+    assert "Main（主 VI）" in synthesis_text
+    assert "主VI整合通道配置" in synthesis_text
+    assert "Leaf（子 VI）" in synthesis_text
+    assert "覆盖 100%" not in synthesis_text
+
+
+def test_agent_stream_analyzes_main_vi_even_without_children(tmp_path):
+    """树只有根节点（无子 VI）时主 VI 仍独立分析——主上下文不再分页。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    pseudo = "main = 1\n" * 30
+    tree_file = (
+        tmp_path / "out" / ".lv_trans" / "logic_tree" / "Main.vi_logic_tree.json"
+    )
+    tree_file.parent.mkdir(parents=True, exist_ok=True)
+    tree_file.write_text(
+        json.dumps(
+            {
+                "nodes_by_path": {
+                    str(main_vi): {
+                        "vi_path": str(main_vi),
+                        "vi_name": "Main",
+                        "depth": 0,
+                        "status": "succeeded",
+                        "resolved_children": [],
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    registry = _SubviToolRegistry(
+        tmp_path / "out", pseudo_by_path={str(main_vi): pseudo}
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("主 VI 事实草稿。"),
+                _polished_vi_reply("主 VI 整理正文。", "主VI自身流程摘要"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                _subvi_conversation(tree_file),
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert len(calls) == 4  # 主 VI 事实综合 + 润色 + 主上下文 2 轮
+    assert registry.marked == [("Main.vi", len(pseudo))]
+    synthesis_text = "".join(
+        str(item.get("content")) for item in calls[-1]
+    )
+    assert "Main（主 VI）" in synthesis_text
+    assert "覆盖 100%" not in synthesis_text
+    assert "主VI自身流程摘要" in synthesis_text
+
+
+def test_agent_stream_no_tree_wires_pending_children_into_main_vi(tmp_path):
+    """无树（Case A）：主 VI 取自最近读取记录，汇总时带上本次分析的子 VI。"""
+
+    main_vi = tmp_path / "Main.vi"
+    main_vi.write_bytes(b"RSRC")
+    child = tmp_path / "Leaf.vi"
+    child.write_bytes(b"RSRC")
+    main_pseudo = "main = 1\n" * 30
+    child_pseudo = "leaf = 2\n" * 30
+    registry = _SubviToolRegistry(
+        tmp_path / "out",
+        pseudo_by_path={str(main_vi): main_pseudo, str(child): child_pseudo},
+    )
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    messages = [
+        {
+            "role": "system",
+            "content": "",
+            "kind": "tool_memory",
+            "local_path": str(main_vi),
+            "subvi_paths": [str(child)],
+        },
+        {"role": "user", "content": "完整解析这个 VI，包括所有子 VI"},
+    ]
+    with patch.object(
+        client,
+        "_stream_turn",
+        side_effect=_call_log_stream_turn(
+            [
+                _grounded_vi_reply("叶子数值计算事实。"),
+                _polished_vi_reply("叶子数值计算正文。", "叶子负责数值计算"),
+                _grounded_vi_reply("主 VI 整合叶子结果。"),
+                _polished_vi_reply("主 VI 整合正文。", "主VI整合数值计算"),
+                _TOOL_CALL_ASSISTANT,
+                {"role": "assistant", "content": "最终总结"},
+            ],
+            calls,
+        ),
+    ):
+        chunks = list(
+            client.agent_stream(
+                messages,
+                threading.Event(),
+                registry,
+            )
+        )
+
+    assert "最终总结" in "".join(chunks)
+    assert len(calls) == 6  # Leaf 两轮 → Main 两轮 → 主上下文 2 轮
+    main_round_text = "".join(
+        str(item.get("content")) for item in calls[2]
+    )
+    assert "叶子负责数值计算" in main_round_text
+    assert registry.marked == [
+        ("Leaf.vi", len(child_pseudo)),
+        ("Main.vi", len(main_pseudo)),
     ]
