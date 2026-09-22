@@ -1,3 +1,6 @@
 # Local AI credentials and endpoint settings.
 config/ai_config.json
 Source_code
+
+# Personal Claude Code permission settings.
+.claude/settings.local.json

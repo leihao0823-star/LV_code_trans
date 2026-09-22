@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from .agents import AgentCoordinator, RecursiveParseCoordinator, RecursiveParseRequest
@@ -25,10 +27,13 @@ from .common.logger import log_event
 from .common.polymorphic import instance_paths
 from .concurrency import BrokeredAdvisorClient, ComExtractionBroker
 from .output_layout import logic_tree_dir
+from .graph.dependency import dependency_layers, flatten_layers
+from .graph.discovery import ViIndex
 from .parser.pseudocode_parser import PseudocodeParser
 from .pipeline.single_vi import SingleVIPipeline
 from .pipeline.subvi_cache import register_subvi_from_info
 from .sdk import SDKLibrary
+from .types.naming import bounded_path_component, normalize_key, normalize_filename
 
 
 _QUOTED_VI_PATH_RE = re.compile(
@@ -304,6 +309,7 @@ class DesktopToolRegistry:
         # 子 Agent 分析的无 COM 伪代码来源；记录文件供跨会话兜底读取。
         self._logic_tree_pseudo_by_path: Dict[str, str] = {}
         self._logic_tree_record_by_path: Dict[str, str] = {}
+        self._logic_tree_file_by_path: Dict[str, str] = {}
         self._pseudo_total_chars: Dict[tuple, int] = {}
         self._pseudo_coverage: Dict[tuple, List[tuple[int, int]]] = {}
         self._inspected_paths: List[str] = []
@@ -640,6 +646,103 @@ class DesktopToolRegistry:
             latest_user_content
         )
 
+    def restore_logic_tree(self, raw_path: str) -> bool:
+        """Restore verified extraction records reachable from an explicitly approved root."""
+        def contained(path: Path) -> bool:
+            try:
+                return os.path.commonpath([str(self.output_root), str(path.resolve())]) == str(self.output_root)
+            except ValueError:
+                return False
+
+        try:
+            tree_path = Path(raw_path).resolve()
+            if not contained(tree_path):
+                return False
+            tree = json.loads(tree_path.read_text(encoding="utf-8"))
+            if tree.get("schema_version") != 2:
+                return False
+            root = Path(tree["root_path"]).resolve()
+            if _path_key(root) not in self._approved_vi_paths:
+                return False
+            nodes = {_path_key(Path(n["vi_path"])): n for n in tree["nodes_by_path"].values()}
+            edges = tree.get("edges", {})
+            index = ViIndex(root=root.parent)
+            index.by_path = {str(Path(n["vi_path"])).lower(): Path(n["vi_path"]) for n in nodes.values()}
+            queue = [root]
+            visited = set()
+            restored = False
+            while queue and len(visited) < 32:
+                path = queue.pop(0)
+                key = _path_key(path)
+                if key in visited:
+                    continue
+                visited.add(key)
+                node = nodes.get(key, {})
+                fingerprint = node.get("source_fingerprint", {})
+                ref = node.get("extraction_record") or {}
+                try:
+                    stat = path.stat()
+                    if fingerprint.get("mtime_ns") != stat.st_mtime_ns or fingerprint.get("size") != stat.st_size:
+                        continue
+                    record_path = Path(ref["path"]).resolve()
+                    if not contained(record_path):
+                        continue
+                    data = record_path.read_bytes()
+                    if hashlib.sha256(data).hexdigest() != ref.get("sha256"):
+                        continue
+                    record = json.loads(data.decode("utf-8"))
+                    pseudo = str(record.get("pseudo_code") or "")
+                    subvi_info = str(record.get("subvi_info") or "")
+                    if (
+                        not record.get("ok") or not pseudo
+                        or _path_key(Path(record["vi_path"])) != key
+                        or hashlib.sha256(pseudo.encode("utf-8")).hexdigest() != fingerprint.get("pseudo_sha256")
+                        or hashlib.sha256(subvi_info.encode("utf-8")).hexdigest() != fingerprint.get("subvi_sha256")
+                    ):
+                        continue
+                    self._validated_vi_path(str(path))
+                    ast = PseudocodeParser().parse(path, pseudo)
+                    actual = RecursiveParseCoordinator._resolve_callees(
+                        subvi_info, index, path, dependencies=list(ast.subvi_dependencies),
+                    )
+                    actual_keys = {_path_key(p) for p in actual}
+                    children = [Path(p) for p in edges.get(str(path).lower(), []) if _path_key(Path(p)) in actual_keys]
+                    self._main_to_subvis.setdefault(key, set()).update(_path_key(p) for p in children)
+                    self._register_tree_extraction(path, SimpleNamespace(
+                        pseudo_code=pseudo, subvi_info=subvi_info, errors=[], error_codes=[],
+                    ))
+                    self._logic_tree_record_by_path[key] = str(record_path)
+                    self._logic_tree_file_by_path[key] = str(tree_path)
+                    for child in children:
+                        if str(child) not in self._discovered_subvi_paths:
+                            self._discovered_subvi_paths.append(str(child))
+                    queue.extend(children)
+                    restored = True
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+            return restored
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    def record_analysis_status(self, vi_path: Path, status: str) -> None:
+        """Persist the model phase separately from local parse and conversion states."""
+        key = _path_key(vi_path)
+        raw = self._logic_tree_file_by_path.get(key)
+        if not raw or status not in {"succeeded", "degraded", "failed", "canceled", "skipped"}:
+            return
+        try:
+            path = Path(raw)
+            tree = json.loads(path.read_text(encoding="utf-8"))
+            node = next(n for n in tree["nodes_by_path"].values() if _path_key(Path(n["vi_path"])) == key)
+            stat = vi_path.stat()
+            fingerprint = node.get("source_fingerprint", {})
+            if fingerprint.get("mtime_ns") != stat.st_mtime_ns or fingerprint.get("size") != stat.st_size:
+                return
+            node["analysis_status"] = status
+            path.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            return
+
     def authorized_vi_paths(self) -> List[str]:
         """Return context paths that passed explicit approval."""
 
@@ -896,14 +999,12 @@ class DesktopToolRegistry:
             authorized_arguments = {"vi_path": str(vi_path)}
             if requested_target:
                 authorized_arguments["target"] = requested_target
+                authorized_arguments["include_dependencies"] = True
             self._approve_action(name, authorized_arguments)
             if name == "inspect_vi":
                 result = self._inspect_vi(vi_path)
             else:
-                result = self._convert_vi(
-                    vi_path,
-                    str(requested_target),
-                )
+                result = self._convert_dependency_closure(vi_path, str(requested_target))
         result = self._attach_dialog_summary(result, dialog_cursor)
         result = self._attach_auto_grant_summary(result, grant_cursor)
         return self._attach_path_resolution_summary(result, resolution_cursor)
@@ -1406,22 +1507,40 @@ class DesktopToolRegistry:
         vi_path: Path,
         result: Any,
         agent: LvTransAgent,
+        *,
+        authorized_root: bool = False,
     ) -> Dict[str, Any] | None:
         """Parse reachable children through bounded local subagents when allowed."""
 
-        if not result.pseudo_code or not self._should_build_logic_tree(vi_path):
+        if not result.pseudo_code or (not authorized_root and not self._should_build_logic_tree(vi_path)):
             return None
 
         max_restarts = _batch_max_restarts()
         restarts_used = 0
         run_id = "desktop-logic-{}".format(time.time_ns())
         records_dir = logic_tree_dir(self.output_root) / run_id / "extract"
-        record_index = 0
+        record_index = 1
+        records_dir.mkdir(parents=True, exist_ok=True)
+        root_payload = self._register_tree_extraction(vi_path, result)
+        if root_payload is not None:
+            self._logic_tree_record_by_path[_path_key(vi_path)] = str(
+                self._write_extract_record(records_dir, 0, vi_path, root_payload)
+            )
 
         def extract_child(path: Path):
             """Extract one child, recovering a poisoned shared COM session once."""
 
             nonlocal restarts_used, record_index
+            cached = self._cached_extraction(path)
+            if cached is not None:
+                artifact = SimpleNamespace(pseudo_code=cached[0], subvi_info=cached[1], errors=[], error_codes=[])
+                payload = self._register_tree_extraction(path, artifact)
+                if payload is not None:
+                    self._logic_tree_record_by_path[_path_key(path)] = str(
+                        self._write_extract_record(records_dir, record_index, path, payload)
+                    )
+                    record_index += 1
+                return artifact
             retried = False
             while True:
                 try:
@@ -1490,6 +1609,7 @@ class DesktopToolRegistry:
                     subvi_by_path={str(vi_path): result.subvi_info},
                     extract_fn=extract_child,
                     execution_mode="auto",
+                    record_by_path=self._logic_tree_record_by_path,
                 ),
                 stop_event=self._stop_event,
             )
@@ -1503,6 +1623,12 @@ class DesktopToolRegistry:
                 level="WARNING",
             )
             return None
+        for node in tree.nodes_by_path.values():
+            self._logic_tree_file_by_path[_path_key(Path(node.vi_path))] = tree.artifact_path
+        for parent, children in tree.edges.items():
+            self._main_to_subvis.setdefault(_path_key(Path(parent)), set()).update(
+                _path_key(Path(child)) for child in children
+            )
         return {
             "logic_tree_file": tree.artifact_path,
             "logic_tree_summary": tree.compact_text(),
@@ -1695,10 +1821,15 @@ class DesktopToolRegistry:
         if full:
             # 用缓存全文覆盖 payload 里的 _trim_text 截断版，超大 VI 也不再丢尾部。
             record["pseudo_code"] = full
+        cached = self._cached_extraction(vi_path)
+        if cached is not None:
+            record["subvi_info"] = cached[1]
         safe_stem = (
             re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
         )
-        record_path = records_dir / "{:05d}_{}.json".format(index + 1, safe_stem)
+        record_path = records_dir / "{:05d}_{}.json".format(
+            index + 1, bounded_path_component(safe_stem, hash_source=str(vi_path)),
+        )
         record_path.write_text(
             json.dumps(record, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
@@ -2283,6 +2414,146 @@ class DesktopToolRegistry:
             return None
         return pseudo, self._subvi_info_cache.get(cache_key, "")
 
+    def _convert_dependency_closure(self, vi_path: Path, target: str) -> Dict[str, Any]:
+        """Extract one authorized closure, then generate callees before callers."""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output_dir = self.output_root / ("recursive_" + stamp)
+        broker_client = BrokeredAdvisorClient(self._com_broker)
+        agent = LvTransAgent(broker_client)
+        self._activate_client(broker_client)
+        try:
+            cached = self._cached_extraction(vi_path)
+            root = (
+                SimpleNamespace(pseudo_code=cached[0], subvi_info=cached[1], errors=[], error_codes=[])
+                if cached is not None else agent.extract(ConversionTask(
+                    vi_path=vi_path, target=TargetLanguage.PYTHON, output_dir=output_dir,
+                ))
+            )
+            tree_info = self._build_logic_tree(vi_path, root, agent, authorized_root=True)
+            if not tree_info:
+                return {"tool": "convert_vi", "vi_path": str(vi_path), "target": target,
+                        "ok": False, "degraded": False, "output_dir": str(output_dir),
+                        "errors": list(getattr(root, "errors", [])) or ["递归提取/解析未完成，未生成代码"],
+                        "canceled": self._stopped()}
+            tree_file = Path(tree_info["logic_tree_file"])
+            tree = json.loads(tree_file.read_text(encoding="utf-8"))
+            nodes = tree["nodes_by_path"]
+            edges = tree.get("edges", {})
+            prepared: Dict[str, Dict[str, Any]] = {}
+            terminal: Dict[str, Dict[str, Any]] = {}
+            paths: List[Path] = []
+            # Grant through real direct edges in breadth order, not a flat path list.
+            for node in sorted(nodes.values(), key=lambda n: (n.get("depth", 0), n["vi_path"])):
+                path = Path(node["vi_path"])
+                key = _path_key(path)
+                paths.append(path)
+                if node.get("extraction_status") != "succeeded" or node.get("parse_status") not in {"succeeded", "degraded"}:
+                    terminal[key] = {"vi_path": str(path), "ok": False, "degraded": False,
+                                     "errors": node.get("diagnostics") or [node.get("skipped_reason") or "解析未完成"]}
+                    continue
+                try:
+                    self._validated_vi_path(str(path))
+                    extract = self._cached_extraction(path)
+                    fingerprint = node.get("source_fingerprint", {})
+                    stat = path.stat()
+                    if (
+                        extract is None
+                        or fingerprint.get("mtime_ns") != stat.st_mtime_ns
+                        or fingerprint.get("size") != stat.st_size
+                        or fingerprint.get("pseudo_sha256") != hashlib.sha256(extract[0].encode("utf-8")).hexdigest()
+                        or fingerprint.get("subvi_sha256") != hashlib.sha256(extract[1].encode("utf-8")).hexdigest()
+                    ):
+                        raise ValueError("VI 在计划创建后发生变化，必须重新提取")
+                    prepared[key] = {"vi_path": str(path), "ok": True, "pseudo_code": extract[0], "subvi_info": extract[1]}
+                    register_subvi_from_info(self._sdk, str(path), extract[1])
+                except (OSError, ValueError) as exc:
+                    terminal[key] = {"vi_path": str(path), "ok": False, "degraded": False, "errors": [str(exc)]}
+            self._approve_action("convert_vi", {"vi_path": str(vi_path), "target": target,
+                                 "include_dependencies": True, "vi_paths": [str(p) for p in paths]})
+            ordered = flatten_layers(dependency_layers(paths, edges))
+            identities: Dict[str, List[Path]] = {}
+            for path in paths:
+                for identity in ("module:" + normalize_filename(path.name), "symbol:" + normalize_key(path.stem)):
+                    identities.setdefault(identity, []).append(path)
+            for matches in identities.values():
+                if len(matches) < 2:
+                    continue
+                message = "依赖名称冲突，不能安全生成共享模块: " + ", ".join(str(p) for p in matches)
+                for path in matches:
+                    key = _path_key(path)
+                    prepared.pop(key, None)
+                    terminal[key] = {"vi_path": str(path), "ok": False, "degraded": False, "errors": [message]}
+            # A prior conversion is not evidence for this run's dependency revision.
+            for path in paths:
+                self._sdk.converted_functions.pop(str(path).lower(), None)
+                self._sdk.converted_python.pop(str(path).lower(), None)
+            generated, _, _, _, unstable = self._convert_vi_paths(
+                [p for p in ordered if _path_key(p) in prepared], agent, target,
+                prepared_payloads=prepared, shared_sdk=self._sdk,
+                record_by_path=self._logic_tree_record_by_path, output_dir=output_dir,
+            )
+            terminal.update({_path_key(Path(item["vi_path"])): item for item in generated})
+            for path in ordered:
+                key = _path_key(path)
+                terminal.setdefault(key, {"vi_path": str(path), "ok": False, "degraded": False,
+                                         "errors": ["用户停止，未生成代码"], "canceled": True})
+            # Propagate missing/degraded child evidence up to callers, including SCCs.
+            for _ in range(len(paths)):
+                changed = False
+                for path in ordered:
+                    item = terminal[_path_key(path)]
+                    bad = [p for p in edges.get(str(path).lower(), [])
+                           if not terminal.get(_path_key(Path(p)), {}).get("ok")
+                           or terminal.get(_path_key(Path(p)), {}).get("degraded")]
+                    if bad and item.get("ok") and not item.get("degraded"):
+                        item["degraded"] = True
+                        item.setdefault("warnings", []).append("依赖未完整转换: " + ", ".join(bad))
+                        changed = True
+                if not changed:
+                    break
+            results = [terminal[_path_key(path)] for path in ordered]
+            for node in nodes.values():
+                item = terminal[_path_key(Path(node["vi_path"]))]
+                node.setdefault("conversion_status", {})[target] = (
+                    "canceled" if item.get("canceled") else "failed" if not item.get("ok")
+                    else "degraded" if item.get("degraded") else "succeeded"
+                )
+            root_result = dict(terminal.get(_path_key(vi_path), {}))
+            source_file = root_result.get("source_file", "")
+            generated_source = ""
+            if source_file:
+                try:
+                    generated_source = Path(source_file).read_text(encoding="utf-8")[:_MAX_TOOL_TEXT]
+                except (OSError, UnicodeError) as exc:
+                    root_result["ok"] = False
+                    root_result.setdefault("errors", []).append("生成源码不可读取: {}".format(exc))
+                    terminal[_path_key(vi_path)].update(root_result)
+                    for node in nodes.values():
+                        if _path_key(Path(node["vi_path"])) == _path_key(vi_path):
+                            node["conversion_status"][target] = "failed"
+            tree_file.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+            failed = sum(not item.get("ok") for item in results)
+            degraded = sum(bool(item.get("degraded")) for item in results)
+            root_result.update(
+                tool="convert_vi", vi_path=str(vi_path), target=target,
+                ok=bool(root_result.get("ok")) and not failed and not self._stopped(),
+                degraded=bool(degraded or tree.get("truncated_reason")),
+                output_dir=str(output_dir), include_dependencies=True,
+                dependency_total=max(0, len(results) - 1), dependency_results=results,
+                succeeded=len(results) - failed, failed=failed,
+                logic_tree=tree_info, canceled=self._stopped(), labview_unstable=unstable,
+                material_source="local_advisor_and_deterministic_parser",
+                generated_source=generated_source,
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+            report = output_dir / "dependency_conversion.json"
+            root_result["report_file"] = str(report)
+            report.write_text(json.dumps(root_result, ensure_ascii=False, indent=2), encoding="utf-8")
+            return root_result
+        finally:
+            self._release_client(broker_client)
+            broker_client.close()
+
     def _convert_vi(
         self,
         vi_path: Path,
@@ -2292,6 +2563,7 @@ class DesktopToolRegistry:
         pseudo: str | None = None,
         subvi_info: str | None = None,
         sdk: SDKLibrary | None = None,
+        output_dir: Path | None = None,
     ) -> Dict[str, Any]:
         normalized_target = target.strip().lower()
         if normalized_target not in {"python", "c"}:
@@ -2299,7 +2571,9 @@ class DesktopToolRegistry:
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
-        output_dir = self.output_root / "{}_{}".format(safe_stem, stamp)
+        output_dir = output_dir or self.output_root / "{}_{}".format(
+            bounded_path_component(safe_stem, 40, hash_source=str(vi_path)), stamp,
+        )
         # 传入 agent 时复用其热 COM 会话（批处理共享一个 client），调用方负责关闭。
         owns_agent = agent is None
         pipeline = SingleVIPipeline(
@@ -2347,12 +2621,35 @@ class DesktopToolRegistry:
             if path.is_file():
                 c_sources[str(path)] = _trim_text(path.read_text(encoding="utf-8"))
 
+        from .artifacts import artifact_accepted, reduce_artifact
+
+        requested = reduce_artifact(
+            normalized_target, result.validation.get("artifacts", {}).get(normalized_target, {}),
+        )
+        result.validation.setdefault("artifacts", {})[normalized_target] = requested
+        errors = list(result.errors)
+        warnings = list(result.warnings)
+        lowering_status = str(requested.get("lowering", "UNKNOWN")).upper()
+        target_status = requested["status"]
+        if not artifact_accepted(target_status, "dev"):
+            errors.append("requested {} artifact failed: {}".format(
+                normalized_target, ", ".join(requested["reasons"]),
+            ))
+        # Producer errors affect this operation, not another target's proof.
+        if normalized_target == "c" and target_status in {"degraded", "not_verified"}:
+            warnings.append("C artifact is not fully verified; inspect its contract/lowering/compile states")
+        syntax_state = requested.get("syntax", "not_run")
         return {
             "tool": "convert_vi",
             "vi_path": str(vi_path),
             "target": normalized_target,
-            "ok": not result.errors,
-            "degraded": bool(result.warnings or result.validation.get("degraded")),
+            "requested_artifact": requested,
+            "requested_target_status": target_status,
+            "syntax_ok": None if syntax_state == "not_run" else syntax_state == "passed",
+            "lowering_status": lowering_status,
+            "ok": not errors,
+            "degraded": bool(warnings or result.validation.get("degraded")
+                             or target_status in {"degraded", "not_verified"}),
             "steps": list(result.steps),
             "ast_ops": result.ast_ops,
             "subvi_dependencies": list(result.subvi_deps),
@@ -2360,8 +2657,8 @@ class DesktopToolRegistry:
             "generated_source": generated_source,
             "c_sources": c_sources,
             "validation": result.validation,
-            "errors": list(result.errors),
-            "warnings": list(result.warnings),
+            "errors": errors,
+            "warnings": warnings,
             "output_dir": str(output_dir),
             "canceled": self._stopped(),
         }
@@ -2379,6 +2676,7 @@ class DesktopToolRegistry:
         parse_by_path: Optional[Dict[str, Any]] = None,
         record_by_path: Optional[Dict[str, str]] = None,
         restart_limit: int | None = None,
+        output_dir: Path | None = None,
     ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
         """对显式 VI 路径列表跑 convert：共享热会话 + 重启续跑。
 
@@ -2423,6 +2721,8 @@ class DesktopToolRegistry:
                         )
                     if shared_sdk is not None:
                         convert_kwargs["sdk"] = shared_sdk
+                    if output_dir is not None:
+                        convert_kwargs["output_dir"] = output_dir
                     value = self._convert_vi(
                         vi_path,
                         target,
@@ -2436,10 +2736,16 @@ class DesktopToolRegistry:
                         "degraded": bool(value.get("degraded")),
                         "ast_ops": value.get("ast_ops", 0),
                         "source_file": value.get("source_file", ""),
+                        "c_sources": value.get("c_sources", {}),
+                        "validation": validation,
+                        "steps": value.get("steps", []),
                         "output_dir": value.get("output_dir", ""),
-                        "syntax_ok": validation.get("syntax_ok"),
-                        "result_ok": validation.get("result_ok"),
-                        "lowering_status": validation.get("lowering_status"),
+                        "target": target,
+                        "requested_artifact": value.get("requested_artifact", {}),
+                        "requested_target_status": value.get("requested_target_status", "not_verified"),
+                        "syntax_ok": value.get("syntax_ok", validation.get("syntax_ok") if target == "python" else None),
+                        "result_ok": validation.get("result_ok") if target == "python" else None,
+                        "lowering_status": value.get("lowering_status", validation.get("lowering_status") if target == "python" else "NOT_VERIFIED"),
                         "errors": list(value.get("errors", [])),
                         "error_codes": list(value.get("error_codes", [])),
                         "warnings": list(value.get("warnings", [])),
@@ -2736,6 +3042,18 @@ class DesktopToolRegistry:
             else:
                 generation_paths.append(vi_path)
 
+        folder_index = ViIndex(root=folder)
+        folder_index.by_path = {str(path).lower(): path for path in vi_paths}
+        folder_index.by_name_key = {normalize_key(path.stem): path for path in vi_paths}
+        folder_edges = {
+            str(path).lower(): [str(child) for child in RecursiveParseCoordinator._resolve_callees(
+                str(payload_by_path.get(_path_key(path), {}).get("subvi_info", "")),
+                folder_index, path,
+                dependencies=list(getattr(parse_by_path.get(_path_key(path)), "dependencies", [])),
+            )]
+            for path in generation_paths
+        }
+        generation_paths = flatten_layers(dependency_layers(generation_paths, folder_edges))
         generation_unstable = False
         if generation_paths:
             broker_client = BrokeredAdvisorClient(self._com_broker)
@@ -2758,6 +3076,7 @@ class DesktopToolRegistry:
                         parse_by_path=parse_by_path,
                         record_by_path=record_by_path,
                         restart_limit=remaining_restarts,
+                        output_dir=batch_dir,
                     )
                 )
             finally:

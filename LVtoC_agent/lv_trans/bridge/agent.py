@@ -137,27 +137,30 @@ class LvTransAgent:
     def extract_and_save(self, task: ConversionTask) -> tuple[Path, ConversionResult]:
         from ..output_layout import cache_dir, extract_record_path
 
+        from ..batch.freshness import SourceIdentity, make_extraction_record
+        from ..common.atomic import atomic_write_text
+        identity = None
+        try:
+            identity = SourceIdentity.capture(task.vi_path).to_dict() if task.vi_path.is_file() else None
+        except OSError:
+            pass  # Preserve a diagnostic record without claiming source binding.
         result = self.extract(task)
+        if identity is not None:
+            try:
+                unchanged = SourceIdentity.capture(task.vi_path).to_dict() == identity
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                result.errors.append("source_changed_during_extraction")
+                result.pseudo_code = ""
         out_dir = task.output_dir.resolve()
         cache_dir(out_dir).mkdir(parents=True, exist_ok=True)
 
-        stem = task.vi_path.stem
-        record_path = extract_record_path(out_dir, stem)
-        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path = extract_record_path(out_dir, task.vi_path)
         source = "vi_advisor" if result.pseudo_code else "failed"
-        record_path.write_text(
-            json.dumps(
-                {
-                    "vi_path": str(task.vi_path.resolve()),
-                    "extraction_source": source,
-                    "pseudo": result.pseudo_code,
-                    "subvi_info": result.subvi_info,
-                    "errors": result.errors,
-                    "error_codes": result.error_codes,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        payload = make_extraction_record(task.vi_path, result.pseudo_code, result.subvi_info,
+            producer=source, source_identity=identity) if identity is not None else {"vi_path": str(task.vi_path.resolve())}
+        payload.update(extraction_source=source, pseudo=result.pseudo_code,
+            subvi_info=result.subvi_info, errors=result.errors, error_codes=result.error_codes)
+        atomic_write_text(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
         return record_path, result

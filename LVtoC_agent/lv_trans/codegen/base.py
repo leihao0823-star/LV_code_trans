@@ -47,16 +47,15 @@ class BaseGenerator(ABC):
         lines: list[str] = []
 
         if node.kind == IrNodeKind.ASSIGN:
-            tgt = node.semantic_name or node.attrs.get("target", "")
+            tgt = node.attrs.get("target", "")
             val = node.attrs.get("value", "")
             sc = node.attrs.get("semantic_constant")
-            if sc and sc.replace(" ", "").isidentifier():
-                val = sc
-            elif sc:
+            if sc:
+                # Semantic proposals are annotations, never numeric source truth.
                 sem = f"  # {sc}" if not sem else f"{sem}; {sc}"
             lines.append(f"{pad}{tgt} = {val}{sem}")
         elif node.kind == IrNodeKind.CALL:
-            callee = node.semantic_name or node.attrs.get("callee", "")
+            callee = node.attrs.get("callee", "")
             lines.append(f"{pad}{callee}({node.attrs['args']}){sem}")
         elif node.kind == IrNodeKind.RETURN:
             lines.append(f"{pad}return {node.attrs['value']}")

@@ -5,7 +5,6 @@ exec 始终 ``python -X utf8``（指南 §2.5，避免 Windows GBK）。
 
 from __future__ import annotations
 
-import py_compile
 import re
 import subprocess
 import sys
@@ -14,28 +13,39 @@ from typing import Any
 
 
 def validate_python_file(path: Path) -> dict[str, Any]:
-    path = path.resolve()
-    if not path.is_file():
-        return {"syntax_ok": False, "error": f"missing file: {path}"}
     try:
-        py_compile.compile(str(path), doraise=True)
-        return {"syntax_ok": True, "path": str(path)}
-    except py_compile.PyCompileError as exc:
-        return {"syntax_ok": False, "path": str(path), "error": str(exc)}
+        path = path.resolve()
+        source = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        return {
+            "syntax_ok": False,
+            "path": str(path),
+            "error": "{}: {}".format(type(exc).__name__, exc),
+            "error_kind": (
+                "missing_file" if isinstance(exc, FileNotFoundError)
+                else "decode" if isinstance(exc, UnicodeError) else "io"
+            ),
+        }
+    result = validate_python_source(source, label=str(path))
+    result["path"] = str(path)
+    return result
 
 
 def validate_python_source(source: str, *, label: str = "<generated>") -> dict[str, Any]:
-    import tempfile
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False, encoding="utf-8") as f:
-        f.write(source)
-        tmp = Path(f.name)
+    """Check compilation without executing code or writing bytecode/cache files."""
     try:
-        result = validate_python_file(tmp)
-        result["label"] = label
+        compile(source, label, "exec", dont_inherit=True)
+        return {"syntax_ok": True, "label": label}
+    except (SyntaxError, ValueError, TypeError) as exc:
+        result: dict[str, Any] = {
+            "syntax_ok": False,
+            "label": label,
+            "error": "{}: {}".format(type(exc).__name__, exc),
+            "error_kind": "syntax",
+        }
+        if isinstance(exc, SyntaxError):
+            result.update(line=exc.lineno, offset=exc.offset, text=(exc.text or "")[:500])
         return result
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def exec_python_file(

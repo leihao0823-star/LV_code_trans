@@ -1,23 +1,81 @@
-"""IR → optimize → generate（按目标语言选择 Python/C 生成器）。"""
-
+"""Shared preparation, deterministic baseline and fail-closed candidate assessment."""
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from ..bridge.agent import TargetLanguage
 from ..ir.nodes import IrModule
-from ..ir.optimize import optimize
 from ..lowering.report import LoweringReport
 from ..registry import ConvertedVI
+from .artifact_contract import candidate_violations, digest
+from .readability_plan import PreparedCodegen, prepare_codegen, measure_readability, readability_penalty
 from .c_gen import CGenerator
 from .python_gen import PythonGenerator
 
 
+@dataclass
+class GenerationOutcome:
+    source: str
+    header: object
+    report: dict
+    lowering: object
+    baseline_source: str
+    baseline_sha256: str
+    prepared: PreparedCodegen
+
+
 def get_generator(target: TargetLanguage):
-    """按 TargetLanguage 返回对应生成器实例。"""
     if target == TargetLanguage.PYTHON:
         return PythonGenerator()
     if target == TargetLanguage.C:
         return CGenerator()
-    raise ValueError(f"Unsupported target: {target}")
+    raise ValueError("Unsupported target: {}".format(target))
+
+
+def generate_and_assess(prepared: PreparedCodegen, target: TargetLanguage, *, use_llm=False, ai_client=None):
+    gen = get_generator(target)
+    gen.prepared_context = prepared
+    first, second = gen.generate(prepared.module, prepared.subvis)
+    source, header = (first, second) if target == TargetLanguage.PYTHON else (second, first)
+    baseline = source
+    report = dict(getattr(gen, "last_quality_report", None) or {})
+    lowering = getattr(gen, "last_lowering_report", None)
+    report["baseline_sha256"] = digest(baseline)
+    trace = {"outcome": "disabled"}
+    if use_llm:
+        trace = {"outcome": "fallback", "reason": "unavailable"}
+        if target != TargetLanguage.PYTHON:
+            trace["reason"] = "target_not_supported"
+        elif ai_client is not None and getattr(ai_client, "enabled", False):
+            from ..ai.codegen_adapter import llm_generate_python
+            adapter_trace = {}
+            try:
+                candidate = llm_generate_python(prepared.module, prepared.subvis, ai_client, trace=adapter_trace)
+                if candidate is None:
+                    reason = adapter_trace.get("reason")
+                    trace["reason"] = reason if reason in {"disabled", "chat_error", "non_dict", "empty_source", "syntax", "rule"} else "empty_or_invalid_candidate"
+                else:
+                    candidate_source, _meta, _candidate_lowering = candidate
+                    violations = candidate_violations(baseline, candidate_source, "python", prepared.contract.outputs)
+                    violations.extend(prepared.contract.assess(candidate_source, "python")["violations"])
+                    trace["violations"] = violations
+                    if violations:
+                        trace["reason"] = "contract_rejected"
+                    elif readability_penalty(candidate_source, "python") >= readability_penalty(baseline, "python"):
+                        trace["reason"] = "no_verified_improvement"
+                    else:
+                        source = candidate_source
+                        trace = {"outcome": "used", "equivalence": "restricted_ast_alpha"}
+                        report["readability"] = measure_readability(
+                            source, "python", prepared.name_plan, prepared.pass_diagnostics,
+                            prepared.contract.assess(source, "python"))
+            except Exception:
+                # Provider details may contain URLs, request material or credentials.
+                trace["reason"] = "failed"
+    report["llm"] = trace
+    if "readability" in report:
+        report["readability"]["states"]["lowering"] = lowering.status if lowering else "not_verified"
+    return GenerationOutcome(source, header, report, lowering, baseline, digest(baseline), prepared)
 
 
 def generate_from_ir(
@@ -27,43 +85,9 @@ def generate_from_ir(
     *,
     use_llm: bool = False,
     ai_client=None,
+    sdk=None,
 ) -> tuple[str, str | None, dict | None, LoweringReport | None]:
-    """优化 IR 后生成源码；附带 quality / lowering 报告（若生成器提供）。
-
-    ``use_llm=True`` 且 ``target==PYTHON`` 且 ``ai_client.enabled`` 时，优先让 LLM
-    直读 IR 生成可读 Python；任一门禁校验失败（见 codegen_adapter）则回退规则
-    codegen。默认 ``use_llm=False``，行为与现状完全一致（零回归）。
-    """
-    optimized = optimize(module)
-    llm_trace: dict = {}
-    if (
-        use_llm
-        and target == TargetLanguage.PYTHON
-        and ai_client is not None
-        and getattr(ai_client, "enabled", False)
-    ):
-        # 惰性导入：仅在 LLM 路径实际触发时加载 adapter 及其依赖。
-        from ..ai.codegen_adapter import llm_generate_python
-
-        result = llm_generate_python(optimized, subvis, ai_client, trace=llm_trace)
-        if result is not None:
-            source, meta, lowering = result
-            report = {
-                "lowering_status": lowering.status,
-                "llm": {"outcome": "used", "meta": meta},
-            }
-            return source, None, report, lowering
-        # LLM 尝试失败 → 回退规则；llm_trace["reason"] 记录原因供批量路径统计命中率。
-    gen = get_generator(target)
-    # 生成器返回顺序不一致：PythonGenerator → (source, None)，CGenerator → (header, source)。
-    # 直接 (source, header) 解包会把 C 的 .h/.c 互换（batch 路径实测 .c 里是头文件）。
-    first, second = gen.generate(optimized, subvis)
-    if target == TargetLanguage.PYTHON:
-        source, header = first, second
-    else:
-        header, source = first, second
-    report = getattr(gen, "last_quality_report", None)
-    lowering = getattr(gen, "last_lowering_report", None)
-    if llm_trace.get("reason"):
-        report = {**(report or {}), "llm": {"outcome": "fallback", "reason": llm_trace["reason"]}}
-    return source, header, report, lowering
+    """Compatibility adapter: (source, header, quality, lowering), including C."""
+    outcome = generate_and_assess(prepare_codegen(module, subvis, sdk=sdk), target,
+                                  use_llm=use_llm, ai_client=ai_client)
+    return outcome.source, outcome.header, outcome.report, outcome.lowering

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -26,6 +27,17 @@ def _hidden_root():
     return root
 
 
+@contextmanager
+def _desktop(folder):
+    with patch("lv_trans.desktop_client.app_data_dir", return_value=Path(folder)):
+        root = _hidden_root()
+        app = LVAgentDesktop(root)
+        try:
+            yield root, app
+        finally:
+            app._close()
+
+
 def _button_texts(widget):
     values = []
     for child in widget.winfo_children():
@@ -36,12 +48,7 @@ def _button_texts(widget):
 
 
 def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.runtimes[app.active_id].attachments = [
             Path(folder) / ("very_long_labview_file_name_{:02d}.vi".format(index))
             for index in range(40)
@@ -59,16 +66,10 @@ def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
         assert "分析 VI" not in _button_texts(app.main)
         assert "Python" not in _button_texts(app.main)
         assert "C" not in _button_texts(app.main)
-        app._close()
 
 
 def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.settings.api_key = "runtime-secret"
         dialog = SettingsDialog(root, app.settings, lambda _settings: None)
         dialog.withdraw()
@@ -78,7 +79,8 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         assert dialog.key_entry.cget("show") == "●"
         assert not hasattr(dialog, "show_key")
         assert not hasattr(dialog, "vi_batch_size")
-        assert not hasattr(dialog, "base_url")
+        assert isinstance(dialog.base_url, tk.StringVar)
+        assert dialog.base_url.get() == app.settings.base_url
         assert tuple(dialog.provider_select.cget("values")) == (
             "GLM",
             "GPT",
@@ -89,7 +91,6 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         dialog._provider_changed()
         assert dialog.model.get() == "deepseek-v4-flash"
         dialog.destroy()
-        app._close()
 
 
 def test_send_preserves_conversation_text_without_language_prefixes():
@@ -104,12 +105,7 @@ def test_send_preserves_conversation_text_without_language_prefixes():
         def close(self, **_kwargs):
             pass
 
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.settings.api_key = "session-only"
         app.io_scheduler = Scheduler()
         original = "请转换这个 VI，但先说明你需要什么信息"
@@ -123,7 +119,16 @@ def test_send_preserves_conversation_text_without_language_prefixes():
         assert "【请转换为" not in runtime.pending_text
         assert "【只读取分析" not in runtime.pending_text
         runtime.finish("canceled")
-        app._close()
+
+
+def test_layout_cleanup_stops_writer_after_failed_assertion():
+    with TemporaryDirectory() as folder:
+        with pytest.raises(AssertionError, match="simulated layout failure"):
+            with _desktop(folder) as (_root, app):
+                writer = app.persistence_writer
+                assert writer.is_alive
+                raise AssertionError("simulated layout failure")
+        assert not writer.is_alive
 
 
 def test_stop_signals_labview_registry_and_active_model_stream():

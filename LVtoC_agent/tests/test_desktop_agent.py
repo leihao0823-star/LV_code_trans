@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1559,7 +1560,7 @@ def test_anthropic_payload_converts_parallel_tool_results():
 
 
 def test_chat_payload_normalizes_deepseek_display_name_to_wire_id():
-    # deepseek-v4-flash 是显示名，DeepSeek 官方 API 只认 wire_id deepseek-chat。
+    # 当前 V4 模型名称直接映射官方 wire ID，不再回退旧别名。
     settings = ModelSettings(
         base_url="https://api.deepseek.com",
         provider="DeepSeek",
@@ -1571,7 +1572,7 @@ def test_chat_payload_normalizes_deepseek_display_name_to_wire_id():
         [{"role": "user", "content": "ping"}],
         stream=False,
     )
-    assert payload["model"] == "deepseek-chat"
+    assert payload["model"] == "deepseek-v4-flash"
 
 
 def test_chat_payload_omits_thinking_for_gpt_model():
@@ -2753,27 +2754,21 @@ def test_agent_stream_uses_intent_filtered_tool_schemas():
 
 
 def test_agent_stream_directly_converts_single_vi_without_duplicate_inspection():
+    from lv_trans.desktop_client import ProviderRequestError
+
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     registry = _FakeToolRegistry()
     with patch.object(
         client,
         "_stream_turn",
-        side_effect=RuntimeError("模型服务返回 HTTP 400：tools unsupported"),
-    ), patch.object(client, "stream", return_value=iter(["兼容回答"])):
-        chunks = list(
-            client.agent_stream(
-                [
-                    {
-                        "role": "user",
-                        "content": r"把 `D:\LabVIEW Examples\Demo.vi` 转换为 C",
-                    }
-                ],
-                threading.Event(),
-                registry,
-            )
-        )
-
-    assert "".join(chunks) == "兼容回答"
+        side_effect=ProviderRequestError(400, "tools unsupported"),
+    ), patch.object(client, "stream") as fallback:
+        with pytest.raises(ProviderRequestError):
+            list(client.agent_stream(
+                [{"role": "user", "content": r"把 `D:\LabVIEW Examples\Demo.vi` 转换为 C"}],
+                threading.Event(), registry,
+            ))
+    fallback.assert_not_called()
     assert registry.executed == [
         (
             "convert_vi",
@@ -4170,13 +4165,19 @@ def _hidden_root():
     return root
 
 
-def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
+@contextmanager
+def _desktop(folder):
+    with patch("lv_trans.desktop_client.app_data_dir", return_value=Path(folder)):
         root = _hidden_root()
         app = LVAgentDesktop(root)
+        try:
+            yield root, app
+        finally:
+            app._close()
+
+
+def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.attachments = [
             Path(folder) / ("very_long_labview_file_name_{:02d}.vi".format(index))
             for index in range(40)
@@ -4189,7 +4190,6 @@ def test_many_attachment_chips_keep_composer_actions_in_fixed_layout():
         assert app.actions.winfo_manager() == "pack"
         assert app.send_button.winfo_manager() == "pack"
         assert app.permission_button.winfo_manager() == "pack"
-        app._close()
 
 
 def test_typed_vi_path_requires_and_persists_conversation_approval(tmp_path):
@@ -4543,12 +4543,7 @@ def test_permission_dialog_offers_three_conversation_modes():
 
 
 def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.settings.api_key = "runtime-secret"
         dialog = SettingsDialog(root, app.settings, lambda _settings: None)
         dialog.withdraw()
@@ -4568,16 +4563,10 @@ def test_settings_dialog_never_binds_saved_plaintext_key_to_widget():
         dialog._provider_changed()
         assert dialog.model.get() == "deepseek-v4-flash"
         dialog.destroy()
-        app._close()
 
 
 def test_settings_dialog_preserves_custom_model_name_and_saves_on_close():
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         app.settings.model = "glm-5.3"
         saved = []
         dialog = SettingsDialog(root, app.settings, saved.append)
@@ -4607,7 +4596,6 @@ def test_settings_dialog_preserves_custom_model_name_and_saves_on_close():
         saved_settings = saved[0]
         assert isinstance(saved_settings, type(app.settings))
         dialog.destroy()
-        app._close()
         # 落盘后重新加载，模型名仍是 glm-5.3（保存路径 round-trip）。
         reloaded = type(app.settings).load()
         assert reloaded.model == "glm-5.3"
@@ -4629,12 +4617,7 @@ def test_settings_dialog_and_apply_known_model_preserve_forwarder_base_url():
     assert settings.model == "glm-5.3"
     assert settings.api_key == "proxy-secret"
 
-    with TemporaryDirectory() as folder, patch(
-        "lv_trans.desktop_client.app_data_dir",
-        return_value=Path(folder),
-    ):
-        root = _hidden_root()
-        app = LVAgentDesktop(root)
+    with TemporaryDirectory() as folder, _desktop(folder) as (root, app):
         saved = []
         dialog = SettingsDialog(root, app.settings, saved.append)
         dialog.withdraw()
@@ -4646,6 +4629,8 @@ def test_settings_dialog_and_apply_known_model_preserve_forwarder_base_url():
 
         assert saved[0].base_url == forwarder
         assert type(app.settings).load().base_url == forwarder
+        writer = app.persistence_writer
+    assert not writer.is_alive
 
 
 def test_stop_signals_labview_registry_and_active_model_stream():
@@ -4982,7 +4967,7 @@ def test_registry_limits_conversion_tool_to_explicit_current_target():
             )
         with patch.object(
             registry,
-            "_convert_vi",
+            "_convert_dependency_closure",
             return_value={"tool": "convert_vi", "ok": True},
         ):
             assert registry.execute(
@@ -5820,6 +5805,7 @@ def test_recursive_logic_tree_autobuild_is_gated_by_permission_and_root(
         failed = 0
         skipped = 0
         truncated_reason = ""
+        edges = {str(main).lower(): [str(child_a)], str(child_a).lower(): []}
         nodes_by_path = {
             "main": SimpleNamespace(vi_path=str(main)),
             "child": SimpleNamespace(vi_path=str(child_a)),
@@ -6083,7 +6069,7 @@ def test_memory_marks_its_own_vi_as_already_read(registry):
     assert pending_subvi_reads(cold, work) == []
 
 
-def test_recursive_logic_tree_marks_descendants_as_analyzed(registry):
+def test_recursive_logic_tree_keeps_descendants_pending_model_analysis(registry):
     _, main, child_a, child_b = registry
     cold = DesktopToolRegistry(output_root=main.parent / "out")
     cold.set_permission_mode(VI_PERMISSION_AUTO)
@@ -6102,7 +6088,7 @@ def test_recursive_logic_tree_marks_descendants_as_analyzed(registry):
         },
     )
 
-    assert pending_subvi_reads(cold, [memory]) == []
+    assert pending_subvi_reads(cold, [memory]) == [str(child_a), str(child_b)]
     assert memory["logic_tree_paths"] == [str(child_a), str(child_b)]
     assert "确定性子 Agent" in str(memory["content"])
 

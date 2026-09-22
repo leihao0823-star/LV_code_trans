@@ -10,6 +10,7 @@ from ..ir.extensions.cluster_array import enrich_cluster_array_nodes
 from ..parser import PseudocodeParser
 from ..sdk import SDKLibrary
 from ..semantic import SemanticAnalyzer
+from ..semantic.enrich import EnrichedVI_AST
 from ..ir.nodes import IrModule
 
 
@@ -35,6 +36,21 @@ def build_module_from_pseudo(
     fixes, vreport = semantic.verify_params(ast, sdk)
     var_sem = semantic.trace_variables(ast, sdk)
     enriched = semantic.enrich(ast, fixes, var_sem, sdk, report=vreport)
+    return build_module_from_enriched(
+        enriched, vi_path, subvi_info, sdk, pseudo=pseudo, scc_strategy=scc_strategy,
+    )
+
+
+def build_module_from_enriched(
+    enriched: EnrichedVI_AST,
+    vi_path: Path,
+    subvi_info: str,
+    sdk: SDKLibrary,
+    *,
+    pseudo: str = "",
+    scc_strategy: str = "none",
+) -> IrModule:
+    """Lower an already prepared AST without repeating frontend side effects."""
     module = build_ir_from_enriched(
         enriched,
         vi_path,

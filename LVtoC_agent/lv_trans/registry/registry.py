@@ -18,7 +18,9 @@ from .hashing import (
     TYPE_SYSTEM_VERSION,
     compute_record_hash,
     compute_vi_hash,
+    canonical_path_key,
 )
+from ..common.atomic import atomic_write_text
 from ..types.naming import normalize_key, vi_to_function_name
 
 
@@ -50,6 +52,17 @@ class ConvertedVI:
     semantic_version: int = 0
     semantic_hash: str = ""
     capability_strategy: str = "standard"
+    source_identity: dict = field(default_factory=dict)
+    semantic_state: str = "unknown"
+    manifest: dict = field(default_factory=dict)
+    artifact: dict = field(default_factory=dict)
+    generation_policy: str = ""
+    mode: str = "dev"
+    component_fingerprint: str = ""
+    exported_dependency_fingerprint: str = ""
+    target_entry_hash: str = ""
+    compat_version: int = 0
+    candidate_only: bool = True
     converted_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -57,7 +70,7 @@ class ConvertedVI:
     @property
     def path_key(self) -> str:
         """大小写不敏感的绝对路径键（Windows 友好）。"""
-        return str(Path(self.vi_path).resolve()).lower()
+        return canonical_path_key(self.vi_path)
 
 
 class ConversionRegistry:
@@ -75,37 +88,164 @@ class ConversionRegistry:
 
     def __init__(self, output_dir: Path, target: TargetLanguage):
         self.output_dir = output_dir.resolve()
-        self.target = target
-        self._path: Path = resolve_report_file(self.output_dir, self.REGISTRY_FILE)
+        self.target = TargetLanguage(target)
+        self.filename = "conversion_registry.%s.json" % self.target.value
+        self._path: Path = report_path(self.output_dir, self.filename)
+        self.diagnostics: list[dict] = []
+        self._load_rejected = False
+        self.qualified_keys: set[str] = set()
         self._by_path: dict[str, ConvertedVI] = {}
         self._by_name_key: dict[str, ConvertedVI] = {}
         self._schema_version = REGISTRY_SCHEMA_VERSION
         self.load()
 
     def load(self) -> None:
-        """从 disk 装载；过滤非当前 target，并丢弃无 ir_hash 的旧 schema 条目。"""
-        if not self._path.exists():
+        """Strict current schema; legacy inputs are retained as candidates only."""
+        self._by_path.clear()
+        self._by_name_key.clear()
+        self.qualified_keys.clear()
+        self.diagnostics.clear()
+        self._load_rejected = False
+        path = self._path
+        legacy = not path.exists()
+        if legacy:
+            path = resolve_report_file(self.output_dir, self.REGISTRY_FILE)
+        if not path.exists():
             return
-        data = json.loads(self._path.read_text(encoding="utf-8"))
-        self._schema_version = data.get("version", 1)
-        for entry in data.get("entries", []):
-            entry.pop("pseudo_hash", None)  # 遗留字段，不再参与哈希
-            rec = ConvertedVI(**{k: v for k, v in entry.items() if k in ConvertedVI.__dataclass_fields__})
-            if rec.target != self.target.value:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError, UnicodeError):
+            self._reject_load("registry_load_failed", path)
+            return
+        if not isinstance(data, dict):
+            self._reject_load("registry_invalid", path)
+            return
+        version = data.get("version")
+        if type(version) is not int or not 1 <= version <= REGISTRY_SCHEMA_VERSION:
+            self._reject_load("schema_unsupported", path)
+            return
+        self._schema_version = version
+        if not isinstance(data.get("entries"), list):
+            self._reject_load("registry_entries_invalid", path)
+            return
+        if version == REGISTRY_SCHEMA_VERSION and (data.get("target") != self.target.value or
+                data.get("output_key") != canonical_path_key(self.output_dir)):
+            self._reject_load("registry_identity_mismatch", path)
+            return
+        for index, entry in enumerate(data["entries"]):
+            if not isinstance(entry, dict):
+                self.diagnostics.append({"reason": "entry_invalid", "index": index})
                 continue
-            if self._schema_version < REGISTRY_SCHEMA_VERSION and not rec.ir_hash:
+            if entry.get("target") != self.target.value:
+                self.diagnostics.append({"reason": "entry_target_mismatch", "index": index})
                 continue
-            self._register_keys(rec)
+            try:
+                required = ("vi_path", "vi_name", "function_name", "target", "source_file")
+                if any(not isinstance(entry.get(k), str) or not entry[k] for k in required):
+                    raise ValueError("Missing identity")
+                if version == REGISTRY_SCHEMA_VERSION:
+                    if any(k not in entry for k in ConvertedVI.__dataclass_fields__):
+                        raise ValueError("Missing schema field")
+                    if not isinstance(entry["candidate_only"], bool):
+                        raise ValueError("Invalid candidate flag")
+                    optional_paths = ("header_file", "scc_group")
+                    mapping_fields = ("source_identity", "manifest", "artifact", "dep_hashes")
+                    version_fields = ("registry_version", "ir_version", "generator_version",
+                                      "type_system_version", "semantic_version", "compat_version")
+                    for key in ConvertedVI.__dataclass_fields__:
+                        value = entry[key]
+                        if key in mapping_fields:
+                            valid = isinstance(value, dict)
+                        elif key in version_fields:
+                            valid = type(value) is int and value >= 0
+                        elif key == "candidate_only":
+                            valid = type(value) is bool
+                        elif key in optional_paths:
+                            valid = value is None or isinstance(value, str)
+                        else:
+                            valid = isinstance(value, str)
+                        if not valid:
+                            raise ValueError("Invalid field type: " + key)
+                    if any(not isinstance(k, str) or not isinstance(v, str)
+                           for k, v in entry["dep_hashes"].items()):
+                        raise ValueError("Invalid dependency mapping")
+                    if any(not isinstance(ref, dict) for ref in entry["manifest"].values()):
+                        raise ValueError("Invalid file reference")
+                rec = ConvertedVI(**{k: v for k, v in entry.items() if k in ConvertedVI.__dataclass_fields__})
+                if legacy or version < REGISTRY_SCHEMA_VERSION:
+                    rec.candidate_only = True
+                    rec.registry_version = version
+                    self.diagnostics.append({"reason": "legacy_candidate", "index": index})
+                elif not rec.candidate_only and self._missing_facts(rec):
+                    raise ValueError("Missing proof facts")
+                if rec.path_key in self._by_path:
+                    self._by_path[rec.path_key].candidate_only = True
+                    raise ValueError("Duplicate identity")
+                self._register_keys(rec)
+            except (TypeError, ValueError, OSError):
+                self.diagnostics.append({"reason": "entry_invalid", "index": index})
+
+    def _reject_load(self, reason: str, path: Path) -> None:
+        self.diagnostics.append({"reason": reason, "path": str(path)})
+        self._load_rejected = path == self._path
 
     def save(self) -> None:
-        """原子性不强：整文件重写；调用方应在单 VI register 后立即 save。"""
+        """Single-writer atomic target publication; never overwrite rejected input."""
+        if self._load_rejected:
+            raise ValueError("Cannot overwrite rejected target registry")
         ensure_reports_dir(self.output_dir)
-        self._path = report_path(self.output_dir, self.REGISTRY_FILE)
-        entries = [asdict(v) for v in self._by_path.values()]
-        self._path.write_text(
-            json.dumps({"version": REGISTRY_SCHEMA_VERSION, "entries": entries}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        entries = [asdict(self._by_path[k]) for k in sorted(self._by_path)]
+        atomic_write_text(self._path, json.dumps({"version": REGISTRY_SCHEMA_VERSION,
+            "target": self.target.value, "output_key": canonical_path_key(self.output_dir),
+            "entries": entries}, ensure_ascii=False, indent=2))
+
+    @staticmethod
+    def _valid_hash(value) -> bool:
+        return (isinstance(value, str) and len(value) == 64
+                and all(char in "0123456789abcdef" for char in value))
+
+    @classmethod
+    def _missing_facts(cls, rec: ConvertedVI) -> bool:
+        hashes = (rec.ir_hash, rec.interface_hash, rec.semantic_hash,
+                  rec.component_fingerprint, rec.exported_dependency_fingerprint, rec.target_entry_hash)
+        if (any(not cls._valid_hash(h) for h in hashes)
+                or rec.semantic_state not in ("contributed", "empty", "not_run")
+                or not isinstance(rec.source_identity, dict) or not rec.source_identity
+                or not isinstance(rec.manifest, dict) or not rec.manifest
+                or not isinstance(rec.artifact, dict) or not rec.artifact
+                or not isinstance(rec.dep_hashes, dict)
+                or not rec.generation_policy or not rec.ir_file or not rec.pseudo_file
+                or rec.mode not in ("dev", "ci", "release")):
+            return True
+        identity = rec.source_identity
+        if (not isinstance(identity.get("path_key"), str) or not cls._valid_hash(identity.get("sha256"))
+                or type(identity.get("size")) is not int or identity["size"] < 0
+                or type(identity.get("mtime_ns")) is not int):
+            return True
+        if any(not isinstance(k, str) or canonical_path_key(k) != k or not cls._valid_hash(v)
+               for k, v in rec.dep_hashes.items()):
+            return True
+        for ref in rec.manifest.values():
+            if (not isinstance(ref, dict) or not isinstance(ref.get("path"), str)
+                    or not cls._valid_hash(ref.get("sha256"))
+                    or type(ref.get("size")) is not int or ref["size"] < 0):
+                return True
+        artifact = rec.artifact
+        if artifact.get("target") != rec.target or type(artifact.get("generated")) is not bool:
+            return True
+        stages = ("contract", "syntax", "lowering", "compile", "runtime", "behavior")
+        known_states = {"passed", "success", "succeeded", "ok", "complete", "degraded",
+                        "partial", "unsupported", "not_run", "not_verified", "skipped",
+                        "failed", "error", "invalid", "failure"}
+        for stage in stages:
+            value = artifact.get(stage)
+            if isinstance(value, dict):
+                value = value.get("status")
+            if isinstance(value, bool):
+                continue
+            if not isinstance(value, str) or value.lower() not in known_states:
+                return True
+        return False
 
     def _register_keys(self, rec: ConvertedVI) -> None:
         self._by_path[rec.path_key] = rec
@@ -114,7 +254,7 @@ class ConversionRegistry:
         self._by_name_key[normalize_key(rec.function_name)] = rec
 
     def get_by_path(self, vi_path: Path) -> ConvertedVI | None:
-        return self._by_path.get(str(vi_path.resolve()).lower())
+        return self._by_path.get(canonical_path_key(vi_path))
 
     def is_stale(
         self,
@@ -125,35 +265,95 @@ class ConversionRegistry:
         semantic_hash: str,
         dep_keys: list[str],
     ) -> bool:
-        """True = 需要重新转换。dep_keys 为直接依赖的 path_key 列表。"""
+        """Conservative compatibility adapter; absent current policy is not proof."""
+        return not self.check_freshness(vi_path, ir_hash=ir_hash,
+            interface_hash=interface_hash, semantic_hash=semantic_hash, dep_keys=dep_keys).eligible
+
+    def check_freshness(self, vi_path: Path, *, ir_hash: str, interface_hash: str,
+                        semantic_hash: str, dep_keys: list[str], dep_hashes: dict | None = None,
+                        source_identity=None, semantic_state: str = "unknown",
+                        generation_policy: str = "", mode: str = "dev",
+                        component_fingerprint: str | None = None,
+                        exported_dependency_fingerprint: str | None = None,
+                        target_entry_hash: str | None = None):
+        from ..artifacts import ArtifactProof, artifact_accepted
+        from ..batch.freshness import FreshnessResult, SourceIdentity, load_extraction_record, validate_manifest
+
         rec = self.get_by_path(vi_path)
         if rec is None:
-            return True
-        if not Path(rec.source_file).exists():
-            return True
-        if rec.registry_version < REGISTRY_SCHEMA_VERSION:
-            return True
-        if rec.ir_version < IR_VERSION:
-            return True
-        if rec.generator_version < GENERATOR_VERSION:
-            return True
-        if rec.type_system_version < TYPE_SYSTEM_VERSION:
-            return True
-        if rec.semantic_version < SEMANTIC_VERSION and semantic_hash:
-            return True
-        if rec.ir_hash != ir_hash:
-            return True
-        if rec.interface_hash != interface_hash:
-            return True
-        if semantic_hash and rec.semantic_hash != semantic_hash:
-            return True
-        for dk in dep_keys:
-            dep_rec = self._by_path.get(dk)
-            if dep_rec is None:
-                return True
-            if rec.dep_hashes.get(dk) != dep_rec.record_hash:
-                return True
-        return False
+            return FreshnessResult(reasons=("registry_missing",))
+        reasons = []
+        if rec.candidate_only or self._missing_facts(rec):
+            self.qualified_keys.discard(rec.path_key)
+            return FreshnessResult(True, False, ("proof_facts_missing",))
+        for key, expected in (("registry_version", REGISTRY_SCHEMA_VERSION),
+                ("ir_version", IR_VERSION), ("generator_version", GENERATOR_VERSION),
+                ("type_system_version", TYPE_SYSTEM_VERSION), ("semantic_version", SEMANTIC_VERSION),
+                ("compat_version", COMPAT_VERSION)):
+            if getattr(rec, key) != expected:
+                reasons.append(key + "_changed")
+        try:
+            current = SourceIdentity.capture(vi_path).to_dict()
+            supplied = source_identity.to_dict() if isinstance(source_identity, SourceIdentity) else source_identity
+            if rec.source_identity != current or (supplied is not None and supplied != current):
+                reasons.append("source_changed")
+        except (OSError, ValueError, TypeError):
+            reasons.append("source_unavailable")
+        for key, expected in (("ir_hash", ir_hash), ("interface_hash", interface_hash),
+                ("semantic_hash", semantic_hash), ("semantic_state", semantic_state),
+                ("generation_policy", generation_policy), ("mode", mode),
+                ("component_fingerprint", component_fingerprint),
+                ("exported_dependency_fingerprint", exported_dependency_fingerprint),
+                ("target_entry_hash", target_entry_hash)):
+            if expected is None or getattr(rec, key) != expected:
+                reasons.append(key + "_changed")
+        if rec.target != self.target.value:
+            reasons.append("artifact_target_mismatch")
+        current_keys = {canonical_path_key(k) for k in dep_keys}
+        stored_keys = set(rec.dep_hashes)
+        if current_keys - stored_keys:
+            reasons.append("dependency_added")
+        if stored_keys - current_keys:
+            reasons.append("dependency_removed")
+        if dep_hashes is None:
+            if current_keys:
+                reasons.append("dependency_proof_missing")
+            dep_hashes = {}
+        normalized_deps = {canonical_path_key(k): v for k, v in dep_hashes.items()}
+        if set(normalized_deps) != current_keys or any(not v for v in normalized_deps.values()):
+            reasons.append("dependency_proof_missing")
+        if rec.dep_hashes != normalized_deps:
+            reasons.append("dependency_changed")
+        reasons.extend(validate_manifest(rec.manifest, self.target.value).reasons)
+        report_ref = rec.manifest.get("report", {})
+        if not isinstance(report_ref, dict) or not report_ref.get("path"):
+            reasons.append("manifest_report_missing")
+        for role, expected in (("source", rec.source_file), ("ir", rec.ir_file),
+                               ("extraction", rec.pseudo_file)):
+            ref = rec.manifest.get(role, {})
+            if not isinstance(ref, dict) or not expected or ref.get("path") != str(Path(expected).resolve()):
+                reasons.append("manifest_%s_mismatch" % role)
+        if self.target.value == "c":
+            if not rec.header_file or rec.manifest.get("header", {}).get("path") != str(Path(rec.header_file).resolve()):
+                reasons.append("artifact_header_missing")
+        suffix = ".py" if self.target.value == "python" else ".c"
+        if Path(rec.source_file).suffix.lower() != suffix or (self.target.value == "c" and
+                (not rec.header_file or Path(rec.header_file).suffix.lower() != ".h")):
+            reasons.append("artifact_target_mismatch")
+        _, extracted = load_extraction_record(Path(rec.pseudo_file), vi_path)
+        reasons.extend(extracted.reasons)
+        proof = ArtifactProof.from_dict(self.target.value, rec.artifact).to_dict()
+        if not artifact_accepted(proof["status"], mode):
+            reasons.append("artifact_not_accepted")
+        if rec.artifact.get("source_file") != rec.source_file or (self.target.value == "c" and
+                rec.artifact.get("header_file") != rec.header_file):
+            reasons.append("artifact_proof_mismatch")
+        reasons = tuple(dict.fromkeys(reasons))
+        if reasons:
+            self.qualified_keys.discard(rec.path_key)
+        else:
+            self.qualified_keys.add(rec.path_key)
+        return FreshnessResult(True, not reasons, reasons, "registry_reused" if not reasons else "not_eligible")
 
     def register(
         self,
@@ -172,11 +372,22 @@ class ConversionRegistry:
         scc_strategy: str = "none",
         vi_mode: str = "function",
         capability_strategy: str = "standard",
+        source_identity=None,
+        semantic_state: str = "unknown",
+        manifest: dict | None = None,
+        artifact: dict | None = None,
+        generation_policy: str = "",
+        mode: str = "dev",
+        component_fingerprint: str = "",
+        exported_dependency_fingerprint: str = "",
+        target_entry_hash: str = "",
     ) -> ConvertedVI:
         """登记成功转换结果并立即落盘。"""
         vi_path = vi_path.resolve()
-        dep_hashes = dep_hashes or {}
-        record_hash = compute_record_hash(ir_hash, interface_hash, dep_hashes)
+        dep_hashes = {canonical_path_key(k): v for k, v in (dep_hashes or {}).items()}
+        record_hash = target_entry_hash or compute_record_hash(ir_hash, interface_hash, dep_hashes)
+        if source_identity is not None and hasattr(source_identity, "to_dict"):
+            source_identity = source_identity.to_dict()
 
         rec = ConvertedVI(
             vi_path=str(vi_path),
@@ -202,11 +413,88 @@ class ConversionRegistry:
             ir_version=IR_VERSION,
             generator_version=GENERATOR_VERSION,
             type_system_version=TYPE_SYSTEM_VERSION,
-            semantic_version=SEMANTIC_VERSION if semantic_hash else 0,
+            semantic_version=SEMANTIC_VERSION,
+            compat_version=COMPAT_VERSION,
+            source_identity=dict(source_identity or {}),
+            semantic_state=semantic_state,
+            manifest=dict(manifest or {}),
+            artifact=dict(artifact or {}),
+            generation_policy=generation_policy,
+            mode=mode,
+            component_fingerprint=component_fingerprint,
+            exported_dependency_fingerprint=exported_dependency_fingerprint,
+            target_entry_hash=target_entry_hash,
         )
+        for existing in self._by_path.values():
+            if existing.path_key == rec.path_key:
+                continue
+            if (canonical_path_key(existing.source_file) == canonical_path_key(rec.source_file)
+                    or existing.function_name == rec.function_name
+                    or (existing.header_file and rec.header_file and
+                        canonical_path_key(existing.header_file) == canonical_path_key(rec.header_file))):
+                raise ValueError("artifact_path_collision")
+        previous = dict(self._by_path)
+        previous_names = dict(self._by_name_key)
+        previous_qualified = set(self.qualified_keys)
+        self.qualified_keys.discard(rec.path_key)
+        rec.candidate_only = self._missing_facts(rec)
         self._register_keys(rec)
-        self.save()
+        try:
+            if not rec.candidate_only:
+                freshness = self.check_freshness(vi_path, ir_hash=ir_hash,
+                    interface_hash=interface_hash, semantic_hash=semantic_hash,
+                    dep_keys=list(dep_hashes), dep_hashes=dep_hashes,
+                    source_identity=source_identity, semantic_state=semantic_state,
+                    generation_policy=generation_policy, mode=mode,
+                    component_fingerprint=component_fingerprint,
+                    exported_dependency_fingerprint=exported_dependency_fingerprint,
+                    target_entry_hash=target_entry_hash)
+                if not freshness.eligible:
+                    raise ValueError("Registry publication rejected: " + ", ".join(freshness.reasons))
+            if not getattr(self, "_staging_component", False):
+                self.save()
+        except Exception:
+            self._by_path = previous
+            self._by_name_key = previous_names
+            self.qualified_keys = previous_qualified
+            raise
         return rec
+
+    def register_many(self, registrations: list[dict], *, component_members) -> list[ConvertedVI]:
+        """Publish one complete component in one atomic target-registry replacement.
+
+        Artifact writes precede this barrier and may survive failure. They cannot
+        become qualified entries through a partially published component. This
+        single-writer operation is not a multi-file or multi-process transaction.
+        """
+        from copy import copy
+
+        expected = {canonical_path_key(path) for path in component_members}
+        actual = [canonical_path_key(values["vi_path"]) for values in registrations]
+        if not expected or set(actual) != expected or len(actual) != len(expected):
+            raise ValueError("component_incomplete")
+        for field in ("component_fingerprint", "exported_dependency_fingerprint", "target_entry_hash"):
+            values = {item.get(field) for item in registrations}
+            if len(values) != 1 or not all(self._valid_hash(value) for value in values):
+                raise ValueError("component_identity_mismatch")
+        staged = copy(self)
+        staged._by_path = dict(self._by_path)
+        staged._by_name_key = dict(self._by_name_key)
+        staged.qualified_keys = set(self.qualified_keys)
+        staged._staging_component = True
+        records = [staged.register(**values) for values in registrations]
+        if any(record.candidate_only for record in records):
+            raise ValueError("component_proof_incomplete")
+        previous = self._by_path, self._by_name_key, self.qualified_keys
+        self._by_path, self._by_name_key, self.qualified_keys = (
+            staged._by_path, staged._by_name_key, staged.qualified_keys,
+        )
+        try:
+            self.save()
+        except Exception:
+            self._by_path, self._by_name_key, self.qualified_keys = previous
+            raise
+        return records
 
     def lookup_many(self, vi_paths: list[Path]) -> list[ConvertedVI]:
         """按路径批量查询，去重保序。"""

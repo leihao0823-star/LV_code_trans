@@ -13,11 +13,14 @@ import json
 import os
 import re
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence
 
+from .graph.dependency import dependency_layers
 from .output_layout import subvi_analysis_path
 from .registry.hashing import sha256_text
 
@@ -31,10 +34,10 @@ FACT_RENDER_CHARS = 5000
 MAX_RAW_FALLBACK_PAGES = 2
 SINGLE_SHOT_CHARS = 24000
 MAX_CONTINUATIONS = 3
-DEFAULT_MAX_VIS = 16
+DEFAULT_MAX_VIS = 32
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
-ARTIFACT_SCHEMA_VERSION = 3
+ARTIFACT_SCHEMA_VERSION = 4
 PROMPT_CONTRACT_VERSION = "logic-flow-v4"
 
 _ENV_TIMEOUT = "LV_TRANS_SUBVI_ANALYSIS_TIMEOUT"
@@ -388,8 +391,17 @@ class SubVIAnalysisRunner:
         on_progress: ProgressFn | None = None,
         timeout_seconds: float | None = None,
         max_vis: int | None = None,
+        client_factory: Callable[[], Any] | None = None,
+        max_workers: int = 3,
+        provenance: Dict[str, Any] | None = None,
     ):
         self.client = client
+        self.client_factory = client_factory
+        self.max_workers = max(1, min(32, int(max_workers))) if client_factory else 1
+        self.provenance = dict(provenance or {})
+        self._thread_client = threading.local()
+        self._clients_lock = threading.Lock()
+        self._active_clients: Dict[int, Any] = {}
         self.output_root = Path(output_root).resolve()
         self._on_progress = on_progress
         self.timeout_seconds = (
@@ -408,58 +420,105 @@ class SubVIAnalysisRunner:
         jobs: Sequence[SubVIAnalysisJob],
         stop_event: Any = None,
     ) -> List[SubVIAnalysisOutcome]:
-        """Analyze leaves before parents while preserving one new-call slot for the root."""
+        """Schedule exact dependency layers; a failed sibling never drops the batch."""
 
-        ordered = sorted(jobs, key=lambda item: (-int(item.depth), item.vi_path.lower()))
+        by_path = {_path_key(job.vi_path): job for job in jobs}
+        edges = {str(Path(job.vi_path)).lower(): list(job.child_paths) for job in by_path.values()}
+        layers = dependency_layers([Path(job.vi_path) for job in by_path.values()], edges)
+        fan_in: Dict[str, int] = {}
+        for job in by_path.values():
+            for child in job.child_paths:
+                key = _path_key(child)
+                fan_in[key] = fan_in.get(key, 0) + 1
+        priority = sorted(by_path.values(), key=lambda job: (
+            0 if job.depth == 0 else 1 if job.depth == 1 else 2,
+            -fan_in.get(_path_key(job.vi_path), 0), int(job.depth), job.vi_path.lower(),
+        ))
+        selected = {_path_key(job.vi_path) for job in priority[:max(0, self.max_vis)]}
         outcomes: Dict[str, SubVIAnalysisOutcome] = {}
         results: List[SubVIAnalysisOutcome] = []
-        new_analysis_count = 0
-        has_root = any(int(item.depth) == 0 for item in ordered)
-        non_root_budget = max(0, self.max_vis - (1 if has_root else 0))
-
-        for position, job in enumerate(ordered):
-            if self._stopped(stop_event):
-                results.extend(
-                    SubVIAnalysisOutcome(
-                        job=pending,
-                        status="canceled",
-                        error="用户停止",
-                    )
-                    for pending in ordered[position:]
-                )
-                break
-
-            if job.child_paths:
-                job.child_summaries = self._collect_child_summaries(job, outcomes)
-
-            cached = self.load_cached(job)
-            if cached is not None:
-                results.append(cached)
-                outcomes[_path_key(job.vi_path)] = cached
-                self._emit_done(cached)
-                continue
-
-            is_root = int(job.depth) == 0
-            budget_exhausted = (
-                new_analysis_count >= self.max_vis
-                if is_root
-                else new_analysis_count >= non_root_budget
-            )
-            if budget_exhausted:
-                skipped = SubVIAnalysisOutcome(
-                    job=job,
-                    status="skipped",
-                    error="超出 VI 独立分析数量上限（{}）".format(self.max_vis),
-                )
-                results.append(skipped)
-                outcomes[_path_key(job.vi_path)] = skipped
-                continue
-
-            outcome = self.analyze_one(job, stop_event=stop_event, use_cache=False)
-            new_analysis_count += 1
-            results.append(outcome)
-            outcomes[_path_key(job.vi_path)] = outcome
+        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
+            for layer in layers:
+                layer_keys = {_path_key(path) for path in layer}
+                futures = {}
+                for path in layer:
+                    key = _path_key(path)
+                    job = by_path[key]
+                    if job.child_paths:
+                        job.child_summaries = self._collect_child_summaries(job, outcomes)
+                    if self._stopped(stop_event):
+                        outcome = SubVIAnalysisOutcome(job=job, status="canceled", error="用户停止")
+                    else:
+                        try:
+                            outcome = self.load_cached(job)
+                        except Exception:
+                            outcome = None
+                        if outcome is None and key not in selected:
+                            outcome = SubVIAnalysisOutcome(
+                                job=job, status="skipped",
+                                error="超出 VI 独立分析数量上限（{}）".format(self.max_vis),
+                            )
+                    if outcome is not None:
+                        outcomes[key] = outcome
+                        self._emit_done(outcome)
+                        continue
+                    cyclic = any(_path_key(child) in layer_keys for child in job.child_paths)
+                    futures[pool.submit(self._run_job, job, stop_event, cyclic)] = key
+                while futures:
+                    if self._stopped(stop_event):
+                        self.cancel()
+                    done, _ = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        key = futures.pop(future)
+                        try:
+                            outcomes[key] = future.result()
+                        except Exception as exc:
+                            outcomes[key] = SubVIAnalysisOutcome(
+                                job=by_path[key], status="failed", error="{}: {}".format(type(exc).__name__, exc),
+                            )
+                results.extend(outcomes[_path_key(path)] for path in layer)
         return results
+
+    def cancel(self) -> None:
+        """Close every active isolated model connection, without sharing response state."""
+        with self._clients_lock:
+            clients = list(self._active_clients.values())
+        for client in clients:
+            try:
+                client.cancel()
+            except Exception:
+                pass
+
+    def _run_job(self, job: SubVIAnalysisJob, stop_event: Any, cyclic: bool) -> SubVIAnalysisOutcome:
+        client = None
+        try:
+            if self._stopped(stop_event):
+                return SubVIAnalysisOutcome(job=job, status="canceled", error="用户停止")
+            client = self.client_factory() if self.client_factory else self.client
+            self._thread_client.value = client
+            with self._clients_lock:
+                self._active_clients[id(client)] = client
+            outcome = self.analyze_one(job, stop_event=stop_event, use_cache=False)
+            if cyclic and outcome.status in {"succeeded", "degraded"}:
+                outcome.status = "degraded"
+                outcome.degradation_reasons.append("循环依赖内的子 VI 摘要不可等待，未证明循环行为完整")
+                outcome.artifact_path = self._persist(outcome)
+            return outcome
+        except Exception as exc:
+            return SubVIAnalysisOutcome(
+                job=job, status="canceled" if self._stopped(stop_event) else "failed",
+                error="{}: {}".format(type(exc).__name__, exc),
+            )
+        finally:
+            if client is not None:
+                with self._clients_lock:
+                    self._active_clients.pop(id(client), None)
+                if self.client_factory:
+                    try:
+                        client.cancel()
+                    except Exception:
+                        pass
+            self._thread_client.value = None
 
     def analyze_one(
         self,
@@ -591,7 +650,7 @@ class SubVIAnalysisRunner:
         artifact = subvi_analysis_path(
             self.output_root,
             _safe_stem(path.stem),
-            sha256_text(job.pseudo_code)[:12],
+            sha256_text(_path_key(path) + "\n" + job.pseudo_code)[:12],
         )
         try:
             data = json.loads(artifact.read_text(encoding="utf-8"))
@@ -602,6 +661,8 @@ class SubVIAnalysisRunner:
         if data.get("schema_version") != ARTIFACT_SCHEMA_VERSION:
             return None
         if data.get("prompt_contract_version") != PROMPT_CONTRACT_VERSION:
+            return None
+        if data.get("model_provenance") != self.provenance:
             return None
         if tuple(data.get("inspection_key") or ()) != inspection_key:
             return None
@@ -937,7 +998,8 @@ class SubVIAnalysisRunner:
         messages: List[Dict[str, object]],
         stop_event: Any,
     ) -> Dict[str, Any]:
-        turn = self.client._stream_turn(  # noqa: SLF001 - reuse provider-neutral router
+        client = getattr(self._thread_client, "value", None) or self.client
+        turn = client._stream_turn(  # noqa: SLF001 - reuse provider-neutral router
             messages,
             stop_event,
             tools=None,
@@ -1006,12 +1068,13 @@ class SubVIAnalysisRunner:
         artifact = subvi_analysis_path(
             self.output_root,
             _safe_stem(Path(outcome.job.vi_path).stem),
-            sha256_text(outcome.job.pseudo_code)[:12],
+            sha256_text(_path_key(outcome.job.vi_path) + "\n" + outcome.job.pseudo_code)[:12],
         )
         payload = {
             "tool": "subvi_agent_analysis",
             "schema_version": ARTIFACT_SCHEMA_VERSION,
             "prompt_contract_version": PROMPT_CONTRACT_VERSION,
+            "model_provenance": self.provenance,
             "analysis_input_hash": _analysis_input_hash(outcome.job),
             "vi_path": outcome.job.vi_path,
             "vi_name": outcome.job.vi_name,

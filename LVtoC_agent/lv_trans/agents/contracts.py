@@ -166,6 +166,13 @@ class ViCallNode(JsonContract):
     cycle_truncated: bool = False
     skipped_reason: str = ""
     diagnostics: list[str] = field(default_factory=list)
+    source_fingerprint: dict[str, Any] = field(default_factory=dict)
+    extraction_record: ArtifactRef | None = None
+    extraction_status: str = AgentStatus.PENDING.value
+    parse_status: str = AgentStatus.PENDING.value
+    analysis_status: str = AgentStatus.PENDING.value
+    conversion_status: dict[str, str] = field(default_factory=dict)
+    scc_group_id: str = ""
 
 
 @dataclass
@@ -183,6 +190,8 @@ class ViLogicTree(JsonContract):
     max_depth_reached: int = 0
     truncated_reason: str = ""
     artifact_path: str = ""
+    schema_version: int = 2
+    edges: dict[str, list[str]] = field(default_factory=dict)
 
     def compact_text(self, max_chars: int = 8000) -> str:
         """Render only bounded node summaries for an LLM-facing tool memory."""

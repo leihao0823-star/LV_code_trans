@@ -154,9 +154,11 @@ def test_codegen_signature_matches_dual_outputs(tmp_path):
     assert "-> tuple[dict, dict]" in src or "-> tuple[" in src
     assert "from __future__ import annotations" in src
     exec(src, {})  # Python 3.8 must not evaluate built-in tuple[...] eagerly.
-    # Tick 32 输入别名折叠：输出为输入的纯直通（connectTo 无变换），
-    # 故返回按输出顺序直接返回源输入值，而非中间输出别名变量。语义等价且更简。
-    assert "return fpga_process_info, name" in src
+    # Keep ordered output aliases; verify the connector values, not an inline pass.
+    assert "return system_info_out, fpga_process_info_out" in src
+    namespace = {}
+    exec(src, namespace)
+    assert namespace["CreateElement"]("input_name", {"value": 42}) == ({"value": 42}, "input_name")
 
 
 def test_return_bindings_follow_connector_order_not_diagram_wire_order():

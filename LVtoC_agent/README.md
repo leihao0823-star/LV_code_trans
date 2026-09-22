@@ -36,9 +36,12 @@ python scripts/run_batch_pipeline.py path/to/vi_folder --shared-sdk D:\sdk_store
 python scripts/c_coverage_report.py
 ```
 
-- 交付代码：`output/<run>/python/` 或 `c/`
-- JSON 报告：`output/<run>/reports/`（`conversion_records.json`、`batch_report.json`、`metrics.json` 等）
-- 中间产物：`output/<run>/.lv_trans/`（pseudo / ir / semantic）
+以下 `<out>` 为指定的输出根（默认 `output/`，CLI 不统一自动创建 `<run>` 子层）：
+
+- 单 VI 交付代码：`<out>/vi_modules/`；`--target c` 另生成 `<out>/c/` 文件对，仍以 Python 为验证载体。
+- CLI 目录批量交付代码：`<out>/python/` 或 `<out>/c/`。
+- JSON 报告：`<out>/reports/`（按入口生成逐项记录、批量报告、指标等）。
+- 中间产物：提取缓存位于 `<out>/.lv_trans/pseudo/`；单 VI IR 位于 `<out>/ir/`，批量 IR/semantic 等位于 `<out>/.lv_trans/`。
 - COM 批量可靠性框架：[docs/COM批量非阻塞与VI错误处理优化方案.md](docs/COM批量非阻塞与VI错误处理优化方案.md)（Phase 0 规整 → Preflight → Session Guard）
 
 ## 目录说明
@@ -61,7 +64,8 @@ copy config\ai_config.glm.example.json config\ai_config.json
 # 填入 api_key（勿提交到 git）
 ```
 
-或使用环境变量（推荐，避免密钥落盘）：
+复制上述配置模板后，可使用环境变量覆盖敏感字段（推荐，避免密钥落盘）。当前无配置文件的
+普通兼容协议 fallback 不完整读取 BASE_URL/MODEL，不能把仅设置环境变量视为等价配置：
 
 ```bash
 set LV_TRANS_AI_API_KEY=your_key
@@ -89,13 +93,16 @@ python scripts/run_desktop_agent.py
 lv-agent-desktop
 ```
 
-桌面端默认使用 GLM，并会读取现有的 `config/ai_config.json` 或
-`LV_TRANS_AI_*` 环境变量。“模型设置”内置 GLM、GPT、DeepSeek 三个提供商预设，
-服务地址由 LV Agent 自动选择且不能由界面修改；用户只需选择提供商、模型名称并配置
-对应 API Key。当前预设分别使用智谱通用 API、OpenAI API v1 和 DeepSeek API，
-旧设置中的自定义地址只用于识别提供商，不再作为请求地址。模型设置中的 API Key 使用
-Windows DPAPI 按当前登录用户加密后写入应用数据目录；界面不会回显已保存的明文，只能
-替换或清除。对话记录也保存在当前 Windows 用户的应用数据目录。
+桌面聊天默认使用 GLM / `glm-5.3`，设置来源为 `%APPDATA%/LVAgent/settings.json`，
+不读取项目 `config/ai_config.json` 或 `LV_TRANS_AI_*` 环境变量。“模型设置”内置
+GLM、GPT、DeepSeek 三个提供商预设，并允许填写内网转发服务地址：localhost、私网 IP
+等地址会保留，GLM Coding Plan 专用路径也会保留；其他外部自定义主机仍会归一化到
+内置提供商端点。API Key 使用 Windows DPAPI 按当前登录用户加密保存，界面不回显
+已保存的明文，只能替换或清除。对话记录也保存在当前用户的应用数据目录。
+
+注意：桌面调用转换工具后，`SingleVIPipeline` 内部的可选 AI 生成/审查仍读取转换侧
+`AiConfig`，不会自动继承聊天设置。两套配置的来源与当前参数透传限制见
+[当前项目代码说明](docs/项目架构文档/当前项目代码说明.md)。
 
 桌面 Agent 已接入本地工具闭环：
 
@@ -137,8 +144,9 @@ Windows DPAPI 按当前登录用户加密后写入应用数据目录；界面不
 - “解析、读取、检查、解释、说明 VI”只执行真实提取和分析，不会生成代码。只有当前消息
   同时明确要求转换并指定 Python 或 C 时，才向模型开放对应的转换工具；只说“转换”时
   Agent 会先询问目标语言，不会自行选择。
-- 要求“转换为 Python/C”时，支持由模型调用 `convert_vi` 执行确定性流水线；
-  产物写入 `output/desktop_agent/`，回答会包含验证状态和产物路径。
+- 要求“转换为 Python/C”时，支持由模型调用 `convert_vi` 执行本地转换流水线；
+  转换侧 AI 配置启用时，内部可进行模型生成/审查。产物写入 `output/desktop_agent/`，
+  回答会包含验证状态和产物路径。
 - 模型只能访问用户明确提供或在当前对话中已审批的 `.vi` 路径，不能借工具浏览任意本地文件。
 - 对不接受原生 tool-calling 参数的兼容模型，桌面宿主仍会自动完成 VI 读取；当消息
   明确要求转换并指定目标语言时，也会在本地执行全部已提供 VI 的转换，再以普通
@@ -160,6 +168,28 @@ Windows DPAPI 按当前登录用户加密后写入应用数据目录；界面不
   可设置 `LV_TRANS_LABVIEW_BITNESS=64` 并用 64 位 Python 启动。
 
 ## 详细文档
+
+### 开发与文档维护
+
+- [项目更新文档](docs/项目更新文档.md) — 每批文档修改登记修改人、修改时间、修改内容与验证结果；提交准备时优先阅读。
+- [项目准则](AGENTS.md)与 [Claude Code 入口](CLAUDE.md) — 阅读或修改源码前先读架构文档；修改代码后同步架构文档并登记。
+- [架构工作流 Skill](.claude/skills/project-architecture-workflow/SKILL.md)与[提交准备 Skill](.claude/skills/prepare-project-commit/SKILL.md) — 分别对应 `/project-architecture-workflow`、`/prepare-project-commit`。
+
+以上为项目规范与 Skills，尚未启用自动检查 Hook。Skills 是否已被当前会话发现应以客户端列表为准；新会话请从 `LVtoC_agent` 应用目录启动。
+
+### 当前代码导读（2026-09-05 核对）
+
+- [当前项目代码流程](docs/项目架构文档/当前项目代码流程.md) — 实际入口、桌面交互、提取、单 VI/批量转换、数据产物与失败分支。
+- [当前项目代码说明](docs/项目架构文档/当前项目代码说明.md) — 目录和核心文件职责、配置、运行与测试方法、实现边界和维护导航。
+
+### 前后端工作台重写设计（2026-09-21）
+
+- [开发设计](docs/项目架构文档/前后端工作台开发设计.md) — React/Vite + Python/FastAPI 目标架构、SQLite 迁移、授权/API/SSE、UI、依赖清单与验收矩阵。
+- [开发交接](docs/项目架构文档/前后端工作台开发交接.md) — 已完成/待开发/未验证、当前入口、测试、提交范围与后续开发顺序。
+
+**新工作台尚未实现，当前仍启动 Tk 桌面；Web 仍为独立聊天工程。** 本批归档设计与交接，不提前更换入口或安装依赖。
+
+以下文档保留架构设计与历史演进背景；涉及当前实现时，请结合上述代码导读及源码核对。
 
 - [docs/架构-v3-Planner.md](docs/架构-v3-Planner.md) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First  
 - [docs/转换框架说明.md](docs/转换框架说明.md) — 批量编排、COM、Quality Pipeline 工程细节

@@ -116,6 +116,215 @@ import threading
 import time
 
 
+def test_single_frontend_runs_real_normalized_stages_once(tmp_path: Path, monkeypatch):
+    import importlib
+    from collections import Counter
+    from lv_trans.semantic import SemanticAnalyzer
+
+    preparation = importlib.import_module("lv_trans.pipeline.prepare_vi")
+    single = importlib.import_module("lv_trans.pipeline.single_vi")
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    pseudo = "\r\n" + data["pseudo"].replace("\n", "  \r\n") + "\r\n"
+    info = (data.get("subvi_info") or "").replace("Input/Output", "InputOutput")
+    events, seen = [], {}
+
+    def spy(owner, name):
+        original = getattr(owner, name)
+        def wrapped(*args, **kwargs):
+            events.append(name)
+            value = original(*args, **kwargs)
+            seen[name] = (args, value)
+            return value
+        monkeypatch.setattr(owner, name, wrapped)
+
+    for name in ("parse_raw_output", "normalize_advisor_output", "register_subvi_from_info",
+                 "ensure_subvi_signatures", "build_semantic_document"):
+        spy(preparation, name)
+    spy(PseudocodeParser, "parse")
+    for name in ("verify_params", "trace_variables", "apply_semantic_bindings", "enrich"):
+        spy(SemanticAnalyzer, name)
+    spy(single, "build_module_from_enriched")
+    spy(single, "apply_semantic_to_ir")
+    result = SingleVIPipeline(output_dir=tmp_path, use_ai=False).run(
+        tmp_path / "AddTwo.vi", pseudo=pseudo, subvi_info=info, use_fixture=True,
+    )
+    assert result.validation["syntax_ok"], result.errors
+    assert all(count == 1 for count in Counter(events).values()), events
+    assert events == ["parse_raw_output", "normalize_advisor_output", "parse",
+                      "register_subvi_from_info", "ensure_subvi_signatures", "verify_params",
+                      "trace_variables", "build_semantic_document", "apply_semantic_bindings",
+                      "enrich", "build_module_from_enriched", "apply_semantic_to_ir"]
+    internal = seen["normalize_advisor_output"][1]
+    ast = seen["parse"][1]
+    enriched = seen["enrich"][1]
+    assert internal.pseudo != pseudo
+    assert seen["parse"][0][2] == internal.pseudo
+    assert seen["register_subvi_from_info"][0][2] == internal.subvi_info
+    assert enriched.ast is ast
+    assert seen["build_module_from_enriched"][0][0] is enriched
+    assert result.ast_ops == len(ast.operations)
+    assert result.subvi_deps == list(ast.subvi_dependencies)
+    assert result.validation["connector_ok"] == enriched.validation.connector_ok
+    assert result.validation["named_vars"] == len(enriched.var_semantics)
+
+
+def test_preparation_fetches_before_enrich_and_registers_types_once(tmp_path: Path, monkeypatch):
+    from lv_trans.pipeline.prepare_vi import prepare_vi
+    from lv_trans.semantic import SemanticAnalyzer
+
+    callee = tmp_path / "Child.vi"
+    callee.write_bytes(b"fake VI identity; never extracted")
+    sdk = SDKLibrary()
+    events = []
+    class TypedParser(PseudocodeParser):
+        def parse(self, path, pseudo):
+            ast = super().parse(path, pseudo)
+            ast.input_controls.extend([
+                ControlNode(ctl_name="ctl_mode", control_type="Ring", label="Mode",
+                            attrs={"ring_names": ["Off", "On"], "ring_values": [0, 1]}),
+                ControlNode(ctl_name="ctl_config", control_type="Cluster", label="Config",
+                            attrs={"cluster_fields": {"value": "DBL"}}),
+            ])
+            return ast
+
+    def fetch(path):
+        events.append("fetch")
+        assert path == str(callee)
+        return "Input: value (DBL)\nOutput: result (DBL)"
+
+    original = SemanticAnalyzer.enrich
+    def enrich(self, ast, fixes, semantics, library, **kwargs):
+        events.append("enrich")
+        assert library.get_subvi_signature(str(callee)) is not None
+        return original(self, ast, fixes, semantics, library, **kwargs)
+    monkeypatch.setattr(SemanticAnalyzer, "enrich", enrich)
+    for name in ("get_or_create_enum", "get_or_create_cluster"):
+        original_method = getattr(sdk, name)
+        def counted(*args, _name=name, _original=original_method, **kwargs):
+            events.append(_name)
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(sdk, name, counted)
+    prepared = prepare_vi(
+        tmp_path / "Parent.vi", 'result = vibridge.subvi(r"' + str(callee) + '", value)',
+        "", sdk, parser=TypedParser(), fetch_fn=fetch,
+    )
+    from lv_trans.pipeline.ir_stage import build_module_from_enriched
+    build_module_from_enriched(prepared.enriched, tmp_path / "Parent.vi", "", sdk,
+                               pseudo=prepared.internal.pseudo)
+    assert events == ["fetch", "enrich", "get_or_create_enum", "get_or_create_cluster"]
+    assert not prepared.pending_signatures
+    assert prepared.report.subvi_checks[0]["status"] == "ok"
+
+
+def test_single_disabled_runtime_blocks_all_ai_surfaces(tmp_path: Path, monkeypatch):
+    import importlib
+    from lv_trans.ai.client import AiConfig
+    from lv_trans.ai.service import resolve_ai_runtime
+    single = importlib.import_module("lv_trans.pipeline.single_vi")
+    shared = AiClient(AiConfig(enabled=True, api_key="offline-test-key"))
+    runtime = resolve_ai_runtime(shared, use_ai=False)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("disabled request must not call AI or resolve configuration again")
+    monkeypatch.setattr(AiClient, "chat_json", forbidden)
+    monkeypatch.setattr(single, "resolve_ai_runtime", forbidden)
+    monkeypatch.setattr(single, "make_ai_semantic_fn", forbidden)
+    monkeypatch.setattr(single, "ai_validate_conversion", forbidden)
+    monkeypatch.setenv("LV_AGENT_CODE_OPTIMIZER", "1")
+    monkeypatch.setenv("LV_AGENT_CODE_REVIEWER", "1")
+    original_codegen = single.generate_from_ir
+    def generate(*args, **kwargs):
+        assert kwargs["ai_client"] is runtime.client
+        assert kwargs["ai_client"] is not None
+        assert not kwargs["use_llm"]
+        return original_codegen(*args, **kwargs)
+    monkeypatch.setattr(single, "generate_from_ir", generate)
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    result = SingleVIPipeline(output_dir=tmp_path, ai_runtime=runtime).run(
+        tmp_path / "AddTwo.vi", pseudo=data["pseudo"],
+        subvi_info=data.get("subvi_info") or "", emit_c=True,
+    )
+    assert result.validation["syntax_ok"], result.errors
+    assert result.validation["semantic_ai_contribution"]["outcome"] == "disabled"
+    assert result.validation["ai_validation"]["outcome"] == "disabled"
+    assert result.validation["ai_validation"]["source"] == "rules"
+    assert result.validation["ai_validation"]["passed"] == all(
+        c["ok"] for c in result.validation["result_checks"]
+    )
+    assert shared.config.enabled and shared.enabled
+
+
+def test_python_validation_does_not_write_bytecode(tmp_path: Path, monkeypatch):
+    from lv_trans.pipeline.validate import validate_python_file, validate_python_source
+    import py_compile
+    import tempfile
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("syntax validation must stay in memory")
+
+    monkeypatch.setattr(py_compile, "compile", forbidden)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", forbidden)
+    source_file = tmp_path / "module.py"
+    source_file.write_text("def value():\n    return 42\n", encoding="utf-8")
+    assert validate_python_file(source_file)["syntax_ok"]
+    assert validate_python_source("x = 42", label="candidate")["syntax_ok"]
+    assert not (tmp_path / "__pycache__").exists()
+    bad = validate_python_source("return 42", label="candidate")
+    assert not bad["syntax_ok"]
+    assert bad["label"] == "candidate"
+    assert bad["error_kind"] == "syntax"
+    assert bad["line"] == 1
+
+
+def test_python_validation_retains_read_errors(tmp_path: Path, monkeypatch):
+    from lv_trans.pipeline.validate import validate_python_file
+
+    missing = validate_python_file(tmp_path / "missing.py")
+    assert not missing["syntax_ok"]
+    assert missing["error_kind"] == "missing_file"
+    assert missing["path"].endswith("missing.py")
+
+    source_file = tmp_path / "invalid.py"
+    source_file.write_bytes(b"\xff")
+    assert validate_python_file(source_file)["error_kind"] == "decode"
+
+    def unreadable(*args, **kwargs):
+        raise PermissionError("source unavailable")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    failed = validate_python_file(source_file)
+    assert not failed["syntax_ok"]
+    assert failed["error_kind"] == "io"
+    assert "PermissionError" in failed["error"]
+
+
+def test_long_vi_output_names_are_bounded_and_unique():
+    from lv_trans.types.naming import bounded_path_component, normalize_filename
+
+    assert normalize_filename("Simple VI.vi") == "simple_vi.py"
+    first = "Long VI " * 30 + "first.vi"
+    second = "Long VI " * 30 + "second.vi"
+    assert len(normalize_filename(first)) <= 67
+    assert normalize_filename(first) != normalize_filename(second)
+    assert normalize_filename(first) == normalize_filename(first)
+    assert bounded_path_component("short") == "short"
+    assert len(bounded_path_component("a" * 300, 40)) <= 40
+
+
+def test_long_source_path_never_creates_cache_path(tmp_path: Path):
+    from lv_trans.pipeline.validate import validate_python_file
+    from importlib.util import cache_from_source
+
+    # The .py remains below legacy MAX_PATH; its .pyc.<id> would cross it.
+    folder = tmp_path / "long_source"
+    folder.mkdir()
+    stem_length = max(1, 239 - len(str(folder)) - 4)
+    source_file = folder / (("m" * stem_length) + ".py")
+    source_file.write_text("answer = 42\n", encoding="utf-8")
+    assert len(cache_from_source(str(source_file))) > len(str(source_file))
+    assert validate_python_file(source_file)["syntax_ok"]
+    assert not (folder / "__pycache__").exists()
+
+
 # ===== tests/test_advisor_control_collision.py =====
 
 def test_duplicate_advisor_control_identifier_forces_honest_stub(tmp_path: Path):
@@ -441,9 +650,15 @@ def test_resistor_like_call_aligned_in_codegen(tmp_path: Path):
     # tree_edge, type, Value），值经 Tick 32/36/37 折叠：
     #   component_name→name（输入别名）, Current_Edge_Index→0, type→5, tree_edge→None。
     # wire 顺序会是 (5, from_, to, None, Value, 0, name)，与此不同 → 证明对齐生效。
-    assert "StarSim_Trans_ComponentsBundel(name, 0, from_, to, None, 5, Value)" in call
-    # 关键：component_name(name) 排在 type(5) 之前，未沿用 vibridge 的 wire-first 顺序。
-    assert call.index("name") < call.index("5")
+    assert "StarSim_Trans_ComponentsBundel(component_name, Current_Edge_Index, From, To, tree_edge, type, Value)" in call
+    captured = []
+    def record_call(*args):
+        captured.append(args)
+        return {}, 1
+    namespace = {"StarSim_Trans_ComponentsBundel": record_call}
+    exec(src, namespace)
+    namespace["Caller"](2, 3, "component")
+    assert captured == [("component", 0, 2, 3, None, 5, [1.0])]
 
 
 # ===== tests/test_behavior_probe.py =====
@@ -558,7 +773,10 @@ def test_addtwo_c_file_pair(tmp_path):
     defn = re.search(rf"^(\w[\w ]*\**)\s+{fn}\(([^)]*)\)$", source_content, re.M)
     assert decl is not None, header_content
     assert defn is not None, source_content
-    assert decl.groups() == defn.groups()
+    from lv_trans.codegen.artifact_contract import c_tokens
+    assert [(kind, text) for kind, text, _, _ in c_tokens(" ".join(decl.groups())) if kind != "space"] == [
+        (kind, text) for kind, text, _, _ in c_tokens(" ".join(defn.groups())) if kind != "space"
+    ]
 
     # 基本结构完整（M_PI/M_E 兜底宏也用 #ifndef，只查 include guard）
     guard = f"{fn.upper()}_H"
@@ -591,6 +809,45 @@ def test_single_vi_pipeline_emit_c(tmp_path):
     assert header.parent.name == "c"
     text = source.read_text(encoding="utf-8")
     assert f'#include "{header.name}"' in text
+    assert result.source_file.endswith(".py")
+    for target, artifact in result.validation["artifacts"].items():
+        report = json.loads(Path(artifact["report_file"]).read_text(encoding="utf-8"))
+        assert report["schema_version"] == 1
+        assert report["target"] == target
+        assert report["artifact"] == artifact
+        assert artifact["readability"]["states"]["runtime"] == "not_run"
+        assert artifact["readability"]["states"]["behavior"] == "not_verified"
+    c_artifact = result.validation["artifacts"]["c"]
+    assert c_artifact["source_file"] == str(source)
+    assert c_artifact["header_file"] == str(header)
+    assert c_artifact["syntax"] == "not_run"
+    assert c_artifact["compile"] == "not_run"
+    assert c_artifact["contract"]["status"] == "not_verified"
+
+
+def test_single_artifact_report_remeasures_post_gate_runtime_repair(tmp_path, monkeypatch):
+    from lv_trans.pipeline import single_vi
+
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    runs = iter([{"run_ok": False, "error": "synthetic repair trigger"}, {"run_ok": True}])
+    monkeypatch.setattr(single_vi, "exec_python_file", lambda *_args, **_kwargs: next(runs))
+    monkeypatch.setattr(single_vi, "try_auto_fix", lambda source, _result: source + "\n# runtime repair\n")
+    result = SingleVIPipeline(output_dir=tmp_path, sdk=SDKLibrary(), use_ai=False).run(
+        FIXTURE.parents[1] / "AddTwo.vi", use_fixture=False,
+        pseudo=data["pseudo"], subvi_info=data.get("subvi_info") or "", run_exec=True,
+    )
+    artifact = result.validation["artifacts"]["python"]
+    assert artifact["post_gate_repair"]
+    assert artifact["contract"]["status"] == "not_verified"
+    assert artifact["runtime"] == "passed"
+    assert artifact["syntax"] == "passed"
+    assert artifact["readability"]["states"]["behavior"] == "not_verified"
+    saved = json.loads(Path(artifact["report_file"]).read_text(encoding="utf-8"))
+    assert saved["artifact"] == artifact
+    gate = json.loads(Path(result.validation["code_agents"]["report_file"]).read_text(encoding="utf-8"))
+    assert artifact["readability"]["comments"]["explanatory"] == gate["readability"]["comments"]["explanatory"] + 1
+    for key in ("planned_naming", "naming", "actual_naming"):
+        assert artifact["readability"][key] == gate["readability"][key]
 
 
 def test_generate_from_ir_c_source_header_not_swapped():
@@ -771,7 +1028,7 @@ def test_assign_unmapped_viapi_stays_comment():
         attrs={"target": "n", "value": "viarray.array_size(arr)"},
     )
     lines = _emit(node)
-    assert lines == ["    /* n = viarray.array_size(arr) */"]
+    assert lines == ["    /* UNLOWERED: n = viarray.array_size(arr) */"]
 
 
 def test_named_unbundle_multi_target():
@@ -815,7 +1072,7 @@ def test_named_unbundle_count_mismatch_stays_comment():
         source_line='a,b,c=vicluster.NamedUnbundle(src,["OnlyOne"])',
     )
     lines = _emit(node)
-    assert lines == ['    /* a,b,c=vicluster.NamedUnbundle(src,["OnlyOne"]) */']
+    assert lines == ['    /* UNLOWERED: a,b,c=vicluster.NamedUnbundle(src,["OnlyOne"]) */']
 
 
 def test_assign_node_named_unbundle_single_target():
@@ -875,7 +1132,7 @@ def test_raw_without_c_equivalent_stays_comment():
         source_line="arr = viarray.BuildArray(a, b)",
     )
     lines = _emit(node)
-    assert lines == ["    /* arr = viarray.BuildArray(a, b) */"]
+    assert lines == ["    /* UNLOWERED: arr = viarray.BuildArray(a, b) */"]
 
 
 def test_scaffold_lines_filtered_from_c_body():
@@ -953,7 +1210,7 @@ def test_cluster_fallback_to_comment_when_attrs_incomplete():
         source_line="x = unbundle(cfg)",
     )
     lines = _emit(node)
-    assert lines == ["    /* x = unbundle(cfg) */"]
+    assert lines == ["    /* UNLOWERED: x = unbundle(cfg) */"]
 
 
 def test_shift_register_refs_commented_not_leaked():
@@ -962,7 +1219,7 @@ def test_shift_register_refs_commented_not_leaked():
     # WhileLoop_N.addShiftRegister(init=...) 含 Python 关键字参数，非法C
     n1 = TypedIrNode(IrNodeKind.ASSIGN,
                      attrs={"target": "reg_63", "value": "WhileLoop_146.addShiftRegister(init=ter_0047)"})
-    assert _emit(n1) == ["    /* reg_63 = WhileLoop_146.addShiftRegister(init=ter_0047) */"]
+    assert _emit(n1) == ["    /* UNLOWERED: reg_63 = WhileLoop_146.addShiftRegister(init=ter_0047) */"]
     # reg_N.tri/.tro 对标量做成员访问，非法
     n2 = TypedIrNode(IrNodeKind.ASSIGN, attrs={"target": "ter_0044", "value": "reg_63.tri"})
     assert _emit(n2)[0].strip().startswith("/*")
@@ -1026,11 +1283,12 @@ def test_no_comment_fallback(zigzag_c):
 
 def test_key_statements_emitted(zigzag_c):
     _, source = zigzag_c
-    assert "double ter_01AA = fabs(ctl_Phase_shift);" in source
-    assert "double ter_012B = sqrt(3.000000);" in source
-    assert (
-        "double ter_015C = ((ctl_s2delta_) ? (ter_012B) : (1.000000));" in source
-    )
+    phase = re.search(r"double (\w+) = fabs\(ctl_Phase_shift\);", source)
+    root = re.search(r"double (\w+) = sqrt\(3\.000000\);", source)
+    assert phase and root
+    assert re.search(r"double \w+ = \(\(ctl_s2delta_\) \? \(" + re.escape(root.group(1)) + r"\) : \(1\.000000\)\);", source)
+    assert not phase.group(1).startswith("ter_")
+    assert not root.group(1).startswith("ter_")
 
 
 def test_output_wiring_with_terminals():
@@ -1054,8 +1312,10 @@ def test_output_wiring_with_terminals():
         terminals=terminals, body=body,
     )
     _, source = CGenerator().generate(module, [])
-    assert "double* winding3" in source  # 签名
-    assert "*winding3 = ter_0175;" in source  # 输出写
+    assert re.search(r"double\s*\*\s*winding3\b", source)  # Same pointer parameter, independent of spacing
+    from lv_trans.codegen.readability_plan import prepare_codegen
+    output_value = prepare_codegen(module, []).name_plan.mapping("c")["ter_0175"]
+    assert "*winding3 = " + output_value + ";" in source  # Same IR wire feeds pointer output
     assert "/* output wire: ctl_winding3" not in source  # 不再降级
 
 
@@ -1961,12 +2221,12 @@ def test_llm_path_taken_when_client_returns_good_code():
         _module_gfi(), [], TargetLanguage.PYTHON,
         use_llm=True, ai_client=_MockClient({"source": _GOOD}),
     )
-    assert _LLM_MARKER in source
+    baseline, _, _, baseline_lowering = generate_from_ir(_module_gfi(), [], TargetLanguage.PYTHON)
+    assert source == baseline
     assert header is None
-    assert report["lowering_status"] == "SUCCESS"
-    assert report["llm"]["outcome"] == "used"
-    assert report["llm"]["meta"]["source"] == "llm"
-    assert lowering.has_unlowered is False
+    assert report["llm"]["outcome"] == "fallback"
+    assert report["llm"]["reason"] == "contract_rejected"
+    assert lowering.to_dict() == baseline_lowering.to_dict()
 
 
 def test_llm_stub_output_reported_as_degraded():
@@ -1976,10 +2236,11 @@ def test_llm_stub_output_reported_as_degraded():
         _module_gfi(), [], TargetLanguage.PYTHON,
         use_llm=True, ai_client=_MockClient({"source": stub}),
     )
-    assert "NotImplementedError" in source
-    assert report["lowering_status"] == "DEGRADED"
-    assert lowering.has_unlowered is True
-    assert report["llm"]["outcome"] == "used"
+    baseline, _, _, baseline_lowering = generate_from_ir(_module_gfi(), [], TargetLanguage.PYTHON)
+    assert source == baseline  # A new stub cannot replace functioning baseline semantics.
+    assert lowering.to_dict() == baseline_lowering.to_dict()
+    assert report["llm"]["outcome"] == "fallback"
+    assert report["llm"]["reason"] == "contract_rejected"
 
 
 def test_falls_back_to_rules_when_llm_code_fails_gate():
@@ -2014,8 +2275,7 @@ def test_use_llm_false_takes_rule_path_regardless_of_client():
     )
     assert _LLM_MARKER not in source
     compile(source, "<rule>", "exec")
-    # 未尝试 LLM → report 不带 llm 键。
-    assert "llm" not in (report or {})
+    assert report["llm"] == {"outcome": "disabled"}
 
 
 def test_disabled_client_falls_back_to_rules():
@@ -2025,7 +2285,7 @@ def test_disabled_client_falls_back_to_rules():
     )
     assert _LLM_MARKER not in source
     compile(source, "<rule>", "exec")
-    assert "llm" not in (report or {})
+    assert report["llm"] == {"outcome": "fallback", "reason": "unavailable"}
 
 
 def test_c_target_never_uses_llm():
@@ -2036,7 +2296,7 @@ def test_c_target_never_uses_llm():
     # C 路径：产出 header + C source，绝不含 Python LLM 标记。
     assert _LLM_MARKER not in (source or "")
     assert header is not None
-    assert "llm" not in (report or {})
+    assert report["llm"] == {"outcome": "fallback", "reason": "target_not_supported"}
 
 
 # ===== tests/test_labview_library_deps.py =====
@@ -2680,7 +2940,10 @@ def Demo(n):
 """
     )
 
-    assert "for i_forloop_1 in range(int(n)):" in source
+    import ast
+    loop = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.For))
+    assert isinstance(loop.target, ast.Name) and loop.target.id.startswith("index_")
+    assert ast.dump(loop.iter) == ast.dump(ast.parse("range(int(n))", mode="eval").body)
     assert "UNLOWERED: DiagramControlFlow" not in source
     assert _load(source, "Demo")(4) == 4
 
@@ -2703,8 +2966,18 @@ def ParallelSum(values):
         name="ParallelSum",
     )
 
-    assert "for i_forloop_79, item_95 in enumerate(values):" in source
-    assert "reg_86 = next_value" in source
+    import ast
+    loop = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.For))
+    assert isinstance(loop.target, ast.Tuple) and len(loop.target.elts) == 2
+    index, item = loop.target.elts
+    assert index.id.startswith("index_") and item.id.startswith("tunnel_value_")
+    assert ast.dump(loop.iter) == ast.dump(ast.parse("enumerate(values)", mode="eval").body)
+    assert any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == item.id
+               for statement in loop.body for node in ast.walk(statement))
+    writeback = re.search(r"(state_\w+) = next_value", source)
+    assert writeback
+    assert "final = " + writeback.group(1) in source
+    assert "next_value = " + writeback.group(1) in source
     assert ".tri" not in source
     assert _load(source, "ParallelSum")([1, 2, 3, 4]) == 10
 
@@ -2749,7 +3022,15 @@ def TunnelCase(flag, value):
     )
 
     tunnel_case = _load(source, "TunnelCase")
-    assert source.index("Tunnel_20_outputs = []") < source.index("if flag:")
+    import ast
+    tree = ast.parse(source)
+    function = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
+    collection = next(n for n in function.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.List) and not n.value.elts)
+    branch = next(n for n in function.body if isinstance(n, ast.If))
+    assert collection.lineno < branch.lineno
+    appends = [n for n in ast.walk(branch) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"]
+    assert len(appends) == 2
+    assert all(n.func.value.id == collection.targets[0].id for n in appends)
     assert ".tis" not in source
     assert tunnel_case(False, 10) == 9
     assert tunnel_case(True, 10) == 11
@@ -2830,7 +3111,10 @@ def StopAfterOne(stop):
     assert "while True:" in source
     assert "if not (not (stop)):" in source
     assert "break" in source
-    assert "reg_3 = next_value" in source
+    writeback = re.search(r"(state_\w+) = next_value", source)
+    assert writeback
+    assert "final = " + writeback.group(1) in source
+    assert "next_value = " + writeback.group(1) in source
     assert "cosmetic_copy" not in source
     assert not any(line.strip() == "reg_3" for line in source.splitlines())
     assert "WhileLoop_2.End" not in source
@@ -3050,9 +3334,13 @@ def test_inline_single_use_into_output_list():
     ]
     polished = polish_body_lines(raw)
     text = "\n".join(polished)
-    assert "TWO_PI" in text
+    assert "6.28319" in text
+    assert "TWO_PI" not in text and "math.pi" not in text
     assert "y = " not in text
-    assert "x * TWO_PI" in text or "x*TWO_PI" in text
+    assert "x * 6.28319" in text or "x*6.28319" in text
+    namespace = {}
+    exec("def converted(a):\n" + text, namespace)
+    assert namespace["converted"]([2.0]) == [2.0, 2.0 * 6.28319, 0.0]
     assert "return out" in text
 
 
@@ -3114,7 +3402,11 @@ def test_real_c_to_f_shape_matches_known_temperature_points(tmp_path: Path):
         assert math.isclose(module.C_to_F(celsius), expected, rel_tol=0.0, abs_tol=1e-12)
 
     c_source = next((tmp_path / "out" / "c").glob("*.c")).read_text(encoding="utf-8")
-    assert "*fahrenheit = ter_0071;" in c_source
+    assigned = re.search(r"double (\w+) = (\w+)\s*\+\s*32\.000000;", c_source)
+    assert assigned
+    assert "*fahrenheit = " + assigned.group(1) + ";" in c_source
+    assert result.validation["artifacts"]["c"]["compile"] == "not_run"
+    assert result.validation["artifacts"]["c"]["behavior"] == "not_verified"
 
 
 # ===== tests/test_reliability_skeleton.py =====
@@ -3570,7 +3862,8 @@ def _internal() -> InternalFormat:
 def test_default_never_probes_ai_config(poisoned_ai_client):
     # ai_fn=None 且未显式授权 → 只走规则前端，绝不实例化 AiClient
     doc = build_semantic_document(_internal(), ai_fn=None)
-    assert doc.sources == ["rule_frontend"]
+    assert doc.sources == []  # No rules produced semantic bindings for this empty input.
+    assert doc.ai_contribution == {"outcome": "disabled", "binding_count": 0}
 
 
 def test_explicit_opt_in_does_probe(poisoned_ai_client):
@@ -3587,7 +3880,8 @@ def test_injected_ai_fn_is_used_without_probe(poisoned_ai_client):
 
     doc = build_semantic_document(_internal(), ai_fn=fake_ai_fn)
     assert calls == ["Demo"]
-    assert "ai_semantic" in doc.sources
+    assert "ai_semantic" not in doc.sources
+    assert doc.ai_contribution == {"outcome": "empty", "binding_count": 0}
 
 
 # ===== tests/test_shared_sdk_e2e.py =====
@@ -4237,20 +4531,34 @@ def test_subvis_from_sdk_filters_callees(tmp_path: Path):
 
 # ===== tests/test_sync_sdk_from_registry.py =====
 
-@dataclass
-class _Rec:
-    vi_path: str
-    vi_name: str
-    function_name: str
-    source_file: str
+def _sdk_registry(tmp_path, vi, source, *, qualified=True):
+    from lv_trans.batch.freshness import SourceIdentity, build_manifest, make_extraction_record
+    from lv_trans.registry import ConversionRegistry
+    from lv_trans.registry.hashing import sha256_text
 
-
-class _StubRegistry:
-    def __init__(self, records):
-        self._records = records
-
-    def all_entries(self):
-        return self._records
+    vi.write_bytes(b"source")
+    registry = ConversionRegistry(tmp_path, TargetLanguage.PYTHON)
+    if not qualified:
+        registry.register(vi, source)
+        return registry
+    ir = tmp_path / "module.ir.json"
+    ir.write_text("{}", encoding="utf-8")
+    extraction = tmp_path / "module.extract.json"
+    extraction.write_text(json.dumps(make_extraction_record(vi, "pseudo", "interface")), encoding="utf-8")
+    artifact = dict(target="python", generated=True, source_file=str(source),
+                    contract="passed", syntax="passed", lowering="passed",
+                    compile="not_run", runtime="not_run", behavior="not_run")
+    report = tmp_path / "artifact.json"
+    report.write_text(json.dumps(artifact), encoding="utf-8")
+    registry.register(vi, source, ir_file=ir, pseudo_file=extraction,
+        ir_hash=sha256_text("{}"), interface_hash=sha256_text("interface"),
+        semantic_hash=sha256_text("empty"), semantic_state="empty",
+        source_identity=SourceIdentity.capture(vi), generation_policy="test", mode="dev",
+        component_fingerprint=sha256_text("component"),
+        exported_dependency_fingerprint=sha256_text("export"), target_entry_hash=sha256_text("entry"),
+        artifact=artifact, manifest=build_manifest("python", source, ir=ir, extraction=extraction, report=report))
+    assert registry.qualified_keys
+    return registry
 
 
 def test_sync_keeps_existing_topology_entry(tmp_path):
@@ -4259,7 +4567,7 @@ def test_sync_keeps_existing_topology_entry(tmp_path):
     full_ir = {"vi_name": "A", "function_name": "a", "ops": [{"op": "ADD"}]}
     sdk.add_converted_vi(str(vi), full_ir, "def a():\n    return 1\n")
 
-    registry = _StubRegistry([_Rec(str(vi), "A", "a", str(tmp_path / "a.py"))])
+    registry = _sdk_registry(tmp_path, vi, tmp_path / "a.py", qualified=False)
     sync_sdk_from_registry(sdk, registry)
 
     key = str(vi.resolve()).lower()
@@ -4269,12 +4577,12 @@ def test_sync_keeps_existing_topology_entry(tmp_path):
 
 
 def test_sync_new_entry_reads_code_from_source_file(tmp_path):
-    vi = tmp_path / "B.vi"
+    vi = tmp_path / "b.vi"
     src = tmp_path / "b.py"
     src.write_text("def b():\n    return 2\n", encoding="utf-8")
 
     sdk = SDKLibrary()
-    registry = _StubRegistry([_Rec(str(vi), "B", "b", str(src))])
+    registry = _sdk_registry(tmp_path, vi, src)
     sync_sdk_from_registry(sdk, registry)
 
     key = str(vi.resolve()).lower()
@@ -4285,11 +4593,14 @@ def test_sync_new_entry_reads_code_from_source_file(tmp_path):
 def test_sync_new_entry_missing_source_file_ok(tmp_path):
     vi = tmp_path / "C.vi"
     sdk = SDKLibrary()
-    registry = _StubRegistry([_Rec(str(vi), "C", "c", str(tmp_path / "gone.py"))])
+    src = tmp_path / "gone.py"
+    src.write_text("def c():\n    return 3\n", encoding="utf-8")
+    registry = _sdk_registry(tmp_path, vi, src)
+    src.unlink()
     sync_sdk_from_registry(sdk, registry)
 
     key = str(vi.resolve()).lower()
-    assert sdk.converted_python[key] == ""
+    assert key not in sdk.converted_python
     assert key in sdk.converted_functions
 
 
@@ -4636,7 +4947,10 @@ def test_codegen_signature_matches_dual_outputs(tmp_path):
     exec(src, {})  # Python 3.8 must not evaluate built-in tuple[...] eagerly.
     # Tick 32 输入别名折叠：输出为输入的纯直通（connectTo 无变换），
     # 故返回按输出顺序直接返回源输入值，而非中间输出别名变量。语义等价且更简。
-    assert "return fpga_process_info, name" in src
+    assert "return system_info_out, fpga_process_info_out" in src
+    namespace = {}
+    exec(src, namespace)
+    assert namespace["CreateElement"]("input_name", {"value": 42}) == ({"value": 42}, "input_name")
 
 
 def test_return_bindings_follow_connector_order_not_diagram_wire_order():

@@ -134,7 +134,7 @@ def test_registry_limits_conversion_tool_to_explicit_current_target():
             )
         with patch.object(
             registry,
-            "_convert_vi",
+            "_convert_dependency_closure",
             return_value={"tool": "convert_vi", "ok": True},
         ):
             assert registry.execute(
@@ -199,7 +199,7 @@ def test_manual_mode_requires_and_honors_conversion_approval():
 
         with patch.object(
             registry,
-            "_convert_vi",
+            "_convert_dependency_closure",
             return_value={"tool": "convert_vi", "ok": True},
         ):
             result = registry.execute(
@@ -212,6 +212,7 @@ def test_manual_mode_requires_and_honors_conversion_approval():
         assert approvals[0].arguments == {
             "vi_path": str(vi_path.resolve()),
             "target": "c",
+            "include_dependencies": True,
         }
         assert approvals[0].output_root == str((Path(folder) / "output").resolve())
 
@@ -419,6 +420,65 @@ def test_registry_attaches_auto_closed_dialog_summary(monkeypatch):
     assert "Authentication" in result["labview_dialog_notices"][0]
 
 
+@pytest.mark.parametrize("target,contract,generated,status", [
+    ("python", "passed", True, "succeeded"),
+    ("c", "not_verified", True, "not_verified"),
+    ("c", "failed", True, "failed"),
+    ("c", "not_verified", False, "failed"),
+])
+def test_conversion_summary_uses_requested_artifact(tmp_path, target, contract, generated, status):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    vi = tmp_path / "Demo.vi"
+    vi.write_bytes(b"")
+    py = tmp_path / "demo.py"
+    py.write_text("def demo():\n    return 1\n", encoding="utf-8")
+    artifact = {
+        "generated": generated, "contract": {"status": contract},
+        "syntax": "passed" if target == "python" else "not_run",
+        "lowering": "SUCCESS" if target == "python" else "NOT_VERIFIED",
+        "compile": "not_run", "runtime": "not_run", "behavior": "not_verified",
+    }
+    artifact["source_file"] = str(py)
+    if target == "c":
+        c_source, header = tmp_path / "demo.c", tmp_path / "demo.h"
+        if generated:
+            c_source.write_text("int demo(void) { return 1; }", encoding="utf-8")
+            header.write_text("int demo(void);", encoding="utf-8")
+        artifact.update(source_file=str(c_source), header_file=str(header))
+    result = SimpleNamespace(
+        source_file=str(py), errors=[], warnings=[], steps=[], ast_ops=1, subvi_deps=[],
+        validation={"syntax_ok": True, "result_ok": True, "lowering_status": "SUCCESS",
+                    "artifacts": {target: artifact}},
+    )
+    registry = DesktopToolRegistry(output_root=tmp_path / "output")
+    with patch("lv_trans.desktop_tools.SingleVIPipeline") as pipeline, patch.object(
+        registry, "_invalidate_stale_signatures"
+    ), patch.object(registry, "_snapshot_signature_mtimes"), patch.object(registry, "_save_sdk_cache"):
+        pipeline.return_value.run.return_value = result
+        values, succeeded, degraded, failed, unstable = registry._convert_vi_paths(
+            [vi], MagicMock(), target,
+        )
+    summary = values[0]
+    from lv_trans.artifacts import reduce_artifact
+    assert summary["requested_artifact"] == reduce_artifact(target, artifact)
+    assert summary["requested_target_status"] == status
+    assert summary["ok"] is (status != "failed")
+    assert summary["syntax_ok"] is (True if target == "python" else None)
+    assert summary["lowering_status"] == artifact["lowering"]
+    assert summary["result_ok"] is (True if target == "python" else None)
+    assert summary["validation"]["syntax_ok"] is True  # Legacy Python field is unchanged.
+    assert failed == int(status == "failed")
+    assert succeeded == int(status != "failed")
+    if status == "not_verified":
+        assert degraded == 1
+        assert summary["degraded"]
+    if status == "failed":
+        assert summary["errors"]
+    assert not unstable
+
+
 def test_registry_stop_reaches_active_labview_client_immediately():
     class Client:
         event = None
@@ -450,3 +510,81 @@ def test_registry_stop_reaches_active_labview_client_immediately():
 
     registry._release_client(client)
     assert not registry.cancel_current()
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+@pytest.mark.parametrize("failed_child", [False, True])
+def test_single_conversion_traverses_only_real_dependencies(tmp_path, target, failed_child):
+    from types import SimpleNamespace
+
+    main = tmp_path / "Main.vi"
+    child = tmp_path / "Child.vi"
+    leaf = tmp_path / "Grandchild.vi"
+    unrelated = tmp_path / "Unrelated.vi"
+    for path in (main, child, leaf, unrelated):
+        path.write_bytes(b"")
+    links = {main: [child, leaf], child: [leaf], leaf: []}
+    extracted = []
+    converted = []
+    output_dirs = []
+    sdk_ids = []
+
+    def extract(task):
+        extracted.append(task.vi_path)
+        return SimpleNamespace(
+            pseudo_code="left=1\nright=2\nresult=left+right\n",
+            subvi_info="\n".join('SubVI: "{}"'.format(p) for p in links[task.vi_path]),
+            errors=[], error_codes=[],
+        )
+
+    def convert(path, selected_target, agent=None, **kwargs):
+        converted.append(path)
+        assert selected_target == target
+        assert kwargs["pseudo"]
+        output_dirs.append(kwargs["output_dir"])
+        sdk_ids.append(id(kwargs["sdk"]))
+        return {
+            "vi_path": str(path), "target": selected_target,
+            "ok": not (failed_child and path == leaf), "degraded": False,
+            "errors": ["child failed"] if failed_child and path == leaf else [],
+            "validation": {"syntax_ok": True},
+        }
+
+    registry = DesktopToolRegistry(output_root=tmp_path / "output")
+    registry.set_user_approved_paths([str(main)])
+    registry.authorize_from_messages([
+        {"role": "user", "content": "把 `{}` 转换为 {}".format(main, target)},
+    ])
+    with patch("lv_trans.desktop_tools.BrokeredAdvisorClient"), patch(
+        "lv_trans.desktop_tools.LvTransAgent"
+    ) as agent_type, patch.object(registry, "_convert_vi", side_effect=convert):
+        agent_type.return_value.extract.side_effect = extract
+        result = registry.execute("convert_vi", {"vi_path": str(main), "target": target})
+
+    assert extracted == [main, child, leaf]
+    assert converted == [leaf, child, main]
+    assert len(set(output_dirs)) == 1
+    assert len(set(sdk_ids)) == 1
+    assert result["dependency_total"] == 2
+    assert result["ok"] is (not failed_child)
+    assert result["failed"] == int(failed_child)
+    if failed_child:
+        assert result["degraded"]
+        assert result["dependency_results"][-1]["degraded"]
+    assert Path(result["report_file"]).is_file()
+
+    cold = DesktopToolRegistry(output_root=tmp_path / "output")
+    cold.set_user_approved_paths([str(main)])
+    cold.authorize_from_messages([
+        {"role": "user", "content": "完整解析 `{}`".format(main)},
+    ])
+    assert cold.restore_logic_tree(result["logic_tree"]["logic_tree_file"])
+    assert cold._cached_extraction(child) is not None
+    assert cold._cached_extraction(leaf) is not None
+    with pytest.raises(PermissionError):
+        cold._validated_vi_path(str(unrelated))
+    main.write_bytes(b"changed")
+    stale = DesktopToolRegistry(output_root=tmp_path / "output")
+    stale.set_user_approved_paths([str(main)])
+    assert not stale.restore_logic_tree(result["logic_tree"]["logic_tree_file"])
+    assert stale._cached_extraction(child) is None

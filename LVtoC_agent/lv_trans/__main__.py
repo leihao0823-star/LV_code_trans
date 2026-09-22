@@ -78,7 +78,7 @@ def main() -> None:
     parser.add_argument(
         "--no-ai",
         action="store_true",
-        help="Disable AI semantic even if ai_config.json is present",
+        help="Disable all conversion AI stages even if ai_config.json is present",
     )
     parser.add_argument(
         "--mode",
@@ -114,6 +114,8 @@ def main() -> None:
         top_callees=args.top_callees,
     )
 
+    # Config True allows the AI config to decide; it is not an explicit opt-in.
+    requested_ai = False if cfg.use_ai is False else None
     target = cfg.target
     output_dir = cfg.output_dir.resolve()
     input_path = Path(args.path)
@@ -121,7 +123,7 @@ def main() -> None:
     if args.folder or input_path.is_dir():
         if not input_path.is_dir():
             parser.error(f"Not a directory: {input_path}")
-        batch = BatchConverter(config=cfg)
+        batch = BatchConverter(config=cfg, use_ai=requested_ai)
 
         if cfg.deps_first:
             from .graph.deps_first import default_search_roots, plan_deps_first
@@ -197,7 +199,7 @@ def main() -> None:
     if args.convert:
         from .pipeline import SingleVIPipeline
 
-        pipe = SingleVIPipeline(output_dir=output_dir)
+        pipe = SingleVIPipeline(output_dir=output_dir, use_ai=requested_ai)
         r = pipe.run(
             input_path,
             use_fixture=False,

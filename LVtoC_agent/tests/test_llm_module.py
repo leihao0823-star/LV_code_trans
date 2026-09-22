@@ -38,12 +38,12 @@ def test_resolve_model_descriptor():
 
     # DeepSeek flash alias
     desc_ds = resolve_model_descriptor("deepseek-v4-flash")
-    assert desc_ds.wire_id == "deepseek-chat"
+    assert desc_ds.wire_id == "deepseek-v4-flash"
     assert desc_ds.provider == ProviderType.DEEPSEEK
 
     # DeepSeek pro alias
     desc_pro = resolve_model_descriptor("deepseek-reasoner")
-    assert desc_pro.wire_id == "deepseek-reasoner"
+    assert desc_pro.wire_id == "deepseek-v4-pro"
     assert desc_pro.provider == ProviderType.DEEPSEEK
 
     # GPT alias

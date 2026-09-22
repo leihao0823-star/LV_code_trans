@@ -49,8 +49,15 @@ def run_pipeline(
     semantic: SemanticDocument | None = None,
     interface: ViInterface | None = None,
     config: QualityConfig | None = None,
+    preserve_semantics: bool = False,
 ) -> QualityResult:
     """Run naming → inline → format → constants; emit quality report."""
+    if preserve_semantics:
+        # Production naming belongs to NamePlan after lowering. Legacy flat passes
+        # cannot establish effects/exception order, so keep them opt-in compatibility.
+        return QualityResult(lines=list(body_lines), report={
+            "legacy_passes": {"skipped": True, "reason": "no CFG/effect proof"}},
+            needs_math=needs_math_import(body_lines))
     if not body_lines:
         return QualityResult(lines=body_lines, report={})
 

@@ -138,14 +138,12 @@ class DeepSeekProviderAdapter(BaseProviderAdapter):
         effort: EffortLevel,
         model_name: str,
     ) -> None:
-        if effort == EffortLevel.OFF:
-            return
-        # DeepSeek reasoner (pro) uses reasoning_content automatically
-        # Effort levels adjust temperature or max_tokens appropriately
-        if effort == EffortLevel.LOW:
-            payload["temperature"] = 0.5
-        elif effort in (EffortLevel.HIGH, EffortLevel.XHIGH):
-            payload["temperature"] = 0.7
+        payload["thinking"] = {"type": "disabled" if effort == EffortLevel.OFF else "enabled"}
+        if effort != EffortLevel.OFF:
+            payload["reasoning_effort"] = (
+                "low" if effort == EffortLevel.LOW
+                else "max" if effort == EffortLevel.XHIGH else "high"
+            )
 
     def parse_sse_delta(
         self, delta: Dict[str, Any]

@@ -36,7 +36,10 @@ def Demo(n):
 """
     )
 
-    assert "for i_forloop_1 in range(int(n)):" in source
+    import ast
+    loop = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.For))
+    assert isinstance(loop.target, ast.Name) and loop.target.id.startswith("index_")
+    assert ast.dump(loop.iter) == ast.dump(ast.parse("range(int(n))", mode="eval").body)
     assert "UNLOWERED: DiagramControlFlow" not in source
     assert _load(source, "Demo")(4) == 4
 
@@ -59,8 +62,19 @@ def ParallelSum(values):
         name="ParallelSum",
     )
 
-    assert "for i_forloop_79, item_95 in enumerate(values):" in source
-    assert "reg_86 = next_value" in source
+    import ast
+    loop = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.For))
+    assert isinstance(loop.target, ast.Tuple) and len(loop.target.elts) == 2
+    index, item = loop.target.elts
+    assert index.id.startswith("index_") and item.id.startswith("tunnel_value_")
+    assert ast.dump(loop.iter) == ast.dump(ast.parse("enumerate(values)", mode="eval").body)
+    assert any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == item.id
+               for statement in loop.body for node in ast.walk(statement))
+    import re
+    writeback = re.search(r"(state_\w+) = next_value", source)
+    assert writeback
+    assert "final = " + writeback.group(1) in source
+    assert "next_value = " + writeback.group(1) in source
     assert ".tri" not in source
     assert _load(source, "ParallelSum")([1, 2, 3, 4]) == 10
 
@@ -105,7 +119,15 @@ def TunnelCase(flag, value):
     )
 
     tunnel_case = _load(source, "TunnelCase")
-    assert source.index("Tunnel_20_outputs = []") < source.index("if flag:")
+    import ast
+    tree = ast.parse(source)
+    function = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
+    collection = next(n for n in function.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.List) and not n.value.elts)
+    branch = next(n for n in function.body if isinstance(n, ast.If))
+    assert collection.lineno < branch.lineno
+    appends = [n for n in ast.walk(branch) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"]
+    assert len(appends) == 2
+    assert all(n.func.value.id == collection.targets[0].id for n in appends)
     assert ".tis" not in source
     assert tunnel_case(False, 10) == 9
     assert tunnel_case(True, 10) == 11
@@ -184,7 +206,11 @@ def StopAfterOne():
 
     assert "while True:" in source
     assert "if not (False):" in source
-    assert "reg_3 = next_value" in source
+    import re
+    writeback = re.search(r"(state_\w+) = next_value", source)
+    assert writeback
+    assert "final = " + writeback.group(1) in source
+    assert "next_value = " + writeback.group(1) in source
     assert "cosmetic_copy" not in source
     assert not any(line.strip() == "reg_3" for line in source.splitlines())
     assert "WhileLoop_2.End" not in source

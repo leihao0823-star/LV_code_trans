@@ -47,6 +47,8 @@ def parse_lines(lines: list[str]) -> list[Stmt]:
             stmts.append(Stmt(indent, [], stripped, is_raise=True))
             continue
         if stripped.startswith("#"):
+            indent = line[: len(line) - len(line.lstrip())]
+            stmts.append(Stmt(indent, [], stripped, is_comment=True))
             continue
         m_ret = _RETURN_RE.match(line)
         if m_ret:
@@ -127,6 +129,8 @@ def use_pattern(var: str) -> re.Pattern[str]:
 def count_uses(var: str, stmts: list[Stmt], skip_idx: int | None = None) -> int:
     count = 0
     for i, stmt in enumerate(stmts):
+        if stmt.is_comment:
+            continue
         if i == skip_idx:
             blob = stmt.expr
         else:

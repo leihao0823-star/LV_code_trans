@@ -1,52 +1,55 @@
-"""Wire AiClient into semantic frontend."""
-
+"""Wire AiClient into semantic frontend with truthful contribution outcomes."""
 from __future__ import annotations
 
 import json
-from typing import List
+import math
 
 from ..compat.normalizer import InternalFormat
+from ..semantic.document import SemanticContribution
 from ..semantic.rule_frontend import SemanticBinding
 from .client import AiClient
 
-
 _SYSTEM = """You are a LabVIEW to Python/C migration expert.
 Return JSON only: {"bindings":[{"id":"...","semantic_name":"...","description":"...","confidence":0.0-1.0,"algorithm":null|"PID"|"PLL"|"Park"|"Clarke"|"DFIG"}]}
-Rename ter_* wires to meaningful snake_case names. Map constants like 6.28319 to 2*pi when appropriate."""
+Suggest meaningful snake_case wire names. Preserve numeric source literals exactly;
+never replace a rounded/calibration value with an exact mathematical constant."""
 
 
 def make_ai_semantic_fn(client: AiClient | None = None):
     client = client or AiClient()
 
-    def _fn(internal: InternalFormat) -> List[SemanticBinding]:
+    def _fn(internal: InternalFormat) -> SemanticContribution:
         if not client.enabled:
-            return []
+            return SemanticContribution(outcome="disabled")
         user = json.dumps({
             "vi_name": internal.vi_name,
             "pseudo": internal.pseudo[:8000],
             "subvi_info": internal.subvi_info[:4000],
             "connector_pane": internal.connector_pane,
         }, ensure_ascii=False)
-        # AI 是增强而非必需：任何失败（网络/超时/空响应/JSON解析/结构异常）
-        # 都优雅回退到规则语义，绝不崩溃整个 VI 转换。
-        # 此前只 catch RuntimeError，漏了 json.loads("") 的 JSONDecodeError(ValueError)。
         try:
             data = client.chat_json(_SYSTEM, user)
+            if not isinstance(data, dict) or not isinstance(data.get("bindings", []), list):
+                return SemanticContribution(outcome="failed")
+            out = []
+            for binding in data.get("bindings", []):
+                if not isinstance(binding, dict):
+                    return SemanticContribution(outcome="failed")
+                if not binding.get("id") or not binding.get("semantic_name"):
+                    continue
+                confidence = float(binding.get("confidence", 0.7))
+                if not math.isfinite(confidence) or not 0 <= confidence <= 1:
+                    return SemanticContribution(outcome="failed")
+                out.append(SemanticBinding(
+                    id=binding["id"], semantic_name=binding["semantic_name"],
+                    description=binding.get("description", ""), confidence=confidence,
+                    source="ai", algorithm=binding.get("algorithm"),
+                    # AI constant proposals are never a source of numeric truth.
+                    constant_value=None,
+                ))
+            return SemanticContribution(out, "contributed" if out else "empty")
         except Exception:
-            return []
-        if not isinstance(data, dict):
-            return []
-        out: List[SemanticBinding] = []
-        for b in data.get("bindings", []):
-            out.append(SemanticBinding(
-                id=b.get("id", ""),
-                semantic_name=b.get("semantic_name", ""),
-                description=b.get("description", ""),
-                confidence=float(b.get("confidence", 0.7)),
-                source="ai",
-                algorithm=b.get("algorithm"),
-                constant_value=b.get("constant_value"),
-            ))
-        return out
+            # Never persist provider exception details or credentials in provenance.
+            return SemanticContribution(outcome="failed")
 
     return _fn

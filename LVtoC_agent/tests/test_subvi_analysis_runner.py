@@ -562,6 +562,104 @@ def test_max_vis_cap_without_root_skips_beyond_limit(tmp_path):
     assert "上限" in outcomes[-1].error
 
 
+def test_dependency_scheduler_isolates_parallel_clients_and_failures(tmp_path, monkeypatch):
+    import threading
+    from lv_trans.desktop_subvi_analysis import SubVIAnalysisOutcome
+
+    left = _make_vi(tmp_path, "Left.vi")
+    right = _make_vi(tmp_path, "Right.vi")
+    root = _make_vi(tmp_path, "Root.vi")
+    barrier = threading.Barrier(2)
+    clients = []
+    seen = {}
+
+    class Client:
+        def cancel(self):
+            pass
+
+    def factory():
+        client = Client()
+        clients.append(client)
+        return client
+
+    runner = SubVIAnalysisRunner(None, tmp_path / "out", client_factory=factory, max_workers=2)
+
+    def analyze(job, **kwargs):
+        seen[job.vi_name] = runner._thread_client.value
+        if job.depth:
+            barrier.wait(timeout=3)
+        if job.vi_name == "Left":
+            raise RuntimeError("isolated failure")
+        if job.depth == 0:
+            assert {item.status for item in job.child_summaries} == {"failed", "succeeded"}
+        return SubVIAnalysisOutcome(job=job, status="succeeded", compact_summary=job.vi_name)
+
+    monkeypatch.setattr(runner, "analyze_one", analyze)
+    outcomes = runner.analyze_many([
+        SubVIAnalysisJob(str(root), "root=1", depth=0, child_paths=[str(left), str(right)]),
+        SubVIAnalysisJob(str(left), "left=1", depth=1),
+        SubVIAnalysisJob(str(right), "right=1", depth=1),
+    ])
+    assert [item.job.vi_name for item in outcomes][-1] == "Root"
+    assert len(clients) == len({id(client) for client in seen.values()}) == 3
+    assert sum(item.status == "failed" for item in outcomes) == 1
+
+
+def test_stop_closes_all_active_subvi_clients(tmp_path, monkeypatch):
+    import threading
+    from lv_trans.desktop_subvi_analysis import SubVIAnalysisOutcome
+
+    stop = threading.Event()
+    barrier = threading.Barrier(2)
+    clients = []
+
+    class Client:
+        def __init__(self):
+            self.closed = threading.Event()
+
+        def cancel(self):
+            self.closed.set()
+
+    def factory():
+        client = Client()
+        clients.append(client)
+        return client
+
+    runner = SubVIAnalysisRunner(None, tmp_path / "out", client_factory=factory, max_workers=2)
+
+    def analyze(job, **kwargs):
+        client = runner._thread_client.value
+        barrier.wait(timeout=3)
+        stop.set()
+        assert client.closed.wait(timeout=3), "active request was not canceled"
+        return SubVIAnalysisOutcome(job=job, status="canceled")
+
+    monkeypatch.setattr(runner, "analyze_one", analyze)
+    jobs = [SubVIAnalysisJob(str(_make_vi(tmp_path, "V{}.vi".format(i))), "x=1") for i in range(3)]
+    outcomes = runner.analyze_many(jobs, stop_event=stop)
+    assert len(clients) == 2
+    assert all(client.closed.is_set() for client in clients)
+    assert all(item.status == "canceled" for item in outcomes)
+
+
+def test_analysis_cache_tracks_model_and_source_identity(tmp_path):
+    first_dir = tmp_path / "one"
+    second_dir = tmp_path / "two"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first = _make_vi(first_dir, "Same.vi")
+    second = _make_vi(second_dir, "Same.vi")
+    client = FakeClient(script=[_grounded("事实"), _polished("正文", "摘要")] * 2)
+    runner = SubVIAnalysisRunner(client, tmp_path / "out", provenance={"wire_model": "model-a"})
+    job = SubVIAnalysisJob(str(first), "x=1")
+    a = runner.analyze_one(job)
+    b = runner.analyze_one(SubVIAnalysisJob(str(second), "x=1"))
+    assert a.artifact_path != b.artifact_path
+    assert runner.load_cached(job) is not None
+    other = SubVIAnalysisRunner(client, tmp_path / "out", provenance={"wire_model": "model-b"})
+    assert other.load_cached(job) is None
+
+
 def test_timeout_marks_failed_without_model_calls(tmp_path):
     vi = _make_vi(tmp_path, "Child.vi")
     client = FakeClient()

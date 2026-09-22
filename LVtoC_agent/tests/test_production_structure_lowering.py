@@ -70,7 +70,12 @@ def test_production_nested_for_case_executes_without_structure_api_leaks(tmp_pat
         "    return result\n",
     )
 
-    assert source.index("for i_forloop_1") < source.index("if flag:")
+    import ast
+    loop = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.For))
+    branch = next(node for node in loop.body if isinstance(node, ast.If))
+    assert isinstance(loop.target, ast.Name) and loop.target.id.startswith("index_")
+    assert isinstance(branch.test, ast.Name) and branch.test.id == "flag"
+    assert loop.lineno < branch.lineno
     assert "CaseStructure_3" not in source
     assert "main_diagram" not in source
     assert choose_many(3, False) == 3
@@ -100,7 +105,10 @@ def test_production_while_shift_register_uses_typed_writeback(tmp_path: Path):
     )
     assert writeback.attrs["register"] == "reg_3"
     assert writeback.attrs["value"] == "current"
-    assert "reg_3 = current" in source
+    from lv_trans.codegen.readability_plan import prepare_codegen
+    register_name = prepare_codegen(module, []).name_plan.mapping("python")["reg_3"]
+    assert register_name + " = current" in source
+    assert "final = " + register_name in source
     assert not any(token in source for token in (".tli", ".tri", ".tro", "addShiftRegister"))
     assert stop_after_one(False) == 1
 
@@ -149,7 +157,10 @@ def test_production_while_is_post_tested_not_pre_tested(tmp_path: Path):
     assert loop.attrs["stop_if_true"] is False
     assert "while True:" in source
     assert "if not (False):" in source
-    assert "reg_3 = current" in source
+    from lv_trans.codegen.readability_plan import prepare_codegen
+    register_name = prepare_codegen(module, []).name_plan.mapping("python")["reg_3"]
+    assert register_name + " = current" in source
+    assert "final = " + register_name in source
     assert run_once() == 1
 
 

@@ -19,42 +19,42 @@ class CalleeRank:
     resolved_path: Path | None = None
 
 
-def load_pseudo_cache(cache_dir: Path) -> dict[str, str]:
-    """vi_path.lower() → pseudo + subvi_info combined text."""
-    out: dict[str, str] = {}
+def _validated_records(cache_dir: Path):
+    from ..batch.freshness import validate_extraction_record
+
     if not cache_dir.is_dir():
-        return out
-    for p in cache_dir.glob("*.extract.json"):
+        return
+    for path in sorted(cache_dir.glob("*.extract.json")):
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("vi_path"), str):
+                continue
+            if not validate_extraction_record(data, Path(data["vi_path"])).eligible:
+                continue
+        except (ValueError, TypeError, OSError, UnicodeError):
             continue
-        vi = str(data.get("vi_path", "")).lower()
-        if not vi:
-            continue
-        blob = (data.get("pseudo") or "") + "\n" + (data.get("subvi_info") or "")
-        out[vi] = blob
+        yield data
+
+
+def load_pseudo_cache(cache_dir: Path) -> dict[str, str]:
+    """Current source-validated records only; legacy records remain on disk."""
+    out: dict[str, str] = {}
+    for data in _validated_records(cache_dir):
+        out[str(Path(data["vi_path"]).resolve()).lower()] = data["pseudo_code"] + "\n" + data["subvi_info"]
     return out
 
 
 def load_pseudo_records(cache_dir: Path) -> dict[str, dict[str, str]]:
-    """vi_path → {pseudo, subvi_info} from extract JSON cache."""
+    """Validated vi_path → extraction text, retaining existing path aliases."""
+    from ..registry.hashing import canonical_path_key
+
     out: dict[str, dict[str, str]] = {}
-    if not cache_dir.is_dir():
-        return out
-    for p in cache_dir.glob("*.extract.json"):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        vi = str(data.get("vi_path", ""))
-        if not vi:
-            continue
-        out[vi] = {
-            "pseudo": data.get("pseudo") or "",
-            "subvi_info": data.get("subvi_info") or "",
-        }
-        out[vi.lower()] = out[vi]
+    for data in _validated_records(cache_dir):
+        vi = str(Path(data["vi_path"]).resolve())
+        record = {"pseudo": data["pseudo_code"], "subvi_info": data["subvi_info"]}
+        out[vi] = record
+        out[vi.lower()] = record
+        out[canonical_path_key(vi)] = record
     return out
 
 

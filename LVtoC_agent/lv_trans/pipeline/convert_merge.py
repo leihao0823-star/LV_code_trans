@@ -1,18 +1,12 @@
-"""TopologyConverter ↔ BatchConverter merge (guide §5.3 / §5.6).
+"""Topology publication and Batch candidate handoff (guide §5.3 / §5.6).
 
-Topology runs first and writes ``vi_modules/`` via SingleVIPipeline.
-BatchConverter still owns capability plans, registry hashes, and resume
-state — but must not regenerate VIs Topology already produced.
-
-This module:
-1. Registers topology outputs into ConversionRegistry (incremental cache).
-2. Marks BatchState so resume treats them as done.
-3. Builds ``skip_path_keys`` for BatchConverter.convert_folder.
-4. Syncs SDK signatures from the registry for later callers.
+Only complete current target facts can be published. Registration is not a
+permission to bypass Batch's current-source, graph or producer-policy checks.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from contextlib import contextmanager
@@ -22,9 +16,12 @@ from pathlib import Path
 from ..batch.orchestrator import BatchItemResult, BatchResult
 from ..batch.state import BatchState, TaskStatus
 from ..bridge.agent import TargetLanguage
-from ..output_layout import extract_record_path, guide_ir_dir
+from ..artifacts import artifact_accepted, reduce_artifact
+from ..batch.freshness import build_manifest, component_identity, load_extraction_record, member_facts
+from ..graph.dependency import DependencyGraph, find_scc_groups, topological_layers
+from ..graph.discovery import ViIndex
 from ..registry import ConversionRegistry
-from ..registry.hashing import compute_record_hash, sha256_file
+from ..registry.hashing import canonical_path_key, sha256_text
 from ..sdk import MergeReport, SDKLibrary
 from .paths import path_key
 from .single_vi import SingleVIResult
@@ -33,13 +30,14 @@ from .topology_convert import TopologyConvertResult
 
 @dataclass
 class ConvertedIndex:
-    """Coverage snapshot after topology; drives Batch skip set."""
+    """Coverage snapshot; only registered target keys become Batch candidates."""
 
     converted: dict[str, SingleVIResult] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)
     skipped: set[str] = field(default_factory=set)
     # SDK/cache hits — already in converted_python, not re-run
     reused: set[str] = field(default_factory=set)
+    registered_keys: set[str] = field(default_factory=set)
 
     @classmethod
     def from_topology(cls, topo: TopologyConvertResult) -> "ConvertedIndex":
@@ -47,14 +45,15 @@ class ConvertedIndex:
             failed=dict(topo.failed),
             skipped={path_key(p) for p in topo.skipped},
             reused={path_key(p) for p in topo.reused},
+            registered_keys={canonical_path_key(p) for p in topo.registered_keys},
         )
         for item in topo.converted:
             idx.converted[path_key(item.vi_path)] = item
         return idx
 
     def skip_keys_for_batch(self) -> set[str]:
-        """Keys Batch must treat as REUSED (converted or SDK-cached)."""
-        return set(self.converted.keys()) | self.reused
+        """Candidates only: Batch must still validate current graph and freshness."""
+        return set(self.registered_keys)
 
     def merge_batch(self, batch: BatchResult) -> dict[str, int]:
         """Combined counters for reports/merge_stats.json."""
@@ -77,52 +76,135 @@ def register_topology_results(
     *,
     target: TargetLanguage = TargetLanguage.PYTHON,
 ) -> int:
-    """
-    Publish topology outputs into the incremental registry.
+    """Qualify the current result graph and atomically publish complete components.
 
-    Uses file hashes (not full IR rebuild) so Batch ``is_stale`` can
-    recognize guide-pipeline artifacts without re-parsing.
+    Single has no project-level SCC evidence. This boundary derives it from
+    current canonical member facts, never from a prior registry's dependency set.
+    Missing external results and cycles not handled by Single fall back to Batch.
     """
-    del target  # reserved for multi-backend registry partitions
-    registered = 0
-    for item in topo.converted:
-        vi_path = Path(item.vi_path).resolve()
-        source_file = Path(item.source_file)
-        if not source_file.is_file():
-            continue
-        ir_file_str = item.validation.get("ir_file", "")
-        ir_file = (
-            Path(ir_file_str)
-            if ir_file_str
-            else guide_ir_dir(output_dir) / f"{vi_path.stem.replace(' ', '_')}.json"
-        )
-        # Prefer IR file hash; empty hash still registers so path is known.
-        ir_hash = sha256_file(ir_file) if ir_file.is_file() else ""
-        pseudo_path = extract_record_path(output_dir, vi_path.stem)
-        registry.register(
-            vi_path,
-            source_file,
-            signature="",
-            pseudo_file=pseudo_path if pseudo_path.is_file() else None,
-            ir_file=ir_file if ir_file.is_file() else None,
-            ir_hash=ir_hash or compute_record_hash("", "", {}),
-            interface_hash="",
-            semantic_hash="",
-            dep_hashes={},
-            capability_strategy="guide_topology",
-        )
-        registered += 1
-    return registered
+    target = TargetLanguage(target)
+    topo.registered_keys.clear()
+    if registry.target != target or topo.target != target.value:
+        raise ValueError("artifact_target_mismatch")
+    if canonical_path_key(output_dir) != canonical_path_key(registry.output_dir):
+        raise ValueError("registry_output_mismatch")
+    items = {canonical_path_key(item.vi_path): item for item in topo.converted}
+    index = ViIndex(root=Path(output_dir))
+    graph_keys = {key: str(Path(item.vi_path).resolve()).lower() for key, item in items.items()}
+    index.by_path = {graph_keys[key]: Path(item.vi_path).resolve() for key, item in items.items()}
+    edges = {key: list(item.registration_facts.get("dependency_keys", []))
+             for key, item in items.items()}
+    graph = DependencyGraph({graph_keys[key]: [graph_keys[dep] for dep in deps if dep in items]
+                             for key, deps in edges.items()})
+    groups = find_scc_groups(graph, index)
+    by_member = {canonical_path_key(path): group for group in groups for path in group.vi_paths}
+    visited = set()
+    exports: dict[str, str] = {}
+    entries: dict[str, str] = {}
+    required = ("source_identity", "ir_file", "ir_hash", "interface_hash", "semantic_hash",
+                "semantic_state", "extraction_file", "member_facts", "ai_identity")
+    for layer in topological_layers(graph, index, groups):
+        for path in layer:
+            group = by_member[canonical_path_key(path)]
+            if group.group_id in visited:
+                continue
+            visited.add(group.group_id)
+            keys = {canonical_path_key(p) for p in group.vi_paths}
+            try:
+                # Single currently emits no SCC strategy. Do not certify a cycle
+                # using a hash for a strategy which did not produce its code.
+                if len(keys) != 1 or any(key in edges[key] for key in keys):
+                    raise ValueError("topology_scc_requires_batch")
+                staged = []
+                for key in sorted(keys):
+                    item = items[key]
+                    facts = item.registration_facts
+                    if (any(not facts.get(name) for name in required)
+                            or facts.get("vi_path") != key or "dependency_keys" not in facts
+                            or facts.get("unresolved_dependencies")):
+                        raise ValueError("registration_facts_incomplete")
+                    dependencies = set(edges[key])
+                    if any(dep != canonical_path_key(dep) for dep in dependencies):
+                        raise ValueError("dependency_identity_invalid")
+                    external = dependencies - keys
+                    if not external.issubset(topo.registered_keys):
+                        raise ValueError("dependency_proof_missing")
+                    record, freshness = load_extraction_record(Path(facts["extraction_file"]), Path(item.vi_path))
+                    if not freshness.eligible or record["source_identity"] != facts["source_identity"]:
+                        raise ValueError("extract_stale")
+                    ir_data = json.loads(Path(facts["ir_file"]).read_text(encoding="utf-8"))
+                    actual_ir_hash = sha256_text(json.dumps(ir_data, sort_keys=True, ensure_ascii=False))
+                    if actual_ir_hash != facts["ir_hash"]:
+                        raise ValueError("ir_hash_mismatch")
+                    current_member = member_facts(
+                        source_identity=facts["source_identity"], pseudo_hash=record["pseudo_hash"],
+                        subvi_hash=record["subvi_hash"], ir_hash=actual_ir_hash,
+                        interface_hash=facts["interface_hash"], semantic_hash=facts["semantic_hash"],
+                        semantic_state=facts["semantic_state"],
+                        capability_strategy=facts.get("capability_strategy", "standard"),
+                        vi_mode=facts.get("vi_mode", "function"), ai_identity=facts["ai_identity"],
+                    )
+                    if current_member != facts["member_facts"]:
+                        raise ValueError("member_facts_mismatch")
+                    artifact = reduce_artifact(target.value, facts.get("artifacts", {}).get(target.value, {}))
+                    if not artifact_accepted(artifact["status"], topo.mode):
+                        raise ValueError("artifact_policy")
+                    identity = component_identity(
+                        {member: items[member].registration_facts["member_facts"] for member in keys},
+                        [(member, dep) for member in keys for dep in edges[member] if dep in keys],
+                        {dep: exports[dep] for dep in external}, target=target,
+                        generation_policy="topology_codegen", mode=topo.mode,
+                        ai_identity=facts["ai_identity"],
+                    )
+                    manifest = build_manifest(
+                        target.value, artifact["source_file"], artifact.get("header_file") or None,
+                        ir=facts["ir_file"], extraction=facts["extraction_file"], report=artifact["report_file"],
+                    )
+                    dep_hashes = {dep: (identity["target_entry_hash"] if dep in keys else entries[dep])
+                                  for dep in dependencies}
+                    staged.append(dict(
+                        vi_path=Path(item.vi_path), source_file=Path(artifact["source_file"]),
+                        header_file=Path(artifact["header_file"]) if artifact.get("header_file") else None,
+                        pseudo_file=Path(facts["extraction_file"]), ir_file=Path(facts["ir_file"]),
+                        ir_hash=facts["ir_hash"], interface_hash=facts["interface_hash"],
+                        semantic_hash=facts["semantic_hash"], semantic_state=facts["semantic_state"],
+                        source_identity=facts["source_identity"], dep_hashes=dep_hashes,
+                        artifact=artifact, manifest=manifest, generation_policy="topology_codegen", mode=topo.mode,
+                        capability_strategy=facts.get("capability_strategy", "standard"),
+                        vi_mode=facts.get("vi_mode", "function"), **identity,
+                    ))
+                records = registry.register_many(staged, component_members=keys)
+                for rec in records:
+                    topo.registered_keys.add(rec.path_key)
+                    exports[rec.path_key] = rec.exported_dependency_fingerprint
+                    entries[rec.path_key] = rec.target_entry_hash
+                    items[rec.path_key].registration_facts.update(
+                        graph_qualified=True, component_members=sorted(keys), dep_hashes=rec.dep_hashes,
+                        component_fingerprint=rec.component_fingerprint,
+                        exported_dependency_fingerprint=rec.exported_dependency_fingerprint,
+                        target_entry_hash=rec.target_entry_hash,
+                    )
+                    topo.registration_reasons.pop(rec.path_key, None)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                for key in keys:
+                    topo.registration_reasons[key] = str(exc)
+    return len(topo.registered_keys)
 
 
 def mark_batch_state_from_topology(batch_state: BatchState, topo: TopologyConvertResult) -> None:
-    """Align resume state with topology outcomes (avoids re-extract on --resume)."""
+    """Record producer facts, without granting Batch generation/resume identity."""
     for item in topo.converted:
         task = batch_state.get(Path(item.vi_path))
+        artifact = reduce_artifact(topo.target, item.validation.get("artifacts", {}).get(topo.target, {}))
+        status = TaskStatus.SUCCESS if artifact["status"] == "succeeded" else TaskStatus.DEGRADED
+        if item.errors or not artifact_accepted(artifact["status"], topo.mode):
+            status = TaskStatus.FAILED
         task.touch(
-            status=TaskStatus.REUSED.value,
-            source_file=item.source_file,
-            message="guide TopologyConverter",
+            status=status.value,
+            source_file=artifact.get("source_file", ""),
+            artifact=artifact,
+            producer="generated",
+            message="guide TopologyConverter; candidate only",
         )
     for vi_path, reason in topo.failed.items():
         task = batch_state.get(Path(vi_path))
@@ -200,25 +282,8 @@ def sync_sdk_from_registry(sdk: SDKLibrary, registry: ConversionRegistry) -> Non
     比 registry 的 3 字段摘要更完整，不能被覆盖。
     新增条目尽量从 source_file 读回生成代码，保证共享SDK回灌时代码非空。
     """
-    for rec in registry.all_entries():
-        key = str(Path(rec.vi_path).resolve()).lower()
-        if key in sdk.converted_functions:
-            continue
-        code = ""
-        if rec.source_file:
-            try:
-                code = Path(rec.source_file).read_text(encoding="utf-8")
-            except OSError:
-                code = ""
-        sdk.add_converted_vi(
-            rec.vi_path,
-            {
-                "vi_name": rec.vi_name,
-                "function_name": rec.function_name,
-                "source_file": rec.source_file,
-            },
-            code,
-        )
+    from ..registry.sdk_bridge import sync_sdk_from_registry as sync_qualified
+    sync_qualified(sdk, registry)
 
 
 def batch_item_from_topology(item: SingleVIResult) -> BatchItemResult:

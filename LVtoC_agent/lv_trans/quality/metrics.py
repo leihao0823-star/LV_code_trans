@@ -22,12 +22,11 @@ _TER_IN_TEXT_RE = re.compile(r"\bter_[0-9A-Fa-f]+\b", re.I)
 @dataclass
 class QualityReport:
     vi_name: str = ""
-    semantic_name_ratio: float = 0.0
+    semantic_name_ratio: float | None = None
     ter_variables: int = 0
     magic_numbers: int = 0
     temporary_variables: int = 0
     inline_ratio: float = 0.0
-    function_split: bool = False
     domain_hits: list[str] = field(default_factory=list)
     semantic_hits: int = 0
     rule_hits: int = 0
@@ -53,7 +52,7 @@ def compute_report(
     ter_before = _count_ter_in_stmts(raw_stmts)
     ter_after = len(_TER_IN_TEXT_RE.findall(polished_text))
     semantic_renamed = naming.semantic_hits
-    semantic_name_ratio = semantic_renamed / ter_before if ter_before else 1.0
+    semantic_name_ratio = semantic_renamed / ter_before if ter_before else None
 
     magic_numbers = len(_MAGIC_FLOAT_RE.findall(polished_text))
     if "TWO_PI" in polished_text:
@@ -72,12 +71,11 @@ def compute_report(
 
     report = QualityReport(
         vi_name=vi_name,
-        semantic_name_ratio=round(semantic_name_ratio, 4),
+        semantic_name_ratio=round(semantic_name_ratio, 4) if semantic_name_ratio is not None else None,
         ter_variables=ter_after,
         magic_numbers=magic_numbers,
         temporary_variables=temp_vars,
         inline_ratio=round(inline_ratio, 4),
-        function_split=False,
         domain_hits=domain_hits,
         semantic_hits=naming.semantic_hits,
         rule_hits=naming.rule_hits,
@@ -112,19 +110,15 @@ def _count_single_use_temps(stmts: list[Stmt]) -> int:
         names.append(s.targets[0])
     if not names:
         return 0
-    total = 0
-    blob = "\n".join(s.expr for s in stmts)
-    for name in names:
-        if name.startswith("ter_"):
-            total += 1
-    return total
+    from .stmt import count_uses
+    return sum(names.count(name) == 1 and count_uses(name, stmts) == 1 for name in set(names))
 
 
 def _score(report: QualityReport) -> float:
     score = 100.0
     score -= min(40, report.ter_variables * 4)
     score -= min(20, report.magic_numbers * 3)
-    score += min(25, report.semantic_name_ratio * 25)
+    score += min(25, (report.semantic_name_ratio or 0.0) * 25)
     score += min(15, report.inline_ratio * 15)
     if report.semantic_hits > 0:
         score += 5

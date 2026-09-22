@@ -72,13 +72,13 @@ KNOWN_MODELS: Dict[str, ModelDescriptor] = {
     ),
     "deepseek-V4-flash": ModelDescriptor(
         display_name="DeepSeek-V4-Flash",
-        wire_id="deepseek-chat",
+        wire_id="deepseek-v4-flash",
         provider=ProviderType.DEEPSEEK,
-        supports_thinking=False,
+        supports_thinking=True,
     ),
     "deepseek-V4-pro": ModelDescriptor(
         display_name="DeepSeek-V4-Pro",
-        wire_id="deepseek-reasoner",
+        wire_id="deepseek-v4-pro",
         provider=ProviderType.DEEPSEEK,
         supports_thinking=True,
     ),

@@ -67,6 +67,10 @@ class PythonGenerator(BaseGenerator):
         ``None``). Object-like VI modes become a class; otherwise a free function.
         Fixture extracts get a WARNING so callers do not treat mock pseudo as COM.
         """
+        from .readability_plan import prepare_codegen, measure_readability, format_source
+
+        prepared = getattr(self, "prepared_context", None) or prepare_codegen(module, subvis)
+        module = prepared.module
         self.last_quality_report = None
         self.last_lowering_report = None
         vi_path = Path(module.vi_path)
@@ -116,7 +120,15 @@ class PythonGenerator(BaseGenerator):
                 lines.append("")
             lines.extend(fn_lines)
 
-        return "\n".join(lines) + "\n", None
+        source, diagnostic = prepared.name_plan.emit("\n".join(lines) + "\n", "python")
+        source, formatting = format_source(source, "python")
+        contract = prepared.contract.assess(source, "python")
+        self.last_quality_report = {
+            **(self.last_quality_report or {}),
+            "readability": measure_readability(source, "python", prepared.name_plan,
+                                               prepared.pass_diagnostics + [diagnostic, formatting], contract),
+        }
+        return source, None
 
     @staticmethod
     def _has_executable_body(lines: list[str]) -> bool:
@@ -577,6 +589,8 @@ class PythonGenerator(BaseGenerator):
                     if target and target not in initialized_indexed_outputs:
                         lines.append(f"{pad}{target} = []")
                         initialized_indexed_outputs.add(target)
+                    if target:
+                        lowered_output_tunnels.add(target)
                 indexed = [
                     (t, f"item_{t.split('_', 1)[-1]}", _rewrite(s, replacements, tunnel_sources))
                     for t, s, idx in bindings
@@ -722,13 +736,20 @@ class PythonGenerator(BaseGenerator):
             tunnel_sources = tunnel_sources or {}
             pad = "    " * depth
             for node in nodes:
+                if node.kind == IrNodeKind.COMMENT:
+                    text = str(node.attrs.get("text") or node.source_line or "")
+                    lines.extend(pad + "# " + line.lstrip("# ") for line in text.splitlines())
+                    continue
                 if node.kind == IrNodeKind.FUNCTION:
                     continue
                 if node.attrs.get("role") == "structure":
                     _emit_structure(node, depth, replacements, tunnel_sources)
                     continue
 
-                raw_src = node.source_line or node.attrs.get("text") or node.attrs.get("value") or ""
+                raw_src = node.source_line or node.attrs.get("text") or ""
+                if not raw_src:
+                    value = node.attrs.get("value") or ""
+                    raw_src = f"return {value}" if node.kind == IrNodeKind.RETURN else value
                 src = _rewrite(raw_src, replacements, tunnel_sources)
 
                 if node.kind == IrNodeKind.ASSIGN:
@@ -994,9 +1015,9 @@ class PythonGenerator(BaseGenerator):
         pad = "    " * indent
         # 关键 stub：关键未降级或 body 只剩注释时，整段换成 raise，防止“空 pass 假完成”
         if needs_honest_stub(kinds=kinds, vi_mode=module.mode, has_unlowered=lowering.has_unlowered):
-            lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
+            lines = [line for line in lines if line.lstrip().startswith("#")] + [self._unlowered_raise_line(pad, lowering.unsupported)]
         elif lowering.has_unlowered and not self._has_executable_body(lines):
-            lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
+            lines = [line for line in lines if line.lstrip().startswith("#")] + [self._unlowered_raise_line(pad, lowering.unsupported)]
 
         ret = return_value_from_body(all_nodes, control_map, module.terminals)
         unavailable_output_names = {
@@ -1010,7 +1031,7 @@ class PythonGenerator(BaseGenerator):
                 source_line=f"return {ret}",
                 detail="required output depends on an undefined advisor wire",
             ))
-            lines = [self._unlowered_raise_line(pad, lowering.unsupported)]
+            lines = [line for line in lines if line.lstrip().startswith("#")] + [self._unlowered_raise_line(pad, lowering.unsupported)]
         if ret and not any(l.strip().startswith("return ") for l in lines):
             if not (lowering.has_unlowered and needs_honest_stub(
                 kinds=kinds, vi_mode=module.mode, has_unlowered=True,
@@ -1028,6 +1049,7 @@ class PythonGenerator(BaseGenerator):
             vi_name=module.vi_name,
             semantic=semantic,
             interface=interface,
+            preserve_semantics=True,
         )
         self.last_lowering_report = lowering
         self.last_quality_report = lowering.merge_quality_report(result.report)

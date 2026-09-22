@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+from typing import Any, Iterable, Mapping, Tuple
 
 # 下列常量与 registry JSON 字段对齐；递增即全局失效缓存
-REGISTRY_SCHEMA_VERSION = 4
+REGISTRY_SCHEMA_VERSION = 5
 IR_VERSION = 2
 SEMANTIC_VERSION = 1
-GENERATOR_VERSION = 3
+# Epoch 5 adds verified naming evidence and token-preserving formatting policies.
+GENERATOR_VERSION = 5
 TYPE_SYSTEM_VERSION = 1
 COMPAT_VERSION = 1
 
@@ -48,3 +51,46 @@ def compute_record_hash(
     """
     dep_blob = json.dumps(dep_hashes, sort_keys=True)
     return sha256_text(f"{ir_hash}|{interface_hash}|{dep_blob}")
+
+
+def canonical_path_key(path: Any) -> str:
+    """Resolved filesystem identity, using the host's case semantics."""
+    return os.path.normcase(str(Path(path).resolve())).replace("\\", "/")
+
+
+def canonical_path_digest(path: Any, length: int = 16) -> str:
+    if not 1 <= length <= 64:
+        raise ValueError("Path digest length must be between 1 and 64")
+    return sha256_text(canonical_path_key(path))[:length]
+
+
+def stable_json_hash(data: Any) -> str:
+    return sha256_text(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                  separators=(",", ":"), allow_nan=False))
+
+
+def member_intrinsic_fingerprint(facts: Mapping[str, Any]) -> str:
+    """Hash local facts only; callers must not supply recursive record hashes."""
+    return stable_json_hash({"identity_schema": 1, "member": dict(facts)})
+
+
+def component_fingerprint(members: Mapping[str, str],
+                          internal_edges: Iterable[Tuple[str, str]],
+                          strategy: str = "scc-v1") -> str:
+    edges = sorted(set(tuple(edge) for edge in internal_edges))
+    if any(len(edge) != 2 or edge[0] not in members or edge[1] not in members for edge in edges):
+        raise ValueError("Component edges must connect members of the component")
+    return stable_json_hash({"identity_schema": 1, "members": dict(members),
+                             "internal_edges": edges, "strategy": strategy})
+
+
+def exported_dependency_fingerprint(component: str, external_exports: Mapping[str, str]) -> str:
+    """Only external component exports enter this DAG-level fingerprint."""
+    return stable_json_hash({"identity_schema": 1, "component": component,
+                             "external_exports": dict(external_exports)})
+
+
+def target_entry_hash(exported: str, target: str, **identity: Any) -> str:
+    return stable_json_hash({"identity_schema": 1, "proof_schema": 1,
+                             "exported": exported, "target": getattr(target, "value", target),
+                             "identity": identity})

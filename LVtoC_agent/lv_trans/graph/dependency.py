@@ -150,6 +150,20 @@ def topological_layers(
     return [[p for gid in layer for p in scc_by_id[gid].vi_paths] for layer in layer_ids]
 
 
+def dependency_layers(paths: list[Path], edges: dict[str, list[str]]) -> list[list[Path]]:
+    """Order an explicit closure; never discover files or add guessed callees."""
+    index = ViIndex(root=paths[0].parent if paths else Path("."))
+    index.by_path = {str(path).lower(): path for path in paths}
+    graph = DependencyGraph({
+        str(path).lower(): [
+            str(child).lower() for child in edges.get(str(path).lower(), [])
+            if str(child).lower() in index.by_path
+        ]
+        for path in paths
+    })
+    return topological_layers(graph, index, find_scc_groups(graph, index))
+
+
 def flatten_layers(layers: list[list[Path]]) -> list[Path]:
     """Batch convert order: concat leaf-first layers."""
     return [p for layer in layers for p in layer]

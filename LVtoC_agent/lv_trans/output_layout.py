@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .bridge.agent import TargetLanguage
+from .types.naming import bounded_path_component
 
 CACHE_DIRNAME = ".lv_trans"
 REPORTS_DIRNAME = "reports"
@@ -49,12 +50,12 @@ def logic_tree_dir(output_dir: Path) -> Path:
 
 def logic_tree_path(output_dir: Path, vi_stem: str) -> Path:
     """JSON artifact for one main VI's recursive logic tree."""
-    return logic_tree_dir(output_dir) / f"{vi_stem}.vi_logic_tree.json"
+    return logic_tree_dir(output_dir) / f"{bounded_path_component(vi_stem)}.vi_logic_tree.json"
 
 
 def logic_tree_markdown_path(output_dir: Path, vi_stem: str) -> Path:
     """Human-readable outline for one main VI's recursive logic tree."""
-    return logic_tree_dir(output_dir) / f"{vi_stem}.vi_logic_tree.md"
+    return logic_tree_dir(output_dir) / f"{bounded_path_component(vi_stem)}.vi_logic_tree.md"
 
 
 def subvi_analysis_dir(output_dir: Path) -> Path:
@@ -64,7 +65,7 @@ def subvi_analysis_dir(output_dir: Path) -> Path:
 
 def subvi_analysis_path(output_dir: Path, safe_stem: str, pseudo_hash: str) -> Path:
     """One cached analysis per (VI stem, pseudo content hash) revision."""
-    return subvi_analysis_dir(output_dir) / f"{safe_stem}.{pseudo_hash}.json"
+    return subvi_analysis_dir(output_dir) / f"{bounded_path_component(safe_stem)}.{pseudo_hash}.json"
 
 
 def quality_dir(output_dir: Path) -> Path:
@@ -75,9 +76,17 @@ def lowering_dir(output_dir: Path) -> Path:
     return cache_dir(output_dir) / "lowering"
 
 
-def extract_record_path(output_dir: Path, vi_stem: str) -> Path:
-    """Single JSON per VI: pseudo + subvi_info (no separate .meta.json)."""
-    return pseudo_dir(output_dir) / f"{vi_stem}.extract.json"
+def internal_artifact_key(vi_path: Path | str) -> str:
+    """Readable cache key bound to the complete canonical source path."""
+    from .registry.hashing import canonical_path_digest
+
+    path = Path(vi_path)
+    return f"{bounded_path_component(path.stem, max_chars=64)}.{canonical_path_digest(path)}"
+
+
+def extract_record_path(output_dir: Path, vi_path: Path | str) -> Path:
+    """Source-bound extraction record; callers must pass the complete VI path."""
+    return pseudo_dir(output_dir) / f"{internal_artifact_key(vi_path)}.extract.json"
 
 
 def resolve_report_file(output_dir: Path, filename: str) -> Path:

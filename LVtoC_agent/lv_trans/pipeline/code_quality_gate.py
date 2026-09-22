@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..codegen.artifact_contract import candidate_violations
+from ..codegen.readability_plan import readability_penalty, measure_readability
 from ..agents.code_optimizer import CodeOptimizerAgent
 from ..agents.code_reviewer import CodeReviewAgent
 from ..agents.contracts import (
@@ -50,6 +52,7 @@ class CodeQualityGateResult:
     blocked: bool = False
     report_file: str = ""
     diagnostics: list[str] = field(default_factory=list)
+    readability: dict = field(default_factory=dict)
 
 
 def run_code_quality_gate(
@@ -63,9 +66,15 @@ def run_code_quality_gate(
     quality_report: dict[str, Any] | None = None,
     lowering_report: Any = None,
     ai_client: Any = None,
+    ai_runtime: Any = None,
     config: CodeQualityGateConfig | None = None,
+    vi_path: str | Path | None = None,
 ) -> CodeQualityGateResult:
     cfg = config or CodeQualityGateConfig.from_env()
+    # A caller's immutable run decision wins over mutable/default client state.
+    if ai_runtime is not None:
+        ai_client = ai_runtime.client
+    effective_ai = bool(ai_runtime.effective) if ai_runtime is not None else bool(getattr(ai_client, "enabled", False))
     baseline_hash = sha256_text(source)
     context = AgentTaskContext(
         run_id=baseline_hash[:12],
@@ -90,7 +99,9 @@ def run_code_quality_gate(
         use_llm=False,
     )
     candidate = source
-    if baseline_review.verdict != ReviewVerdict.FAIL and cfg.optimize_with_ai:
+    baseline_contract = (quality_report or {}).get("readability", {}).get("contract", {})
+    contract_failed = baseline_contract.get("status") == "failed"
+    if baseline_review.verdict != ReviewVerdict.FAIL and not contract_failed and cfg.optimize_with_ai and effective_ai:
         optimization = CodeOptimizerAgent(ai_client).optimize(
             CodeOptimizationRequest(
                 context=context,
@@ -120,9 +131,15 @@ def run_code_quality_gate(
                 ),
                 use_llm=False,
             )
+            from ..types.type_system import sanitize_py_identifier
+            locked_names = [sanitize_py_identifier(t.get("name", "")) for t in (interface or {}).get("terminals", [])]
+            violations = candidate_violations(source, optimization.candidate_source, target, locked_names)
+            result.diagnostics.extend(violations)
             if (
                 candidate_review.verdict != ReviewVerdict.FAIL
-                and _source_penalty(optimization.candidate_source) < _source_penalty(source)
+                and not violations
+                and optimization.changed_lines <= cfg.max_changed_lines
+                and readability_penalty(optimization.candidate_source, target) < readability_penalty(source, target)
             ):
                 candidate = optimization.candidate_source
                 result.accepted_optimization = True
@@ -144,19 +161,42 @@ def run_code_quality_gate(
             quality_report=quality_report or {},
             lowering_report=lowering,
         ),
-        use_llm=cfg.review_with_ai,
+        use_llm=cfg.review_with_ai and effective_ai,
     )
     result.source = candidate
     result.review = review
     result.degraded = review.verdict in {ReviewVerdict.WARN, ReviewVerdict.FAIL}
-    result.blocked = cfg.strict_review and review.verdict == ReviewVerdict.FAIL
+    result.blocked = contract_failed or (cfg.strict_review and review.verdict == ReviewVerdict.FAIL)
+    if contract_failed:
+        result.degraded = True
+        result.diagnostics.extend(baseline_contract.get("violations", []))
     if result.blocked:
         result.source = source
         result.accepted_optimization = False
         result.diagnostics.append("strict review blocked candidate publication; deterministic baseline retained")
+    prior_readability = (quality_report or {}).get("readability", {})
+    result.readability = measure_readability(
+        result.source, target, passes=prior_readability.get("passes"),
+        contract=baseline_contract,
+        planned_naming=prior_readability.get("planned_naming", prior_readability.get("naming", {})),
+    )
+    # IR plan provenance and final source measurements are separate facts.
+    result.readability["name_plan_fingerprint"] = prior_readability.get("name_plan_fingerprint")
+    measured_naming = result.readability["naming"]
+    result.readability["naming"] = {
+        **prior_readability.get("naming", measured_naming),
+        "generated_identifier_references": measured_naming["generated_identifier_references"],
+        "fallback": measured_naming["fallback"],
+        "max_identifier_length": measured_naming["max_identifier_length"],
+    }
+    result.readability["states"]["lowering"] = lowering.get("status", "not_verified")
+    if quality_report is not None:
+        quality_report["readability"] = result.readability
     report_dir = Path(output_dir).resolve() / "reports" / "agents"
     report_dir.mkdir(parents=True, exist_ok=True)
-    report_path = report_dir / "{}.code_quality.json".format(_safe_name(vi_name))
+    from ..output_layout import internal_artifact_key
+    report_key = internal_artifact_key(Path(vi_path)) + "." + target if vi_path else _safe_name(vi_name)
+    report_path = report_dir / "{}.code_quality.json".format(report_key)
     report_path.write_text(
         json.dumps(
             {
@@ -169,6 +209,7 @@ def run_code_quality_gate(
                 "degraded": result.degraded,
                 "blocked": result.blocked,
                 "diagnostics": result.diagnostics,
+                "readability": result.readability,
             },
             ensure_ascii=False,
             indent=2,
@@ -179,15 +220,9 @@ def run_code_quality_gate(
     return result
 
 
-def _source_penalty(source: str) -> int:
-    penalties = (
-        ("ter_", 20),
-        (".t", 8),
-        ("NotImplementedError", 30),
-        ("None[", 30),
-        ("# UNLOWERED", 20),
-    )
-    return sum(source.count(marker) * weight for marker, weight in penalties)
+def _source_penalty(source: str):
+    """Legacy private adapter; degradation evidence is never a readability penalty."""
+    return readability_penalty(source, "python")
 
 
 def _report_dict(value: Any) -> dict[str, Any]:

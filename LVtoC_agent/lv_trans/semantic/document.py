@@ -14,6 +14,17 @@ from .rule_frontend import SemanticBinding, analyze_rules
 SEMANTIC_VERSION = 1
 
 
+class SemanticContribution(list):
+    """List-compatible frontend contribution with explicit, non-sensitive outcome."""
+
+    def __init__(self, bindings=(), outcome="empty"):
+        super().__init__(bindings)
+        self.outcome = outcome
+
+    def to_dict(self):
+        return {"outcome": self.outcome, "binding_count": len(self)}
+
+
 @dataclass
 class SemanticDocument:
     """Merged rule/AI semantic overlay for one VI (registry semantic_hash input).
@@ -38,6 +49,7 @@ class SemanticDocument:
     algorithms: list[str] = field(default_factory=list)
     confidence: float = 0.0
     sources: list[str] = field(default_factory=list)
+    ai_contribution: dict = field(default_factory=lambda: {"outcome": "disabled", "binding_count": 0})
 
     @property
     def semantic_hash(self) -> str:
@@ -66,8 +78,9 @@ def build_semantic_document(
     仅独立脚本明确想"有配置就用AI"时才传 True。
     """
     rule_result = analyze_rules(internal)
-    sources = ["rule_frontend"]
+    sources = ["rule_frontend"] if (rule_result.bindings or rule_result.domain_terms or rule_result.vi_mode_hint) else []
     bindings = list(rule_result.bindings)
+    contribution = SemanticContribution(outcome="disabled")
 
     if ai_fn is None and use_ai_if_configured:
         try:
@@ -81,9 +94,19 @@ def build_semantic_document(
             pass
 
     if ai_fn is not None:
-        ai_bindings = ai_fn(internal)
-        bindings = _merge_bindings(bindings, ai_bindings)
-        sources.append("ai_semantic")
+        try:
+            ai_bindings = ai_fn(internal)
+            merged = _merge_bindings(bindings, ai_bindings)
+            accepted = [b for b in merged if b not in bindings]
+            outcome = getattr(ai_bindings, "outcome", "contributed" if accepted else "empty")
+            if outcome == "contributed" and not accepted:
+                outcome = "empty"
+            contribution = SemanticContribution(accepted, outcome)
+            bindings = merged
+            if accepted:
+                sources.append("ai_semantic")
+        except Exception:
+            contribution = SemanticContribution(outcome="failed")
 
     algorithms = sorted({b.algorithm for b in bindings if b.algorithm})
     confidence = _aggregate_confidence(bindings)
@@ -98,6 +121,7 @@ def build_semantic_document(
         algorithms=algorithms,
         confidence=confidence,
         sources=sources,
+        ai_contribution=contribution.to_dict(),
     )
     return doc
 
@@ -121,6 +145,7 @@ def load_semantic_json(path: Path) -> SemanticDocument:
         algorithms=data.get("algorithms", []),
         confidence=data.get("confidence", 0.0),
         sources=data.get("sources", []),
+        ai_contribution=data.get("ai_contribution", {"outcome": "unknown", "binding_count": 0}),
     )
 
 

@@ -2,8 +2,8 @@
 
 两阶段去重：
 1. TopologyConverter — guide 路径，输出 vi_modules/ + IR，写入 SDK。
-2. BatchConverter — capability / registry / resume；对拓扑已完成的 VI
-   传 ``skip_path_keys``，记为 REUSED，避免二次 codegen。
+2. BatchConverter — capability / registry / resume；仅将已注册目标传为候选，
+   仍需本轮源文件、依赖图与 SCC freshness 校验，不能提前记为 REUSED。
 
 伪代码优先来自 ``.lv_trans/pseudo/*.extract.json``；无缓存且无 agent
 时库 VI 签名记入 pending，不阻塞项目 VI 转换。
@@ -17,11 +17,12 @@ from pathlib import Path
 
 from ..batch.orchestrator import BatchConverter, BatchResult
 from ..batch.state import BatchStateStore
-from ..ai.service import resolve_ai_client
+from ..ai.service import resolve_ai_runtime
+from ..lowering.mode import ConversionMode
 from ..bridge.agent import LvTransAgent, TargetLanguage
 from ..graph.deps_first import load_pseudo_cache, load_pseudo_records
 from ..graph.project_scanner import ProjectScanner
-from ..output_layout import ensure_guide_output_tree, ensure_reports_dir, pseudo_dir, sdk_cache_dir
+from ..output_layout import ensure_guide_output_tree, ensure_reports_dir, extract_record_path, pseudo_dir, sdk_cache_dir
 from ..registry import ConversionRegistry
 from ..sdk import SDKLibrary
 from .convert_merge import (
@@ -61,19 +62,18 @@ class BatchPipeline:
         sdk: SDKLibrary | None = None,
         agent: LvTransAgent | None = None,
         shared_sdk_dir: Path | None = None,
+        use_ai: bool | None = None,
+        ai_client=None,
     ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
         self.agent = agent
         # M3：共享SDK存档目录。运行前加载补充签名，运行后回灌新转换成果。
         self.shared_sdk_dir = shared_sdk_dir.resolve() if shared_sdk_dir else None
-        self._ai_client = resolve_ai_client()
-        # Share agent so Batch extract and library fetch use the same session.
-        self._converter = (
-            BatchConverter(agent=self.agent, use_ai=self._ai_client.enabled)
-            if self.agent
-            else BatchConverter(use_ai=self._ai_client.enabled)
-        )
+        self._ai_runtime = resolve_ai_runtime(ai_client, use_ai=use_ai)
+        self._ai_client = self._ai_runtime.client
+        # Share one immutable request policy across both production paths.
+        self._converter = BatchConverter(agent=self.agent, ai_runtime=self._ai_runtime)
         self._scanner = ProjectScanner()
 
     def run(
@@ -89,13 +89,14 @@ class BatchPipeline:
         Parameters
         ----------
         skip_batch_if_topology:
-            When True (default), VIs already converted by TopologyConverter
-            are not re-codegen'd by BatchConverter. Set False to force a
-            full capability-path pass over every VI.
+            Offer successfully registered topology results as reuse candidates.
+            Every VI still contributes current extraction and graph facts;
+            producer-policy mismatches rebuild rather than bypass validation.
         """
-        del mode  # reserved for ConversionMode wiring
+        mode = ConversionMode.parse(getattr(mode, "value", mode))
+        self._converter.mode = mode
         root = root.resolve()
-        target_lang = TargetLanguage.PYTHON if target == "python" else TargetLanguage.C
+        target_lang = TargetLanguage(target)
         ensure_guide_output_tree(self.output_dir)
         steps = ["2.1 scan"]
 
@@ -144,17 +145,20 @@ class BatchPipeline:
 
         pseudo_by_path: dict[str, str] = {}
         subvi_by_path: dict[str, str] = {}
+        extraction_records: dict[str, Path] = {}
         for path, record in load_pseudo_records(pseudo_dir(self.output_dir)).items():
             if record.get("pseudo"):
                 pseudo_by_path[path] = record["pseudo"]
             if record.get("subvi_info"):
                 subvi_by_path[path] = record["subvi_info"]
+            extraction_records[path] = extract_record_path(self.output_dir, Path(path))
         pseudo_by_path, subvi_by_path = dedupe_pseudo_maps(pseudo_by_path, subvi_by_path)
 
         converter = TopologyConverter(
             output_dir=self.output_dir,
             sdk=self.sdk,
             ai_client=self._ai_client,
+            ai_runtime=self._ai_runtime,
         )
         # use_fixture=False: only convert VIs with cached pseudo (no live LV).
         # TopologyConverter writes progress.json every 10 VIs with live counts.
@@ -162,9 +166,12 @@ class BatchPipeline:
             dep_graph,
             pseudo_by_path,
             subvi_cache=subvi_by_path,
+            extraction_records=extraction_records,
             use_fixture=False,
             run_exec=run_exec,
             skip_converted=True,
+            target=target_lang,
+            mode=mode,
         )
 
         # Publish topology outputs so Batch resume / is_stale sees them.
@@ -172,7 +179,7 @@ class BatchPipeline:
         registered = register_topology_results(topo, registry, self.output_dir, target=target_lang)
         sync_sdk_from_registry(self.sdk, registry)
 
-        batch_state = BatchStateStore(self.output_dir).load(str(root), target, str(self.output_dir))
+        batch_state = BatchStateStore(self.output_dir).load(str(root), target_lang.value, str(self.output_dir))
         mark_batch_state_from_topology(batch_state, topo)
         BatchStateStore(self.output_dir).save(batch_state)
 
@@ -180,6 +187,12 @@ class BatchPipeline:
         skip_keys = converted_index.skip_keys_for_batch() if skip_batch_if_topology else set()
 
         topo_report = {
+            "requested_target": target_lang.value, "mode": mode.value,
+            "registered_keys": sorted(topo.registered_keys),
+            "registration_reasons": topo.registration_reasons,
+            "artifacts": topo.artifacts,
+            "producer_outcomes": topo.producer_outcomes,
+            "degraded": topo.degraded,
             "converted": len(topo.converted),
             "reused": len(topo.reused),
             "failed": topo.failed,

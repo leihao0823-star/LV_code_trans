@@ -213,6 +213,13 @@ class CGenerator(BaseGenerator):
         Returns ``(header, source)``. Object-like modes get a state struct so
         shift-register / feedback have a compile-time place to live.
         """
+        from .readability_plan import prepare_codegen, measure_readability, format_source
+        from ..lowering.report import LoweringReport, UnsupportedEntry
+
+        prepared = getattr(self, "prepared_context", None) or prepare_codegen(module, subvis)
+        module = prepared.module
+        self.last_lowering_report = LoweringReport(module.vi_name, module.vi_path, status="NOT_VERIFIED")
+        self.last_quality_report = None
         vi_path = Path(module.vi_path)
         fn_name = vi_to_function_name(vi_path, TargetLanguage.C)
         guard = f"{fn_name.upper()}_H"
@@ -315,7 +322,20 @@ class CGenerator(BaseGenerator):
             source.append("    /* TODO: refine from IR */")
 
         source.extend(["}", ""])
-        return "\n".join(header), "\n".join(source)
+        header_text = "\n".join(header)
+        source_text, diagnostic = prepared.name_plan.emit("\n".join(source), "c")
+        source_text, formatting = format_source(source_text, "c")
+        # Header macros and ABI declarations stay byte-for-byte as emitted.
+        for line in source_text.splitlines():
+            if re.search(r"UNLOWERED|TODO|unresolved|feedback/delay", line, re.I):
+                self.last_lowering_report.add(UnsupportedEntry("CUnsupported", source_line=line))
+        from dataclasses import replace
+        contract = replace(prepared.contract, public_symbol=fn_name).assess(source_text, "c", header_text)
+        self.last_quality_report = self.last_lowering_report.merge_quality_report({
+            "readability": measure_readability(source_text, "c", prepared.name_plan,
+                                               prepared.pass_diagnostics + [diagnostic, formatting], contract),
+        })
+        return header_text, source_text
 
     @classmethod
     def _uses_wait_ms(cls, nodes) -> bool:
@@ -839,6 +859,9 @@ class CGenerator(BaseGenerator):
         Prefer a ``/* ... */`` remnant over emitting invalid C that hides the
         original LabVIEW/pseudo expression from reviewers and coverage tools.
         """
+        if node.kind == IrNodeKind.COMMENT:
+            text = str(node.attrs.get("text") or node.source_line or "").replace("*/", "* /")
+            return [f"{pad}/* {line} */" for line in text.splitlines()]
         if node.kind == IrNodeKind.ASSIGN:
             target = node.attrs.get("target", "")
             raw_value = str(node.attrs.get("value", "")).strip()
@@ -852,7 +875,7 @@ class CGenerator(BaseGenerator):
                 if emitted:
                     return emitted
                 # 无C等价物的表达式保持可见，不生成必然编译失败的语句
-                return [f"{pad}/* {target} = {raw_value} */"]
+                return [f"{pad}/* UNLOWERED: {target} = {raw_value} */"]
             if target == value and target in declared:
                 # ctl 映射后退化为自赋值（x = x）：无意义，跳过
                 return []
@@ -915,7 +938,7 @@ class CGenerator(BaseGenerator):
             emitted = self._emit_raw_c(node, pad, declared)
             if emitted:
                 return emitted
-        return [f"{pad}/* {node.source_line or node.kind.value} */"]
+        return [f"{pad}/* UNLOWERED: {node.source_line or node.kind.value} */"]
 
     # 翻译后仍残留这些前缀说明表达式没有C等价物，保持注释可见。
     # main_diagram/diagram_N 是提取不完整时（结构声明无with块）泄漏的图API引用

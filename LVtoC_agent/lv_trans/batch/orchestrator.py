@@ -11,7 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..ai.semantic_adapter import make_ai_semantic_fn
-from ..ai.service import resolve_ai_client
+from ..ai.service import resolve_ai_runtime
+from ..artifacts import reduce_artifact, artifact_accepted, claim_artifact_paths
+from ..common.atomic import atomic_write_text
+from .freshness import (SourceIdentity, make_extraction_record, validate_extraction_record,
+                        ai_policy_identity, member_facts, component_identity, resolve_source_dependencies)
 from ..bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from ..bridge.extract_guard import check_after_extract, check_before_extract
 from ..common.exceptions import ExtractError, ExtractErrorCode
@@ -29,20 +33,21 @@ from ..graph.dependency import (
 from ..graph.discovery import discover_vis
 from ..graph.interface_parser import parse_interface
 from ..ir.serialize import compute_ir_hash, module_to_dict
-from ..registry import ConversionRegistry
+from ..registry import ConversionRegistry, hashing
 from ..semantic.document import build_semantic_document, save_semantic_json
 from ..semantic.merge import apply_semantic_to_ir
 from ..conversion_config import ConversionConfig
 from ..conversion_record import ConversionRecordBook
 from ..lowering.mode import ConversionMode
 from ..lowering.report import save_lowering_report
-from ..pipeline.code_quality_gate import run_code_quality_gate
+from ..pipeline.code_quality_gate import CodeQualityGateConfig, run_code_quality_gate
 from ..output_layout import (
     cache_dir,
     code_dir,
     ensure_reports_dir,
     extract_record_path,
     ir_dir,
+    internal_artifact_key,
     lowering_dir,
     pseudo_dir,
     quality_dir,
@@ -78,6 +83,9 @@ class BatchItemResult:
     capability_strategy: str = "standard"
     pipeline: list[str] = field(default_factory=list)
     golden_passed: bool | None = None  # None=未跑；与 PARTIAL_SUCCESS 对应
+    artifact: dict = field(default_factory=dict)
+    producer: str = ""
+    cache: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -142,8 +150,8 @@ class BatchConverter:
     """
     目录级批量转换入口。
 
-    流程：discover →（可跳过已完成）extract → 依赖拓扑/SCC 排序 → codegen → registry 登记。
-    force/resume/max_retries 控制是否打 LabVIEW、是否断点续跑、瞬时失败是否重试。
+    流程：discover → 当前源绑定 extract → 依赖拓扑/SCC → 复用或生成 → 原子登记完整组件。
+    resume/拓扑提示仅为候选；force 绕过复用，max_retries 控制瞬时失败重试。
     """
 
     def __init__(
@@ -156,6 +164,7 @@ class BatchConverter:
         use_ai: bool | None = None,
         run_golden: bool = False,
         config: ConversionConfig | None = None,
+        ai_runtime=None,
     ):
         self.config = config
         self.agent = agent or LvTransAgent()
@@ -164,10 +173,11 @@ class BatchConverter:
         self.resume = resume if config is None else config.resume
         self.max_retries = max_retries if config is None else config.max_retries
         self.run_golden = run_golden if config is None else config.run_golden
-        if config is not None:
-            use_ai = config.use_ai
-        self.ai_client = resolve_ai_client(use_ai=use_ai)
-        self.use_ai = self.ai_client.enabled if use_ai is None else bool(use_ai)
+        if config is not None and config.use_ai is False:
+            use_ai = False
+        self.ai_runtime = ai_runtime or resolve_ai_runtime(use_ai=use_ai)
+        self.ai_client = self.ai_runtime.client
+        self.use_ai = self.ai_runtime.effective
         self._ai_fn = make_ai_semantic_fn(self.ai_client) if self.use_ai else None
         self.mode = config.mode if config is not None else ConversionMode.DEV
         self.metrics = MetricsCollector()
@@ -188,11 +198,9 @@ class BatchConverter:
         Parameters
         ----------
         skip_path_keys:
-            Lowercased resolved paths already converted (e.g. by TopologyConverter).
-            Skipped at extract and codegen — recorded as REUSED, no LabVIEW call.
+            Prior topology candidates only; never bypass current source/graph/proof checks.
         order_paths:
-            Preferred conversion order (guide Kahn order). Remaining VIs append.
-            有外部序时优先用；否则用拓扑层 flatten，保证 callee 先于 caller。
+            Same-layer preference only. Dependencies always precede callers.
         """
         folder = folder.resolve()
         output_dir = output_dir.resolve()
@@ -201,6 +209,13 @@ class BatchConverter:
 
         state_store = BatchStateStore(output_dir)
         batch_state = state_store.load(str(folder), target.value, str(output_dir))
+        batch_state.target = target.value
+        # 每项分别记录，避免切换目标/版本后的一次保存升级尚未处理的旧任务。
+        generation_context = {
+            "generator_version": hashing.GENERATOR_VERSION,
+            "generation_target": target.value,
+            "generation_policy": "batch_codegen",
+        }
 
         index = discover_vis(folder, recursive=recursive)
         result = BatchResult(root=str(folder), target=target.value, total=len(index.by_path))
@@ -213,47 +228,36 @@ class BatchConverter:
         pseudo_by_path: dict[str, str] = {}
         subvi_by_path: dict[str, str] = {}
         plans: dict[str, object] = {}
-        # Paths already counted as REUSED (topology or resume) — skip codegen loop.
-        already_recorded: set[str] = set()
+        # Checkpoints and topology hints are candidates only, never Phase 1 skips.
+        candidates = {
+            key for key, path in index.by_path.items()
+            if key in skip_path_keys or (
+                self.resume and batch_state.can_resume(path, **generation_context)
+            )
+        }
+        self._source_identities = {}
+        self._prepared = {}
+        self._component_context = {}
+        from ..types.naming import vi_to_module_name
+        public_names = {}
+        collisions = set()
+        for key, path in index.by_path.items():
+            names = [vi_to_function_name(path, target).lower()]
+            names.append((vi_to_module_name(path) if target == TargetLanguage.PYTHON else names[0]).lower())
+            for name in set(names):
+                if name in public_names and public_names[name] != key:
+                    collisions.update((key, public_names[name]))
+                public_names[name] = key
 
         # —— Phase 1: extract（收集伪代码与接口，不写业务代码）——
         for vi_path in index.all_paths():
             path_key = str(vi_path).lower()
             task = batch_state.get(vi_path)
 
-            # Topology / SDK already produced this VI — no extract, no codegen.
-            if path_key in skip_path_keys:
-                rec = registry.get_by_path(vi_path)
-                item = BatchItemResult(
-                    vi_path=str(vi_path),
-                    status=TaskStatus.REUSED.value,
-                    source_file=rec.source_file if rec else "",
-                    message="skipped — converted by TopologyConverter",
-                    attempts=task.attempts,
-                )
-                result.items.append(item)
-                self._tally_result(result, TaskStatus.REUSED.value)
-                task.touch(
-                    status=TaskStatus.REUSED.value,
-                    source_file=item.source_file,
-                    message=item.message,
-                )
-                state_store.save(batch_state)
-                already_recorded.add(path_key)
-                continue
-
-            if self.resume and not self.force and batch_state.is_done(vi_path):
-                rec = registry.get_by_path(vi_path)
-                status = task.status
-                result.items.append(BatchItemResult(
-                    vi_path=str(vi_path),
-                    status=status,
-                    source_file=rec.source_file if rec else "",
-                    message="resumed — skipped (already done)",
-                    attempts=task.attempts,
-                ))
-                self._tally_result(result, status)
-                already_recorded.add(path_key)
+            if path_key in collisions:
+                self._mark_failed(batch_state, vi_path, task,
+                                  RuntimeError("artifact_path_collision"), result,
+                                  state_store, error_kind="artifact_path_collision")
                 continue
 
             t0 = self.metrics.begin_vi()
@@ -261,11 +265,14 @@ class BatchConverter:
             state_store.save(batch_state)
 
             try:
+                self._source_identities[path_key] = SourceIdentity.capture(vi_path).to_dict()
                 extract = with_retry(
                     lambda: self._extract_one(vi_path, target, output_dir, registry),
                     max_attempts=self.max_retries,
                     on_retry=lambda n, e: self._on_retry(n, e),
                 )
+                if SourceIdentity.capture(vi_path).to_dict() != self._source_identities[path_key]:
+                    raise ValueError("source_changed_during_extraction")
             except Exception as exc:
                 self._mark_failed(batch_state, vi_path, task, exc, result, state_store)
                 self.metrics.end_vi(t0)
@@ -306,64 +313,173 @@ class BatchConverter:
 
         # 依赖图必须等全部 subvi_info 齐备后再建，否则边会缺失
         graph = build_dependency_graph_from_subvi(index, subvi_by_path)
+        parsed_dependencies = {str(Path(value.vi_path)).lower(): value.dependencies for value in parse_results}
+        self._dependencies = {}
+        for key in index.by_path:
+            references = set(parse_call_graph(subvi_by_path.get(key, "")).callee_paths)
+            references.update(parsed_dependencies.get(key, []))
+            paths, unresolved = resolve_source_dependencies(references, index.by_path.values())
+            self._dependencies[key] = paths, unresolved
+            graph.edges[key] = [str(path).lower() for path in paths if str(path).lower() in index.by_path]
         scc_groups = find_scc_groups(graph, index, pseudo_by_path)
         scc_map = {str(p).lower(): g.group_id for g in scc_groups for p in g.vi_paths}
-        if order_paths is not None:
-            order = [Path(p).resolve() for p in order_paths if str(Path(p).resolve()).lower() in pseudo_by_path]
-            seen_order = {str(p).lower() for p in order}
-            for vi_path in index.all_paths():
-                if str(vi_path).lower() not in seen_order and str(vi_path).lower() in pseudo_by_path:
-                    order.append(vi_path)
-        else:
-            order = flatten_layers(topological_layers(graph, index, scc_groups))
+        preference = {str(Path(p).resolve()).lower(): n for n, p in enumerate(order_paths or [])}
+        group_by_id = {group.group_id: group for group in scc_groups}
+        ordered_groups = []
+        for layer in topological_layers(graph, index, scc_groups):
+            ids = {scc_map[str(path).lower()] for path in layer}
+            ordered_groups.extend(sorted(ids, key=lambda gid: (
+                min(preference.get(str(p).lower(), len(preference)) for p in group_by_id[gid].vi_paths),
+                sorted(str(p).lower() for p in group_by_id[gid].vi_paths),
+            )))
+        # Current interfaces, including all SCC members, precede IR construction.
+        from ..registry.sdk_bridge import sdk_from_registry
+        from ..pipeline.subvi_cache import register_subvi_from_info
+        self._current_sdk = sdk_from_registry(registry)
+        for key in sorted(subvi_by_path):
+            register_subvi_from_info(self._current_sdk, str(index.by_path[key]), subvi_by_path[key])
 
         lang_dir = code_dir(output_dir, target)
         lang_dir.mkdir(parents=True, exist_ok=True)
         cache_dir(output_dir).mkdir(parents=True, exist_ok=True)
 
-        # —— Phase 2: codegen（按序；子 VI 登记进 registry 后父 VI 才能 lookup）——
-        for vi_path in order:
-            path_key = str(vi_path).lower()
-            # Already REUSED during extract (topology skip / resume).
-            if path_key in already_recorded:
-                continue
-            if path_key not in pseudo_by_path:
-                continue
-
-            task = batch_state.get(vi_path)
-            if self.resume and not self.force and batch_state.is_done(vi_path):
-                continue
-
-            t0 = self.metrics.begin_vi()
-            task.touch(status=TaskStatus.RUNNING.value, attempts=task.attempts + 1)
-            state_store.save(batch_state)
-
-            try:
-                item = self._convert_one(
-                    vi_path, target, output_dir, registry, index,
-                    pseudo_by_path[path_key], subvi_by_path[path_key],
-                    plans[path_key], scc_groups, scc_map, lang_dir,
+        # —— Phase 2: current facts → whole-component decision → publication ——
+        exports, qualified = {}, {}
+        ai_identity = ai_policy_identity(self.ai_runtime)
+        ai_identity["llm_codegen"] = bool(self.use_ai)
+        ai_identity["run_golden"] = bool(self.run_golden)
+        self._quality_config = CodeQualityGateConfig.from_env()
+        # Review policy is separate from proof; old entries must be reviewed again.
+        ai_identity["strict_review"] = self._quality_config.strict_review
+        for gid in ordered_groups:
+            members = sorted(group_by_id[gid].vi_paths, key=lambda p: str(p).lower())
+            keys = {str(path).lower() for path in members}
+            preparation_errors = {}
+            for vi_path in members:
+                key = str(vi_path).lower()
+                if key not in pseudo_by_path:
+                    continue
+                try:
+                    self._prepared[key] = self._prepare_one(
+                        vi_path, target, output_dir, registry, index,
+                        pseudo_by_path[key], subvi_by_path[key], plans[key], scc_groups,
+                    )
+                except Exception as exc:
+                    preparation_errors[key] = exc
+            intrinsic = {}
+            external = set()
+            for key in sorted(keys & self._prepared.keys()):
+                facts = self._prepared[key]
+                intrinsic[key] = member_facts(
+                    source_identity=self._source_identities[key],
+                    pseudo_hash=hashing.sha256_text(pseudo_by_path[key]),
+                    subvi_hash=hashing.sha256_text(subvi_by_path[key]),
+                    ir_hash=facts["ir_hash"], interface_hash=facts["interface_hash"],
+                    semantic_hash=facts["semantic_hash"], semantic_state=facts["semantic_state"],
+                    capability_strategy=plans[key].strategy.value, vi_mode=facts["module"].mode,
+                    ai_identity=ai_identity,
                 )
-            except Exception as exc:
-                item = BatchItemResult(
-                    vi_path=str(vi_path),
-                    status=TaskStatus.FAILED.value,
-                    message=str(exc),
-                    error_kind=type(exc).__name__,
-                    attempts=task.attempts,
+                external.update(set(facts["dep_keys"]) - keys)
+            complete = len(intrinsic) == len(keys) and not preparation_errors
+            # A partial SCC has no component identity, not a smaller valid graph.
+            identity = component_identity(intrinsic, [
+                (key, dep) for key in sorted(keys)
+                for dep in graph.callees_of(key) if dep in keys
+            ], {key: exports.get(key, "missing") for key in sorted(external)},
+                target=target, generation_policy="batch_codegen", mode=self.mode, ai_identity=ai_identity) if complete else {}
+            exported = identity.get("exported_dependency_fingerprint", "missing")
+            deps_ready = complete and all(qualified.get(key, False) for key in external)
+            decisions = {}
+            for key in sorted(intrinsic) if complete else []:
+                facts = self._prepared[key]
+                dep_hashes = {dep: exported if dep in keys else exports.get(dep, "missing")
+                              for dep in facts["dep_keys"]}
+                context = {"dep_hashes": dep_hashes, **identity}
+                self._component_context[key] = context
+                decisions[key] = registry.check_freshness(
+                    index.by_path[key], ir_hash=facts["ir_hash"],
+                    interface_hash=facts["interface_hash"], semantic_hash=facts["semantic_hash"],
+                    semantic_state=facts["semantic_state"], dep_keys=facts["dep_keys"],
+                    source_identity=self._source_identities[key], generation_policy="batch_codegen",
+                    mode=self.mode.value, **context,
                 )
-
-            self.metrics.end_vi(t0)
-            result.items.append(item)
-            self._tally_result(result, item.status, item.message)
-            task.touch(
-                status=item.status,
-                message=item.message,
-                error_kind=item.error_kind,
-                source_file=item.source_file,
-                attempts=task.attempts,
-            )
-            state_store.save(batch_state)
+            reuse = (not self.force and complete and deps_ready
+                     and all(not self._prepared[key]["unresolved"] for key in intrinsic)
+                     and all(decision.eligible for decision in decisions.values()))
+            component_items = []
+            for vi_path in members:
+                key = str(vi_path).lower()
+                if key not in pseudo_by_path:
+                    continue
+                task = batch_state.get(vi_path)
+                task.touch(status=TaskStatus.RUNNING.value, attempts=task.attempts + 1)
+                state_store.save(batch_state)
+                t0 = self.metrics.begin_vi()
+                try:
+                    if key in preparation_errors:
+                        raise preparation_errors[key]
+                    if not complete:
+                        item = BatchItemResult(vi_path=str(vi_path), status=TaskStatus.FAILED.value,
+                            producer="failed", error_kind="component_preparation_failed",
+                            message="component preparation incomplete; generation/publication withheld")
+                    elif reuse:
+                        rec = registry.get_by_path(vi_path)
+                        item = BatchItemResult(vi_path=str(vi_path), status=TaskStatus.REUSED.value,
+                            source_file=rec.source_file, header_file=rec.header_file or "",
+                            artifact=rec.artifact, producer="reused", message="validated component reuse")
+                        if item.artifact.get("code_review", {}).get("degraded"):
+                            item.message += "; generated-code review remains degraded"
+                    else:
+                        item = self._convert_one(
+                            vi_path, target, output_dir, registry, index,
+                            pseudo_by_path[key], subvi_by_path[key], plans[key], scc_groups, scc_map, lang_dir,
+                        )
+                        if not deps_ready or self._prepared[key]["unresolved"]:
+                            item.artifact = reduce_artifact(target.value, {
+                                **item.artifact, "lowering": "DEGRADED",
+                            })
+                            item.message += "; dependency proof unavailable"
+                            if item.status != TaskStatus.FAILED.value:
+                                item.status = (TaskStatus.DEGRADED.value if artifact_accepted(item.artifact["status"], self.mode)
+                                               else TaskStatus.FAILED.value)
+                                item.error_kind = "dependency_unavailable"
+                    decision = decisions.get(key)
+                    item.cache = {"candidate": key in candidates or bool(decision and decision.candidate),
+                        "decision": ("validated_resume" if key in candidates else "registry_reused") if reuse else ("forced" if self.force else "rebuilt"),
+                        "reasons": list(decision.reasons) if decision else ["preparation_failed"]}
+                    if item.artifact and item.producer != "reused":
+                        self._write_artifact_report(item, target, output_dir)
+                except Exception as exc:
+                    item = BatchItemResult(vi_path=str(vi_path), status=TaskStatus.FAILED.value,
+                        message=str(exc), error_kind=type(exc).__name__, producer="failed")
+                self.metrics.end_vi(t0)
+                component_items.append(item)
+            # No member gets a usable terminal identity until the entire SCC is published.
+            component_ok = complete and deps_ready and all(not self._prepared[key]["unresolved"] for key in intrinsic) and all(
+                item.status in {TaskStatus.SUCCESS.value, TaskStatus.DEGRADED.value, TaskStatus.REUSED.value}
+                and artifact_accepted(item.artifact.get("status", "failed"), self.mode)
+                for item in component_items)
+            if component_ok and not reuse:
+                try:
+                    registrations = [self._publication_facts(item, target, output_dir, subvi_by_path, scc_map)
+                                     for item in component_items]
+                    registry.register_many(registrations, component_members=keys)
+                except Exception as exc:
+                    component_ok = False
+                    for item in component_items:
+                        item.status, item.producer = TaskStatus.FAILED.value, "failed"
+                        item.error_kind, item.message = "publication_failed", str(exc)
+            for key in keys:
+                exports[key], qualified[key] = exported, component_ok
+            for item in component_items:
+                key = str(Path(item.vi_path)).lower()
+                result.items.append(item)
+                self._tally_result(result, item.status, item.message)
+                task = batch_state.get(Path(item.vi_path))
+                task.touch(status=item.status, message=item.message, error_kind=item.error_kind,
+                    source_file=item.source_file, artifact=item.artifact, producer=item.producer,
+                    **(generation_context if component_ok else {}))
+                state_store.save(batch_state)
 
         self._write_capability_plans(plans, cache_dir(output_dir) / "capability_strategy.json")
         self._finalize(output_dir, result, batch_state, state_store, target, str(folder), registry)
@@ -417,12 +533,12 @@ class BatchConverter:
         )
         return values, aggregate, report
 
-    def _convert_one(self, vi_path, target, output_dir, registry, index,
-                     pseudo, subvi_info, plan, scc_groups, scc_map, lang_dir) -> BatchItemResult:
-        """单 VI：语义 → IR → stale 检查 → 生成 → registry 登记。"""
+    def _prepare_one(self, vi_path, target, output_dir, registry, index,
+                     pseudo, subvi_info, plan, scc_groups):
+        """Build run-local facts once before the component reuse decision."""
         path_key = str(vi_path).lower()
         iface = parse_interface(subvi_info)
-        dep_paths = resolve_callees(parse_call_graph(subvi_info), index, vi_path)
+        dep_paths, unresolved = self._dependencies[path_key]
         dep_keys = [str(d).lower() for d in dep_paths]
 
         raw = parse_raw_output(vi_path, pseudo, subvi_info)
@@ -436,14 +552,14 @@ class BatchConverter:
                 max_attempts=self.max_retries if self.use_ai else 1,
                 on_retry=lambda n, e: self._on_retry(n, e),
             )
-            save_semantic_json(semantic_doc, semantic_dir(output_dir) / f"{vi_path.stem}.semantic.json")
+            save_semantic_json(semantic_doc, semantic_dir(output_dir) / f"{internal_artifact_key(vi_path)}.semantic.json")
 
         strategy = scc_strategy_for_vi(path_key, scc_groups)
         from ..pipeline.ir_stage import build_module_from_pseudo
         from ..registry.sdk_bridge import sdk_from_registry
 
-        # registry → SDK：让 codegen 看到本批已转换子 VI 的签名
-        sdk = sdk_from_registry(registry)
+        # Interfaces come from this run's complete extraction, not stale entries.
+        sdk = self._current_sdk
         module = build_module_from_pseudo(
             vi_path,
             internal.pseudo,
@@ -460,30 +576,28 @@ class BatchConverter:
 
         ir_hash = compute_ir_hash(module)
         interface_hash = iface.interface_hash
-        semantic_hash = semantic_doc.semantic_hash if semantic_doc else ""
-        dep_hashes = {
-            dk: registry.get_by_path(index.by_path[dk]).record_hash
-            for dk in dep_keys
-            if dk in index.by_path and registry.get_by_path(index.by_path[dk])
+        semantic_hash = semantic_doc.semantic_hash if semantic_doc else hashing.stable_json_hash({"semantic": "not_run"})
+        semantic_state = "contributed" if semantic_doc and semantic_doc.bindings else ("empty" if semantic_doc else "not_run")
+        return {
+            "module": module, "sdk": sdk, "strategy": strategy,
+            "use_semantic": use_semantic, "ir_hash": ir_hash,
+            "interface_hash": interface_hash, "semantic_hash": semantic_hash,
+            "semantic_state": semantic_state, "dep_paths": dep_paths,
+            "dep_keys": sorted(set(dep_keys)), "unresolved": unresolved,
         }
 
-        # IR/接口/语义/依赖任一变化才重生成；否则 REUSED 省 COM/AI/写盘
-        if not self.force and not registry.is_stale(
-            vi_path, ir_hash=ir_hash, interface_hash=interface_hash,
-            semantic_hash=semantic_hash, dep_keys=dep_keys,
-        ):
-            rec = registry.get_by_path(vi_path)
-            return BatchItemResult(
-                vi_path=str(vi_path),
-                status=TaskStatus.REUSED.value,
-                source_file=rec.source_file if rec else "",
-                message="ir+semantic+deps up to date",
-                scc_group=scc_map.get(path_key, ""),
-                scc_strategy=strategy,
-                vi_mode=rec.vi_mode if rec else "function",
-                capability_strategy=plan.strategy.value,
-                pipeline=plan.pipeline,
-            )
+    def _convert_one(self, vi_path, target, output_dir, registry, index,
+                     pseudo, subvi_info, plan, scc_groups, scc_map, lang_dir) -> BatchItemResult:
+        """Generate from already prepared facts; the component owns reuse/publication."""
+        path_key = str(vi_path).lower()
+        facts = self._prepared[path_key]
+        module, sdk = facts["module"], facts["sdk"]
+        strategy, use_semantic = facts["strategy"], facts["use_semantic"]
+        ir_hash, interface_hash = facts["ir_hash"], facts["interface_hash"]
+        semantic_hash = facts["semantic_hash"]
+        dep_paths = facts["dep_paths"]
+        context = self._component_context[path_key]
+        dep_hashes = context["dep_hashes"]
 
         if not pseudo:
             return BatchItemResult(
@@ -511,7 +625,7 @@ class BatchConverter:
             nonlocal quality_report, lowering_report
             source_content, header_content, quality_report, lowering_report = generate_from_ir(
                 module, subvis, target,
-                use_llm=self.use_ai, ai_client=self.ai_client,
+                use_llm=self.use_ai, ai_client=self.ai_client, sdk=sdk,
             )
             return source_content, header_content
 
@@ -522,6 +636,7 @@ class BatchConverter:
         )
         quality_gate = run_code_quality_gate(
             vi_name=vi_path.stem,
+            vi_path=vi_path,
             target=target.value,
             source=source_content,
             output_dir=output_dir,
@@ -538,6 +653,8 @@ class BatchConverter:
             quality_report=quality_report or {},
             lowering_report=lowering_report,
             ai_client=self.ai_client,
+            ai_runtime=self.ai_runtime,
+            config=self._quality_config,
         )
         source_content = quality_gate.source
         if quality_report:
@@ -548,12 +665,12 @@ class BatchConverter:
             }
             save_quality_report(
                 quality_report,
-                quality_dir(output_dir) / f"{vi_path.stem}.quality_report.json",
+                quality_dir(output_dir) / f"{internal_artifact_key(vi_path)}.quality_report.json",
             )
         if lowering_report and lowering_report.has_unlowered:
             save_lowering_report(
                 lowering_report,
-                lowering_dir(output_dir) / f"{vi_path.stem}.lowering.json",
+                lowering_dir(output_dir) / f"{internal_artifact_key(vi_path)}.lowering.json",
             )
         source_file, header_file = self._write_sources(
             vi_path, target, lang_dir, source_content, header_content,
@@ -579,6 +696,9 @@ class BatchConverter:
                     f"unlowered ({n_unlowered}); strategy={plan.strategy.value} "
                     f"semantic={use_semantic}"
                 )
+        if target == TargetLanguage.C and (quality_report or {}).get("lowering_status") == "NOT_VERIFIED":
+            status = TaskStatus.DEGRADED.value
+            message = "C generated; lowering not fully verified; compile/runtime/behavior not run"
         if quality_gate.blocked:
             status = TaskStatus.FAILED.value
             error_kind = "code_review"
@@ -618,15 +738,33 @@ class BatchConverter:
         else:
             self.metrics.metrics.golden_skipped += 1
 
-        if status != TaskStatus.FAILED.value:
-            registry.register(
-                vi_path, source_file, header_file=header_file, signature=subvi_info,
-                pseudo_file=extract_record_path(output_dir, vi_path.stem),
-                ir_file=ir_path, ir_hash=ir_hash, interface_hash=interface_hash,
-                semantic_hash=semantic_hash, dep_hashes=dep_hashes,
-                scc_group=scc_map.get(path_key), scc_strategy=strategy,
-                vi_mode=module.mode, capability_strategy=plan.strategy.value,
-            )
+        from ..pipeline.validate import validate_python_file
+        syntax = "not_run"
+        if target == TargetLanguage.PYTHON:
+            syntax = "passed" if validate_python_file(source_file).get("syntax_ok") else "failed"
+        artifact = reduce_artifact(target.value, {
+            "generated": True, "source_file": str(source_file),
+            "header_file": str(header_file) if header_file else "",
+            "readability": quality_gate.readability,
+            "contract": quality_gate.readability.get("contract", {}),
+            "syntax": syntax, "lowering": (quality_report or {}).get("lowering_status", "NOT_VERIFIED"),
+            "compile": "not_run", "runtime": "not_run", "behavior": "not_verified",
+        })
+        # Persist review facts in the envelope, without inventing proof-stage failures.
+        artifact["code_review"] = {
+            "review": quality_gate.review.to_dict() if quality_gate.review else None,
+            "degraded": quality_gate.degraded, "blocked": quality_gate.blocked,
+            "report_file": quality_gate.report_file,
+        }
+        if not artifact_accepted(artifact["status"], self.mode):
+            status, error_kind = TaskStatus.FAILED.value, "artifact_policy"
+            message = "{}: {}".format(self.mode.value, ", ".join(artifact["reasons"]))
+        elif status != TaskStatus.FAILED.value:
+            if golden_passed is False:
+                status = TaskStatus.PARTIAL_SUCCESS.value
+            elif status == TaskStatus.SUCCESS.value and artifact["status"] != "succeeded":
+                status = TaskStatus.DEGRADED.value
+        facts["ir_file"] = str(ir_path)
 
         return BatchItemResult(
             vi_path=str(vi_path),
@@ -642,7 +780,36 @@ class BatchConverter:
             capability_strategy=plan.strategy.value,
             pipeline=plan.pipeline,
             golden_passed=golden_passed,
+            artifact=artifact,
+            producer="failed" if status == TaskStatus.FAILED.value else "generated",
         )
+
+    def _write_artifact_report(self, item, target, output_dir):
+        vi_path = Path(item.vi_path)
+        report = ensure_reports_dir(output_dir) / "artifacts" / "{}.{}.json".format(internal_artifact_key(vi_path), target.value)
+        item.artifact["report_file"] = str(report)
+        atomic_write_text(report, json.dumps({"schema_version": 1, "vi_path": str(vi_path),
+            "target": target.value, "artifact": item.artifact}, ensure_ascii=False, indent=2))
+        return report
+
+    def _publication_facts(self, item, target, output_dir, subvi_by_path, scc_map):
+        from .freshness import build_manifest
+        vi_path = Path(item.vi_path)
+        key = str(vi_path).lower()
+        facts = self._prepared[key]
+        report = Path(item.artifact["report_file"])
+        manifest = build_manifest(target.value, item.source_file,
+            item.header_file or None, ir=facts["ir_file"], report=report,
+            extraction=extract_record_path(output_dir, vi_path))
+        return dict(vi_path=vi_path, source_file=Path(item.source_file),
+            header_file=Path(item.header_file) if item.header_file else None,
+            signature=subvi_by_path[key], pseudo_file=extract_record_path(output_dir, vi_path),
+            ir_file=Path(facts["ir_file"]), ir_hash=facts["ir_hash"],
+            interface_hash=facts["interface_hash"], semantic_hash=facts["semantic_hash"],
+            semantic_state=facts["semantic_state"], source_identity=self._source_identities[key],
+            artifact=item.artifact, manifest=manifest, generation_policy="batch_codegen", mode=self.mode.value,
+            scc_group=scc_map.get(key), scc_strategy=facts["strategy"], vi_mode=facts["module"].mode,
+            capability_strategy=item.capability_strategy, **self._component_context[key])
 
     def _mark_failed(self, batch_state, vi_path, task, exc, result, state_store, error_kind=""):
         """extract 阶段失败：立刻落盘 state，避免中断后状态卡在 RUNNING。"""
@@ -773,13 +940,15 @@ class BatchConverter:
 
         if not self.force:
             rec = registry.get_by_path(vi_path)
-            if rec and rec.pseudo_file and Path(rec.pseudo_file).exists():
-                cached = self._load_extract_record(Path(rec.pseudo_file))
+            paths = [extract_record_path(output_dir, vi_path)]
+            if rec and rec.pseudo_file:
+                paths.append(Path(rec.pseudo_file))
+            for path in dict.fromkeys(paths):
+                cached = self._load_extract_record(path, vi_path)
                 if cached:
                     post = check_after_extract(Path(vi_path), cached.get("pseudo", ""))
-                    if not post.ok and post.error is not None:
-                        raise post.error
-                    return {**cached, "extraction_source": "cache"}
+                    if post.ok:
+                        return {**cached, "extraction_source": "cache"}
         task = ConversionTask(vi_path=vi_path, target=target, output_dir=output_dir)
         extract = self.agent.extract(task)
         post = check_after_extract(
@@ -819,14 +988,15 @@ class BatchConverter:
             vi_path=str(vi_path),
         )
 
-    def _load_extract_record(self, path: Path) -> dict[str, str] | None:
-        if not path.exists():
-            return None
-        if path.suffix == ".json":
+    def _load_extract_record(self, path: Path, vi_path=None) -> dict[str, str] | None:
+        if vi_path is None:
+            return None  # Legacy records are diagnostic only, never source-bound evidence.
+        try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            return {"pseudo": data.get("pseudo", ""), "subvi_info": data.get("subvi_info", "")}
-        if path.name.endswith(".pseudo.py"):
-            return {"pseudo": path.read_text(encoding="utf-8"), "subvi_info": ""}
+            if validate_extraction_record(data, vi_path).eligible:
+                return {"pseudo": data["pseudo_code"], "subvi_info": data["subvi_info"]}
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
         return None
 
     def _load_fixture_pseudo(self, vi_path: Path) -> dict[str, str] | None:
@@ -850,19 +1020,19 @@ class BatchConverter:
     ) -> Path:
         """落盘 extract 产物，供 resume 与 registry.pseudo_file 指向。"""
         pseudo_dir(output_dir).mkdir(parents=True, exist_ok=True)
-        path = extract_record_path(output_dir, vi_path.stem)
-        payload: dict = {
-            "vi_path": str(vi_path.resolve()),
-            "extraction_source": source,
-            "pseudo": pseudo,
-            "subvi_info": subvi_info,
-        }
+        path = extract_record_path(output_dir, vi_path)
+        identity = getattr(self, "_source_identities", {}).get(str(vi_path).lower())
+        if identity is not None and source != "fixture":
+            payload = make_extraction_record(vi_path, pseudo, subvi_info, producer=source,
+                source_identity=identity)
+        else:
+            payload = {"vi_path": str(vi_path), "pseudo_code": pseudo, "subvi_info": subvi_info}
+
+        payload["extraction_source"] = source
+        payload["pseudo"] = pseudo  # Read-only compatibility for older report consumers.
         if errors:
             payload["errors"] = errors
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
         return path
 
     def _write_capability_plans(self, plans: dict, path: Path) -> None:
@@ -874,8 +1044,8 @@ class BatchConverter:
 
     def _save_ir(self, output_dir, vi_path, module):
         ir_dir(output_dir).mkdir(parents=True, exist_ok=True)
-        ir_path = ir_dir(output_dir) / f"{vi_path.stem}.ir.json"
-        ir_path.write_text(json.dumps(module_to_dict(module), ensure_ascii=False, indent=2), encoding="utf-8")
+        ir_path = ir_dir(output_dir) / f"{internal_artifact_key(vi_path)}.ir.json"
+        atomic_write_text(ir_path, json.dumps(module_to_dict(module), ensure_ascii=False, indent=2))
         return ir_path
 
     def _write_sources(self, vi_path, target, lang_dir, source_content, header_content):
@@ -883,11 +1053,13 @@ class BatchConverter:
 
         if target == TargetLanguage.PYTHON:
             source = lang_dir / f"{vi_to_module_name(vi_path)}.py"
-            source.write_text(source_content, encoding="utf-8")
+            claim_artifact_paths(lang_dir.parent, vi_path, [source])
+            atomic_write_text(source, source_content)
             return source, None
         fn = vi_to_function_name(vi_path, TargetLanguage.C)
         header = lang_dir / f"{fn}.h"
         source = lang_dir / f"{fn}.c"
-        header.write_text(header_content or "", encoding="utf-8")
-        source.write_text(source_content, encoding="utf-8")
+        claim_artifact_paths(lang_dir.parent, vi_path, [source, header])
+        atomic_write_text(header, header_content or "")
+        atomic_write_text(source, source_content)
         return source, header

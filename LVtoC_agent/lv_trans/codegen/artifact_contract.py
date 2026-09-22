@@ -1,0 +1,263 @@
+"""Fail-closed contracts for the generated subset, not a behavior verifier."""
+from __future__ import annotations
+
+import ast
+import hashlib
+import io
+import json
+import re
+import tokenize
+from collections import Counter
+from copy import deepcopy
+from dataclasses import dataclass, field
+
+POLICY_VERSION = 2
+_REFLECTION = {"locals", "globals", "vars", "eval", "exec", "dir", "compile"}
+_UNSUPPORTED = (ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal,
+                ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+                ast.AsyncFunctionDef, ast.NamedExpr)
+_C_TOKEN = re.compile(
+    r'(?P<space>\s+)|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)|'
+    r'(?P<string>(?:u8|[LuU])?(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'))|'
+    # Preserve a complete preprocessing-number token, including hex floats and
+    # suffixes. This is lexical preservation, not a claim that every number is C.
+    r'(?P<number>(?:\d|\.\d)(?:[eEpP][+-]|[A-Za-z_0-9.])*)|'
+    r'(?P<id>[A-Za-z_]\w*)|'
+    r'(?P<op>%:%:|<:|:>|<%|%>|%:|\.\.\.|<<=|>>=|->|\+\+|--|&&|\|\||==|!=|<=|>=|<<|>>|[+*/%&|^!-]=|[{}\[\]();,.?:~+*/%&|^!<>=#-])'
+)
+_C_TYPES = {"double", "float", "int", "long", "short", "bool", "char",
+            "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+            "int8_t", "int16_t", "int32_t", "int64_t"}
+
+
+def digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     default=str).encode("utf-8")).hexdigest()
+
+
+def python_tree(source):
+    tree = ast.parse(source)
+    # Parsing alone accepts e.g. duplicate arguments and return outside a function.
+    compile(source, "<artifact-contract>", "exec", dont_inherit=True)
+    return tree
+
+
+def python_locals(tree):
+    """Only a single free function, with no nested/dynamic binding constructs."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    if len(functions) != 1 or functions[0] not in tree.body:
+        raise ValueError("unsupported Python scope")
+    fn = functions[0]
+    if fn.decorator_list:
+        raise ValueError("decorated function")
+    for n in ast.walk(tree):
+        if isinstance(n, _UNSUPPORTED) or isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body:
+            raise ValueError("unsupported Python binding construct")
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _REFLECTION:
+            raise ValueError("reflective call")
+    protected = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+    protected |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Call)
+                  for n in [n.func] if isinstance(n, ast.Name)}
+    if any(isinstance(n, ast.Name) and n.id.startswith("__alpha_local_") for n in ast.walk(tree)):
+        raise ValueError("reserved normalization name")
+    stores = []
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id not in protected and n.id not in stores:
+            stores.append(n.id)
+    # Exception handler names are binding strings, not Name nodes. Reject them.
+    if any(isinstance(n, ast.ExceptHandler) and n.name for n in ast.walk(fn)):
+        raise ValueError("exception binding")
+    return fn, stores
+
+
+def _alpha_python(source, locked_names=()):
+    tree = python_tree(source)
+    fn, names = python_locals(tree)
+    names = [name for name in names if name not in locked_names]
+    mapping = {name: "__alpha_local_{}".format(i) for i, name in enumerate(names)}
+    for statement in fn.body:
+        for n in ast.walk(statement):
+            if isinstance(n, ast.Name) and n.id in mapping:
+                n.id = mapping[n.id]
+    return ast.dump(tree, include_attributes=False)
+
+
+def c_tokens(source):
+    # Translation-phase substitutions are outside this conservative lexer.
+    if re.search(r"\?\?[=/'()!<>-]|\\\r?\n", source):
+        raise ValueError("unsupported C trigraph or line splice")
+    result = []
+    pos = 0
+    while pos < len(source):
+        match = _C_TOKEN.match(source, pos)
+        if not match:
+            raise ValueError("unsupported C token at {}".format(pos))
+        result.append((match.lastgroup, match.group(), match.start(), match.end()))
+        pos = match.end()
+    return result
+
+
+def c_local_names(source):
+    tokens = [(k, t) for k, t, _, _ in c_tokens(source) if k not in {"space", "comment"}]
+    if any(t in {"<:", ":>", "<%", "%>", "%:", "%:%:"} for k, t in tokens if k == "op"):
+        raise ValueError("unsupported C digraph")
+    # Macros are not parsed/expanded. No candidate renames in conditional sources.
+    if any(t == "#" and (i + 1 >= len(tokens) or tokens[i + 1][1] != "include")
+           for i, (_, t) in enumerate(tokens)):
+        raise ValueError("unsupported C preprocessor")
+    if any(k == "id" and t.startswith("__alpha_local_") for k, t in tokens):
+        raise ValueError("reserved C normalization identifier")
+    stack = []
+    for _, text in tokens:
+        if text in {"(", "[", "{"}:
+            stack.append(text)
+        elif text in {")", "]", "}"}:
+            if not stack or stack.pop() != {")": "(", "]": "[", "}": "{"}[text]:
+                raise ValueError("unbalanced C delimiter")
+    if stack:
+        raise ValueError("unbalanced C delimiter")
+    depth = 0
+    parens = 0
+    functions = 0
+    locals_ = []
+    declaration_indices = {}
+    for i, (kind, text) in enumerate(tokens):
+        if text == "(":
+            parens += 1
+        elif text == ")":
+            parens -= 1
+        if text == "{":
+            if depth == 0:
+                if not i or tokens[i - 1][1] != ")":
+                    raise ValueError("unsupported C global binding")
+                functions += 1
+            depth += 1
+        elif text == "}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced C braces")
+        if depth and text in _C_TYPES and i + 2 < len(tokens):
+            next_kind, name = tokens[i + 1]
+            if next_kind == "id" and tokens[i + 2][1] in {"=", ";", "["}:
+                if name in locals_ or depth != 1 or parens:
+                    raise ValueError("unsupported or shadowed C local scope")
+                locals_.append(name)
+                declaration_indices[name] = i + 1
+    if depth or functions != 1:
+        raise ValueError("unsupported C function scope")
+    for name, declaration in declaration_indices.items():
+        if any(text == name for _, text in tokens[:declaration]):
+            raise ValueError("C identifier used before local declaration")
+    return locals_
+
+
+def _alpha_c(source):
+    names = c_local_names(source)
+    tokens = [(k, t) for k, t, _, _ in c_tokens(source) if k not in {"space", "comment"}]
+    mapping = {n: "__alpha_local_{}".format(i) for i, n in enumerate(names)}
+    # Member names and call targets must not be alpha-renamed.
+    protected = {text for i, (kind, text) in enumerate(tokens) if kind == "id"
+                 and ((i and tokens[i - 1][1] in {".", "->", "goto"})
+                      or (i + 1 < len(tokens) and tokens[i + 1][1] in {"(", ":"}))}
+    if protected.intersection(mapping):
+        raise ValueError("ambiguous C binding")
+    # Do not permit a local identifier to also occur in the public signature.
+    prefix = source.split("{", 1)[0]
+    if any(re.search(r"\b" + re.escape(n) + r"\b", prefix) for n in names):
+        raise ValueError("C local collides with signature")
+    return [(k, mapping.get(t, t) if k == "id" else t) for k, t in tokens]
+
+
+def comments(source, target):
+    if target == "python":
+        return [t.string for t in tokenize.generate_tokens(io.StringIO(source).readline)
+                if t.type == tokenize.COMMENT]
+    return [t for k, t, _, _ in c_tokens(source) if k == "comment"]
+
+
+def candidate_violations(baseline, candidate, target="python", locked_names=()):
+    """Require full AST alpha-equivalence or exact C token alpha-structure.
+
+    No algebraic rewrite, call reordering, constant substitution, interface change,
+    stub removal, or reviewer score can override a failure here.
+    """
+    try:
+        missing = Counter(comments(baseline, target)) - Counter(comments(candidate, target))
+        if missing:
+            return ["original comments/lowering evidence removed"]
+        if target == "python":
+            number_tokens = lambda text: [t.string for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type == tokenize.NUMBER]
+            if number_tokens(baseline) != number_tokens(candidate):
+                return ["numeric source literals changed"]
+        normalize = (lambda text: _alpha_python(text, locked_names)) if target == "python" else _alpha_c
+        if normalize(baseline) != normalize(candidate):
+            return ["complete alpha-structure changed"]
+    except (SyntaxError, ValueError, TypeError, tokenize.TokenError, IndentationError) as exc:
+        return ["unsupported candidate contract: {}".format(type(exc).__name__)]
+    return []
+
+
+@dataclass
+class GeneratedArtifactContract:
+    public_symbol: str
+    parameters: list = field(default_factory=list)
+    outputs: list = field(default_factory=list)
+    required_subvis: list = field(default_factory=list)
+    mode: str = "function"
+    policy_version: int = POLICY_VERSION
+    python_parameters: list = field(default_factory=list)
+    c_parameters: list = field(default_factory=list)
+
+    @property
+    def fingerprint(self):
+        return digest(self.__dict__)
+
+    def assess(self, source, target, header=None):
+        violations = []
+        status = "passed"
+        try:
+            if target == "python":
+                tree = python_tree(source)
+                definitions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+                if not any(n.name == self.public_symbol for n in definitions):
+                    violations.append("public symbol missing")
+                functions = [n for n in definitions if isinstance(n, ast.FunctionDef) and n.name == self.public_symbol]
+                if functions:
+                    params = [a.arg for a in functions[0].args.args]
+                    expected = self.python_parameters
+                    if params != expected:
+                        violations.append("ordered connector parameters changed")
+                    returns = [n for n in ast.walk(functions[0]) if isinstance(n, ast.Return)]
+                    stubbed = any(isinstance(n, ast.Raise) for n in ast.walk(functions[0]))
+                    if self.outputs and not returns and not stubbed:
+                        violations.append("required output return missing")
+                    for returned in returns:
+                        arity = len(returned.value.elts) if isinstance(returned.value, ast.Tuple) else int(returned.value is not None)
+                        if self.outputs and arity != len(self.outputs):
+                            violations.append("return slot count changed")
+                    calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+                    if set(self.required_subvis) - calls:
+                        if stubbed:
+                            status = "not_verified"
+                        else:
+                            violations.append("required SubVI call missing")
+                else:
+                    status = "not_verified"
+            else:
+                c_tokens(source)
+                decl = re.search(r"\b" + re.escape(self.public_symbol) + r"\s*\(([^)]*)\)", source)
+                hdecl = re.search(r"\b" + re.escape(self.public_symbol) + r"\s*\(([^)]*)\)", header or "")
+                if not decl or not hdecl or re.sub(r"\s+", "", decl.group()) != re.sub(r"\s+", "", hdecl.group()):
+                    violations.append("header/source signature mismatch")
+                if decl:
+                    expected = ",".join(self.c_parameters) or "void"
+                    if self.mode in {"object", "state_machine", "action_engine", "task", "stream"}:
+                        expected = self.public_symbol + "_t* self" + ("," + expected if self.c_parameters else "")
+                    if re.sub(r"\s+", "", decl.group(1)) != re.sub(r"\s+", "", expected):
+                        violations.append("C ordered parameters/pointer categories changed")
+                # This tokenizer does not establish C typing, compilation or lowering.
+                status = "not_verified" if not violations else "failed"
+        except (SyntaxError, ValueError, TypeError):
+            violations.append("artifact parse failed")
+        return {"fingerprint": self.fingerprint, "status": "failed" if violations else status,
+                "violations": violations}

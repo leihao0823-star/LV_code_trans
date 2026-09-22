@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -40,8 +41,18 @@ def vi_to_module_name(vi_path: Path) -> str:
     return vi_to_function_name(vi_path, TargetLanguage.PYTHON)
 
 
+def bounded_path_component(value: str, max_chars: int = 48, *, hash_source: str | None = None) -> str:
+    """Bound an already sanitized filename component, retaining its full identity."""
+    if max_chars < 12:
+        raise ValueError("max_chars must leave room for a prefix and identity hash")
+    if len(value) <= max_chars:
+        return value
+    digest = hashlib.sha256((hash_source or value).encode("utf-8")).hexdigest()[:10]
+    return value[:max_chars - 11].rstrip("_") + "_" + digest
+
+
 def normalize_filename(vi_name: str) -> str:
     """Guide §2.4 — VI stem → safe lowercase .py filename."""
     name = vi_name.replace(".vi", "").replace(" ", "_").replace("(", "").replace(")", "")
     name = re.sub(r"[^\w]", "_", name)
-    return name.lower() + ".py"
+    return bounded_path_component(name.lower(), 64, hash_source=vi_name) + ".py"

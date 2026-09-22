@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from lv_trans.pipeline import BatchPipeline
 from lv_trans.sdk import SDKLibrary
+from lv_trans.artifacts import artifact_accepted, reduce_artifact
 
 
 def main() -> int:
@@ -21,6 +22,8 @@ def main() -> int:
     ap.add_argument("root", type=Path, help="LabVIEW project root with .vi files")
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "output" / "m2_batch")
     ap.add_argument("--target", choices=("python", "c"), default="python")
+    ap.add_argument("--mode", choices=("dev", "ci", "release"), default="dev")
+    ap.add_argument("--no-ai", action="store_true", help="Disable all conversion model calls for this run")
     ap.add_argument("--sdk-cache", type=Path, default=None, help="Load existing SDK cache")
     ap.add_argument(
         "--shared-sdk", type=Path, default=None,
@@ -33,11 +36,15 @@ def main() -> int:
     if args.sdk_cache and args.sdk_cache.is_dir():
         sdk = SDKLibrary.load(args.sdk_cache)
 
-    pipe = BatchPipeline(output_dir=args.output, sdk=sdk, shared_sdk_dir=args.shared_sdk)
-    result = pipe.run(args.root.resolve(), target=args.target, run_exec=args.exec)
+    pipe = BatchPipeline(output_dir=args.output, sdk=sdk, shared_sdk_dir=args.shared_sdk,
+                         use_ai=False if args.no_ai else None)
+    result = pipe.run(args.root.resolve(), target=args.target, mode=args.mode, run_exec=args.exec)
 
     print(json.dumps(
         {
+            "requested_target": args.target,
+            "mode": args.mode,
+            "batch": result.batch.to_dict() if result.batch else None,
             "steps": result.guide_steps,
             "dependency": result.dependency_graph,
             "topology": result.topology,
@@ -51,6 +58,15 @@ def main() -> int:
         indent=2,
     ))
     ok = result.integration.get("passed", False) if result.integration else True
+    if result.batch is None or result.batch.failed or result.batch.skipped or result.batch.partial_success:
+        ok = False
+    elif len(result.batch.items) != result.batch.total:
+        ok = False
+    else:
+        for item in result.batch.items:
+            proof = reduce_artifact(args.target, item.artifact)
+            if not artifact_accepted(proof["status"], args.mode):
+                ok = False
     return 0 if ok else 1
 
 

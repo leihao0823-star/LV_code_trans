@@ -9,6 +9,9 @@ from enum import Enum
 from pathlib import Path
 
 from ..output_layout import ensure_reports_dir, report_path, resolve_report_file
+from ..common.atomic import atomic_write_text
+
+BATCH_STATE_SCHEMA_VERSION = 1
 
 
 class TaskStatus(str, Enum):
@@ -38,8 +41,19 @@ class ViTaskState:
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
 
+    # 缺省为未知；旧档不能在 load 时冒充本轮生成策略。
+    generator_version: int = 0
+    generation_target: str = ""
+    generation_policy: str = ""
+    artifact: dict = field(default_factory=dict)
+    producer: str = ""
+
     def touch(self, **kwargs) -> None:
-        """局部更新字段并刷新 updated_at（崩溃后可判断卡在哪一步）。"""
+        """更新结果时清除旧生成身份；生产者须显式携带本次身份。"""
+        if "status" in kwargs or "source_file" in kwargs:
+            self.generator_version = 0
+            self.generation_target = ""
+            self.generation_policy = ""
         for k, v in kwargs.items():
             setattr(self, k, v)
         self.updated_at = datetime.now(timezone.utc).isoformat()
@@ -80,6 +94,27 @@ class BatchState:
             TaskStatus.SKIPPED.value,
         )
 
+    def can_resume(
+        self,
+        vi_path: Path,
+        *,
+        generator_version: int,
+        generation_target: str,
+        generation_policy: str,
+    ) -> bool:
+        """同生成身份的终态可恢复；不检查源、产物或 registry freshness。"""
+        if not self.is_done(vi_path):
+            return False
+        st = self.tasks[self.path_key(vi_path)]
+        return (
+            generator_version > 0
+            and bool(generation_target)
+            and bool(generation_policy)
+            and st.generator_version == generator_version
+            and st.generation_target == generation_target
+            and st.generation_policy == generation_policy
+        )
+
 
 class BatchStateStore:
     """读写 reports/batch_state.json；与 output_layout 对齐以便工具定位。"""
@@ -89,14 +124,34 @@ class BatchStateStore:
     def __init__(self, output_dir: Path):
         self.output_dir = output_dir.resolve()
         self.path = resolve_report_file(self.output_dir, self.FILENAME)
+        self.diagnostics = []
 
     def load(self, root: str, target: str, output_dir: str) -> BatchState:
         """无文件则新建空批；有文件则恢复 tasks 以支持 --resume。"""
         self.path = resolve_report_file(self.output_dir, self.FILENAME)
         if not self.path.exists():
             return BatchState(root=root, target=target, output_dir=output_dir)
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        tasks = {k: ViTaskState(**v) for k, v in data.get("tasks", {}).items()}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("schema_invalid")
+            version = data.get("schema_version")
+            if version not in (None, BATCH_STATE_SCHEMA_VERSION):
+                raise ValueError("schema_unsupported")
+            if (str(Path(data.get("root", "")).resolve()).lower() != str(Path(root).resolve()).lower()
+                or data.get("target") != target
+                or str(Path(data.get("output_dir", "")).resolve()).lower() != str(Path(output_dir).resolve()).lower()):
+                raise ValueError("context_mismatch")
+            tasks = {k: ViTaskState(**{name: value for name, value in v.items()
+                       if name in ViTaskState.__dataclass_fields__}) for k, v in data.get("tasks", {}).items()}
+            if version is None:
+                self.diagnostics.append("schema_legacy")
+                for task in tasks.values():
+                    task.generator_version = 0
+                    task.generation_target = task.generation_policy = ""
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            self.diagnostics.append(str(exc))
+            return BatchState(root=root, target=target, output_dir=output_dir)
         return BatchState(
             root=data.get("root", root),
             target=data.get("target", target),
@@ -112,6 +167,7 @@ class BatchStateStore:
         ensure_reports_dir(self.output_dir)
         self.path = report_path(self.output_dir, self.FILENAME)
         payload = {
+            "schema_version": BATCH_STATE_SCHEMA_VERSION,
             "root": state.root,
             "target": state.target,
             "output_dir": state.output_dir,
@@ -119,4 +175,4 @@ class BatchStateStore:
             "last_updated": state.last_updated,
             "tasks": {k: asdict(v) for k, v in state.tasks.items()},
         }
-        self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(self.path, json.dumps(payload, ensure_ascii=False, indent=2))

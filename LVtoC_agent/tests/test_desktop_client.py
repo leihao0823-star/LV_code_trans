@@ -17,6 +17,8 @@ from lv_trans.desktop_client import (
     CompatibleChatClient,
     MODEL_PROVIDER_PRESETS,
     ModelSettings,
+    ProviderRequestError,
+    _native_tools_unsupported,
     _latest_inspected_vi_path,
     apply_known_model,
     assistant_message_from_payload,
@@ -75,7 +77,7 @@ def test_known_model_switch_updates_provider_endpoint_wire_id_and_key():
 
     assert settings.provider == "DeepSeek"
     assert settings.base_url == "https://api.deepseek.com"
-    assert settings.model == "deepseek-reasoner"
+    assert settings.model == "deepseek-v4-pro"
     assert settings.api_key == "deepseek-secret"
 
 
@@ -363,7 +365,9 @@ def test_chat_payload_maps_effort_and_thinking_by_provider():
         [{"role": "user", "content": "ping"}],
         stream=True,
     )
-    assert deepseek_payload["temperature"] == 0.7
+    assert deepseek_payload["temperature"] == 0.2
+    assert deepseek_payload["thinking"] == {"type": "enabled"}
+    assert deepseek_payload["reasoning_effort"] == "high"
 
 
 def test_compatible_client_cancel_closes_active_stream_response():
@@ -442,7 +446,8 @@ def _drain_generator(generator):
             return chunks, exc.value
 
 
-def test_stream_turn_assembles_reasoning_and_incremental_tool_arguments():
+@pytest.mark.parametrize("model", ["glm-5.2", "deepseek-chat", "deepseek-reasoner"])
+def test_stream_turn_assembles_reasoning_and_incremental_tool_arguments(model):
     first_chunk = {
         "choices": [
             {
@@ -490,7 +495,7 @@ def test_stream_turn_assembles_reasoning_and_incremental_tool_arguments():
     )
     settings = ModelSettings(
         api_key="session-only",
-        model="glm-5.2",
+        model=model,
         max_output_tokens=1234,
     )
     client = CompatibleChatClient(settings)
@@ -520,8 +525,12 @@ def test_stream_turn_assembles_reasoning_and_incremental_tool_arguments():
     assert calls[0].arguments == {"vi_path": r"D:\demo.vi"}
     assert assistant["reasoning_content"] == "think-more"
     assert captured_payload["stream"] is True
-    assert captured_payload["tool_stream"] is True
-    assert captured_payload["thinking"] == {"type": "enabled"}
+    if model.startswith("glm"):
+        assert captured_payload["tool_stream"] is True
+        assert captured_payload["thinking"] == {"type": "enabled"}
+    else:
+        assert "tool_stream" not in captured_payload
+        assert captured_payload["model"].startswith("deepseek-v4-")
     assert captured_payload["max_tokens"] == 1234
 
 
@@ -1008,31 +1017,79 @@ def test_agent_stream_uses_intent_filtered_tool_schemas():
 def test_agent_stream_directly_converts_single_vi_without_duplicate_inspection():
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     registry = _FakeToolRegistry()
+    # Conversion already ran locally and the synthesis turn has no tools.
+    # Even an error mentioning tools is not grounds to repeat it without tools.
     with patch.object(
-        client,
-        "_stream_turn",
-        side_effect=RuntimeError("模型服务返回 HTTP 400：tools unsupported"),
-    ), patch.object(client, "stream", return_value=iter(["兼容回答"])):
-        chunks = list(
-            client.agent_stream(
-                [
-                    {
-                        "role": "user",
-                        "content": r"把 `D:\LabVIEW Examples\Demo.vi` 转换为 C",
-                    }
-                ],
-                threading.Event(),
-                registry,
-            )
-        )
-
-    assert "".join(chunks) == "兼容回答"
+        client, "_stream_turn", side_effect=ProviderRequestError(400, "tools unsupported"),
+    ), patch.object(client, "stream") as fallback:
+        with pytest.raises(ProviderRequestError):
+            list(client.agent_stream(
+                [{"role": "user", "content": r"把 `D:\LabVIEW Examples\Demo.vi` 转换为 C"}],
+                threading.Event(), registry,
+            ))
+    fallback.assert_not_called()
     assert registry.executed == [
         (
             "convert_vi",
             {"vi_path": r"D:\LabVIEW Examples\Demo.vi", "target": "c"},
         ),
     ]
+
+
+@pytest.mark.parametrize("detail", [
+    "invalid model: deepseek-chat",
+    "context length exceeded",
+    "invalid tool schema: unsupported type",
+    "invalid messages: tool_call_id is missing",
+    "unknown parameter: temperature",
+])
+def test_agent_does_not_mask_unrelated_provider_errors(detail):
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    with patch.object(client, "_stream_turn", side_effect=ProviderRequestError(400, detail)), \
+            patch.object(client, "stream") as fallback:
+        with pytest.raises(ProviderRequestError, match=detail):
+            list(client.agent_stream(
+                [{"role": "user", "content": r"解析 `D:\LabVIEW Examples\Demo.vi`"}],
+                threading.Event(), registry,
+            ))
+    fallback.assert_not_called()
+
+
+def test_agent_explicit_tools_rejection_has_one_visible_fallback():
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = _FakeToolRegistry()
+    with patch.object(client, "_stream_turn", side_effect=ProviderRequestError(400, "tools unsupported")), \
+            patch.object(client, "stream", return_value=iter(["模型分析"])) as fallback:
+        chunks = list(client.agent_stream(
+            [{"role": "user", "content": r"解析 `D:\LabVIEW Examples\Demo.vi`"}],
+            threading.Event(), registry,
+        ))
+    fallback.assert_called_once()
+    assert "无工具模式重试" in "".join(chunks)
+    assert "".join(chunks).endswith("模型分析")
+
+
+def test_tools_fallback_requires_typed_explicit_capability_error():
+    tools = [{"type": "function"}]
+    assert _native_tools_unsupported(ProviderRequestError(422, '{"message":"tools not supported"}'), tools)
+    assert not _native_tools_unsupported(ProviderRequestError(400, "tools unsupported"), [])
+    assert not _native_tools_unsupported(RuntimeError("HTTP 400: tools unsupported"), tools)
+    assert not _native_tools_unsupported(ProviderRequestError(401, "tools unsupported"), tools)
+
+
+def test_deepseek_payload_uses_current_wire_model_and_thinking_switch():
+    client = CompatibleChatClient(ModelSettings(
+        provider="DeepSeek", model="deepseek-chat", thinking_enabled=False,
+    ))
+    payload = client._chat_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert payload["model"] == "deepseek-v4-flash"
+    assert payload["thinking"] == {"type": "disabled"}
+    client.settings.thinking_enabled = True
+    client.settings.reasoning_effort = "xhigh"
+    payload = client._chat_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["reasoning_effort"] == "max"
 
 
 def test_agent_stream_reuses_persisted_inspection_for_basename_followup():
@@ -1152,7 +1209,14 @@ def test_agent_stream_keeps_recursive_logic_tree_in_current_tool_memory():
         client,
         "_stream_turn",
         side_effect=_fake_stream_turn(
-            [{"role": "assistant", "content": "已按逻辑树说明。"}],
+            [
+                {"role": "assistant", "content": "已按逻辑树说明。"},
+                {"role": "assistant", "content": "", "tool_calls": [{
+                    "id": "read-child", "type": "function",
+                    "function": {"name": "inspect_vi", "arguments": json.dumps({"vi_path": child})},
+                }]},
+                {"role": "assistant", "content": "已读取子 VI 后说明。"},
+            ],
             captured,
         ),
     ):
@@ -1164,8 +1228,9 @@ def test_agent_stream_keeps_recursive_logic_tree_in_current_tool_memory():
             )
         )
 
-    assert text == "已按逻辑树说明。"
-    assert registry.executed == [("inspect_vi", {"vi_path": main})]
+    assert text == "已读取子 VI 后说明。"
+    assert any("还有未解析的子 VI" in str(message.get("content")) for message in captured)
+    assert registry.executed == [("inspect_vi", {"vi_path": main}), ("inspect_vi", {"vi_path": child})]
     tree_memory = next(
         message
         for message in captured
@@ -1914,7 +1979,7 @@ def test_agent_stream_fans_out_subvi_analysis_and_injects_digest(tmp_path):
         {"role": "assistant", "content": "最终总结"},
     ]
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(replies, calls),
     ):
@@ -1976,7 +2041,7 @@ def test_agent_stream_ask_mode_analyzes_trusted_subvi_without_user_followup(tmp_
     calls = []
     events = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2042,7 +2107,7 @@ def test_agent_stream_subvi_fanout_falls_back_to_pending_batch(tmp_path):
         {"role": "user", "content": "完整解析这个 VI，包括所有子 VI"},
     ]
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2092,7 +2157,7 @@ def test_agent_stream_subvi_failure_keeps_nudge_fallback(tmp_path):
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     events = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2171,7 +2236,7 @@ def test_agent_stream_subvi_fanout_hits_cache_on_second_ask(tmp_path):
 
     first_calls = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2193,7 +2258,7 @@ def test_agent_stream_subvi_fanout_hits_cache_on_second_ask(tmp_path):
 
     second_calls = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2238,7 +2303,7 @@ def test_agent_stream_analyzes_main_vi_last_with_child_summaries(tmp_path):
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     calls = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2317,7 +2382,7 @@ def test_agent_stream_analyzes_main_vi_even_without_children(tmp_path):
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     calls = []
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [
@@ -2374,7 +2439,7 @@ def test_agent_stream_no_tree_wires_pending_children_into_main_vi(tmp_path):
         {"role": "user", "content": "完整解析这个 VI，包括所有子 VI"},
     ]
     with patch.object(
-        client,
+        CompatibleChatClient,
         "_stream_turn",
         side_effect=_call_log_stream_turn(
             [

@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import (
     Any,
@@ -267,7 +267,7 @@ def pending_subvi_reads(
             discovered.extend(str(value) for value in values if str(value).strip())
         logic_tree_paths = message.get("logic_tree_paths", [])
         if isinstance(logic_tree_paths, list):
-            inspected.extend(
+            discovered.extend(
                 str(value) for value in logic_tree_paths if str(value).strip()
             )
 
@@ -675,6 +675,30 @@ def _labview_circuit_result(
 
 class _RequestCanceled(RuntimeError):
     pass
+
+
+class ProviderRequestError(RuntimeError):
+    """Keep provider HTTP failures distinct from local tool/runtime errors."""
+
+    def __init__(self, status_code: int, detail: str, *, message: str = ""):
+        self.status_code = status_code
+        self.detail = detail[:800]
+        super().__init__(message or "模型服务返回 HTTP {}：{}".format(status_code, self.detail))
+
+
+def _native_tools_unsupported(error: BaseException, tools: Any) -> bool:
+    if not tools or not isinstance(error, ProviderRequestError):
+        return False
+    if error.status_code not in (400, 422):
+        return False
+    detail = error.detail.lower()
+    # Malformed schemas/messages and invalid models are not a capability fallback.
+    if re.search(r"schema|context|invalid.model|model.not.found|invalid.message|quota|api.key", detail):
+        return False
+    return bool(
+        re.search(r"\btools?\b|tool_choice|function.?calling", detail)
+        and re.search(r"not support|unsupported|not available|unknown (?:parameter|field)|unrecognized", detail)
+    )
 
 
 @dataclass(frozen=True)
@@ -2197,12 +2221,16 @@ class CompatibleChatClient:
         self.settings = settings
         self._response_lock = threading.Lock()
         self._active_response: Any = None
+        self._analysis_runner: SubVIAnalysisRunner | None = None
 
     def cancel(self) -> None:
         """Close an active SSE response so Stop does not wait for another chunk."""
 
         with self._response_lock:
             response = self._active_response
+            runner = self._analysis_runner
+        if runner is not None:
+            runner.cancel()
         if response is not None:
             try:
                 response.close()
@@ -2368,8 +2396,7 @@ class CompatibleChatClient:
             self.settings.max_input_chars,
         )
         token_limit = max(256, int(max_tokens or self.settings.max_output_tokens))
-        # 归一化到 provider 真正认识的 wire_id：显示名（如 deepseek-v4-flash）
-        # 与官方 API 的 wire_id（deepseek-chat）未必相同，未知/自定义模型会 fallback 到原值。
+        # 旧 DeepSeek 别名迁移到当前 V4 wire_id；未知/自定义模型保留原值。
         wire_model = resolve_model_descriptor(
             self.settings.model, self.settings.provider
         ).wire_id
@@ -2426,6 +2453,8 @@ class CompatibleChatClient:
             )
         else:
             payload.pop("reasoning_effort", None)
+            if resolve_model_descriptor(self.settings.model, self.settings.provider).provider == ProviderType.DEEPSEEK:
+                payload["thinking"] = {"type": "disabled"}
         if self._is_glm():
             if self.settings.thinking_enabled:
                 # thinking 已开：保留 adapter 按 effort 分档写入的 budget_tokens，
@@ -2460,8 +2489,8 @@ class CompatibleChatClient:
             method="POST",
         )
 
-    def _provider_error(self, exc: urllib.error.HTTPError) -> RuntimeError:
-        detail = exc.read().decode("utf-8", errors="replace")[:800]
+    def _provider_error(self, exc: urllib.error.HTTPError) -> ProviderRequestError:
+        detail = exc.read(4096).decode("utf-8", errors="replace")[:800]
         message = "模型服务返回 HTTP {}：{}".format(exc.code, detail)
         # 404 通常是端点路径错误：转发/代理服务多遵循 /v1/chat/completions 约定，
         # 若 base_url 漏写 /v1，会打到不存在的 /chat/completions。给出针对性提示。
@@ -2475,7 +2504,7 @@ class CompatibleChatClient:
                 message += hint
             else:
                 message += "；请确认服务地址与路径是否正确"
-        return RuntimeError(message)
+        return ProviderRequestError(exc.code, detail, message=message)
 
     def stream(
         self,
@@ -2573,6 +2602,10 @@ class CompatibleChatClient:
             max_tokens=max_tokens,
         )
         request = self._request(payload, "text/event-stream, application/json")
+        descriptor = resolve_model_descriptor(self.settings.model, self.settings.provider)
+        adapter = get_provider_adapter(
+            descriptor.provider.value if descriptor.provider != ProviderType.CUSTOM else self.settings.provider
+        )
         content_parts: List[str] = []
         reasoning_parts: List[str] = []
         tool_parts: Dict[int, Dict[str, Any]] = {}
@@ -2641,9 +2674,9 @@ class CompatibleChatClient:
                         delta = choice.get("delta")
                         if not isinstance(delta, dict):
                             continue
-                        reasoning = _text_content(delta.get("reasoning_content"))
-                        text = _text_content(delta.get("content"))
-                        raw_calls = delta.get("tool_calls")
+                        content_delta, reasoning_delta, raw_calls = adapter.parse_sse_delta(delta)
+                        reasoning = _text_content(reasoning_delta)
+                        text = _text_content(content_delta)
                         if isinstance(raw_calls, list):
                             for position, raw_call in enumerate(raw_calls):
                                 if not isinstance(raw_call, dict):
@@ -3313,9 +3346,13 @@ class CompatibleChatClient:
                     )
                 if stop_event.is_set():
                     return
-            except RuntimeError as exc:
-                if "HTTP 400" not in str(exc) and "HTTP 422" not in str(exc):
+            except ProviderRequestError as exc:
+                if not _native_tools_unsupported(exc, available_tools):
                     raise
+                yield (
+                    "[模型端点明确不支持原生工具调用；正在以无工具模式重试。"
+                    "本地提取/确定性解析不等于模型分析，以下说明仍需模型生成。]\n\n"
+                )
                 if local_action_completed:
                     if subvi_digest:
                         work.append(
@@ -4052,6 +4089,10 @@ class CompatibleChatClient:
 
         if stop_event.is_set() or not complete_analysis_requested:
             return ""
+        restore = getattr(tool_registry, "restore_logic_tree", None)
+        tree_file = _latest_logic_tree_file(work)
+        if tree_file and callable(restore):
+            restore(tree_file)
         if not agent_may_analyze_discovered_subvis(tool_registry):
             return ""
         try:
@@ -4083,11 +4124,23 @@ class CompatibleChatClient:
                         },
                     )
 
+            snapshot = replace(self.settings)
+            descriptor = resolve_model_descriptor(snapshot.model, snapshot.provider)
             runner = SubVIAnalysisRunner(
                 self,
                 getattr(tool_registry, "output_root", "output/desktop_agent"),
                 on_progress=on_progress,
+                client_factory=lambda: CompatibleChatClient(replace(snapshot)),
+                provenance={
+                    "provider": descriptor.provider.value,
+                    "wire_model": descriptor.wire_id,
+                    "protocol": snapshot.api_protocol,
+                    "effort": snapshot.reasoning_effort,
+                    "thinking": snapshot.thinking_enabled,
+                },
             )
+            with self._response_lock:
+                self._analysis_runner = runner
             self._notify_tool(
                 on_tool,
                 "start",
@@ -4108,6 +4161,9 @@ class CompatibleChatClient:
                     level="WARNING",
                 )
                 outcomes = []
+            finally:
+                with self._response_lock:
+                    self._analysis_runner = None
             for outcome in outcomes:
                 entry = self._subvi_digest_entry(outcome)
                 if entry:
@@ -4244,6 +4300,9 @@ class CompatibleChatClient:
         """
 
         succeeded = outcome.status in {"succeeded", "degraded"}
+        recorder = getattr(tool_registry, "record_analysis_status", None)
+        if callable(recorder):
+            recorder(Path(outcome.job.vi_path), outcome.status)
         payload: Dict[str, Any] = {
             "tool": "subvi_agent_analysis",
             "vi_name": outcome.job.vi_name,

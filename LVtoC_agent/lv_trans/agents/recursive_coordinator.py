@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections import deque
@@ -12,15 +13,18 @@ from typing import Any, Callable
 from ..concurrency.worker_pools import WorkerPoolConfig
 from ..graph.call_graph import parse_call_graph, resolve_callees
 from ..graph.dependency import (
+    DependencyGraph,
     build_dependency_graph_from_subvi,
     find_scc_groups,
     scc_strategy_for_vi,
 )
 from ..graph.discovery import ViIndex, discover_vis
 from ..output_layout import logic_tree_markdown_path, logic_tree_path
+from ..types.naming import bounded_path_component
 from .aggregation import aggregate_subvi_results
 from .contracts import (
     AgentStatus,
+    ArtifactRef,
     AgentTaskContext,
     SubVIParseRequest,
     ViCallNode,
@@ -47,6 +51,7 @@ class RecursiveParseRequest:
     total_vi_cap: int = DEFAULT_TOTAL_VI_CAP
     execution_mode: str = "sync"
     max_workers: int | None = None
+    record_by_path: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -145,6 +150,12 @@ class RecursiveParseCoordinator:
                 parent_key = task_to_node_key.get(pending.parent_task_id)
                 parent = tree.nodes_by_path.get(parent_key) if parent_key else None
 
+                if parent is not None:
+                    children = tree.edges.setdefault(str(parent.vi_path).lower(), [])
+                    if str(pending.path) not in children:
+                        children.append(str(pending.path))
+                tree.edges.setdefault(str(pending.path).lower(), [])
+
                 if path_key in visited:
                     if parent is not None and str(pending.path) not in parent.resolved_children:
                         parent.resolved_children.append(str(pending.path))
@@ -178,7 +189,7 @@ class RecursiveParseCoordinator:
                 task_count += 1
                 task_id = "{:02d}-{}-{:03d}".format(
                     pending.depth,
-                    pending.path.stem,
+                    bounded_path_component(pending.path.stem, 32, hash_source=str(pending.path)),
                     task_count,
                 )
                 strategy = scc_strategy_for_vi(path_key, scc_groups)
@@ -195,6 +206,20 @@ class RecursiveParseCoordinator:
                 task_to_node_key[task_id] = path_key
                 if parent is not None and str(pending.path) not in parent.resolved_children:
                     parent.resolved_children.append(str(pending.path))
+
+                node.extraction_status = "failed" if extraction_error else "succeeded"
+                try:
+                    stat = pending.path.stat()
+                    node.source_fingerprint = {
+                        "path": str(pending.path), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
+                        "pseudo_sha256": hashlib.sha256(pseudo.encode("utf-8")).hexdigest(),
+                        "subvi_sha256": hashlib.sha256(subvi_info.encode("utf-8")).hexdigest(),
+                    }
+                    record_path = request.record_by_path.get(path_key)
+                    if record_path:
+                        node.extraction_record = ArtifactRef.from_path(record_path, schema="vi-extraction")
+                except OSError as exc:
+                    node.diagnostics.append("extraction record unavailable: {}".format(exc))
 
                 if extraction_error:
                     node.status = AgentStatus.SKIPPED.value
@@ -262,6 +287,17 @@ class RecursiveParseCoordinator:
                         )
                     )
 
+        exact_index = ViIndex(root=main_path.parent)
+        exact_index.by_path = {str(n.vi_path).lower(): Path(n.vi_path) for n in tree.nodes_by_path.values()}
+        exact_graph = DependencyGraph({key: [p.lower() for p in children] for key, children in tree.edges.items()})
+        groups = find_scc_groups(exact_graph, exact_index, pseudo_by_path)
+        for node in tree.nodes_by_path.values():
+            node.parse_status = node.status
+            for group in groups:
+                if Path(node.vi_path) in group.vi_paths:
+                    node.scc_group_id = group.group_id
+                    node.scc_strategy = group.strategy.value
+                    break
         self._finalize_tree(tree, parsed_results)
         self._persist(tree, main_path)
         return tree
@@ -370,8 +406,10 @@ class RecursiveParseCoordinator:
         )
 
     def _persist(self, tree: ViLogicTree, main_path: Path) -> None:
-        json_path = logic_tree_path(self.output_root, main_path.stem)
-        markdown_path = logic_tree_markdown_path(self.output_root, main_path.stem)
+        identity = hashlib.sha256(str(main_path).lower().encode("utf-8")).hexdigest()[:10]
+        artifact_stem = "{}_{}".format(main_path.stem, identity)
+        json_path = logic_tree_path(self.output_root, artifact_stem)
+        markdown_path = logic_tree_markdown_path(self.output_root, artifact_stem)
         json_path.parent.mkdir(parents=True, exist_ok=True)
         tree.artifact_path = str(json_path)
         json_path.write_text(
