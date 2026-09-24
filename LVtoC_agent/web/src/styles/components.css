@@ -1,0 +1,224 @@
+/* 共享控件样式（Button/Dialog/Confirm/各 feature 复用类）。 */
+
+.wb-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.wb-button-primary {
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+}
+
+.wb-button-primary:not(:disabled):hover {
+  background: var(--action-primary-hover);
+}
+
+.wb-button-secondary {
+  background: var(--action-secondary);
+  color: var(--action-secondary-text);
+}
+
+.wb-button-secondary:not(:disabled):hover {
+  background: var(--action-secondary-hover);
+}
+
+.wb-button-danger {
+  background: var(--action-danger);
+  color: var(--action-danger-text);
+}
+
+.wb-button-danger:not(:disabled):hover {
+  background: var(--action-danger-hover);
+}
+
+.wb-button-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.wb-button-ghost:not(:disabled):hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* -- dialog ------------------------------------------------------------------ */
+
+.wb-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: rgba(12, 16, 24, 0.45);
+}
+
+.wb-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: min(80vh, 640px);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-dialog);
+}
+
+.wb-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.wb-dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-dialog-close {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.wb-dialog-close:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.wb-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4);
+}
+
+.wb-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wb-confirm-body {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.wb-confirm-ack {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  color: var(--text-secondary);
+}
+
+/* -- 通用小件 ----------------------------------------------------------------- */
+
+.wb-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.wb-field > label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.wb-input,
+.wb-textarea,
+.wb-select {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-panel);
+  padding: var(--space-2);
+  min-width: 0;
+}
+
+.wb-textarea {
+  resize: vertical;
+}
+
+.wb-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.wb-error-text {
+  color: var(--status-error);
+  font-size: 13px;
+}
+
+.wb-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-2);
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+}
+
+.wb-badge[data-status="completed"] {
+  color: var(--status-success);
+}
+
+.wb-badge[data-status="failed"],
+.wb-badge[data-status="interrupted"] {
+  color: var(--status-error);
+}
+
+.wb-badge[data-status="canceled"],
+.wb-badge[data-status="canceling"],
+.wb-badge[data-status="queued"],
+.wb-badge[data-status="preparing"] {
+  color: var(--status-warning);
+}
+
+.wb-badge[data-status="running"],
+.wb-badge[data-status="awaiting_approval"] {
+  color: var(--status-running);
+}
+
+.wb-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--action-primary);
+  animation: wb-spin 0.9s linear infinite;
+  flex: none;
+}
+
+@keyframes wb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

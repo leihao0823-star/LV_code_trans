@@ -1,0 +1,251 @@
+"""Settings 服务：chat/conversion 两个独立 scope 的非机密字段与机密写入
+（设计 §7.2 末段）。
+
+chat 复用既有 DPAPI——通过注入的 secret_store 适配器（load/save/clear，
+真实实现在 D5 接线既有桌面代码，本层不 import Tk/桌面编排）。conversion
+侧来源是环境变量：只读、只报 provenance 与是否设置，值一律不返回；DPAPI
+adapter 完成前 conversion 的 secret 写 capability 为 false，写请求如实
+失败（secret_write_unsupported），不用保存失败假成功。任何响应都不包含
+secret、DPAPI blob 或环境变量值。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from .errors import WorkbenchError, WorkbenchErrorCode
+from .models import (
+    MAX_SETTINGS_METADATA_BYTES,
+    SETTINGS_SCOPES,
+    looks_like_credential_field,
+    utc_now_iso,
+)
+
+# 非机密字段白名单：只有这些键能进 settings_metadata（设计 §6.3）。
+SETTINGS_FIELDS: Dict[str, frozenset] = {
+    "chat": frozenset(
+        {
+            "provider",
+            "model",
+            "base_url",
+            "protocol",
+            "reasoning_effort",
+            "thinking_enabled",
+        }
+    ),
+    "conversion": frozenset(
+        {"provider", "model", "base_url", "protocol"}
+    ),
+}
+
+
+@dataclass(frozen=True)
+class SettingsSnapshot:
+    scope: str
+    revision: int
+    fields: Dict[str, Any]
+    capabilities: Dict[str, bool]
+    provenance: List[Dict[str, str]]
+    has_secret: bool
+
+    def to_dto(self) -> Dict[str, Any]:
+        return {
+            "scope": self.scope,
+            "revision": self.revision,
+            "fields": dict(self.fields),
+            "capabilities": dict(self.capabilities),
+            "provenance": [dict(item) for item in self.provenance],
+            "has_secret": self.has_secret,
+        }
+
+
+class SettingsService:
+    """settings_metadata 表上的 scope 独立读写；revision 权威在本表。"""
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        secret_store: Optional[Any] = None,
+        conversion_env: Optional[Dict[str, str]] = None,
+    ) -> None:
+        self._store = store
+        self._secret_store = secret_store
+        # 环境来源映射：字段名 → 环境变量名；默认空，真实清单随转换侧
+        # 适配落地（D5），不在本层猜测。
+        self._conversion_env = dict(conversion_env or {})
+
+    # -- 读 --------------------------------------------------------------------
+
+    def get(self, scope: str) -> SettingsSnapshot:
+        self._require_scope(scope)
+        row = self._store.execute(
+            lambda connection: connection.execute(
+                "SELECT revision, metadata_json FROM settings_metadata"
+                " WHERE scope = ?",
+                (scope,),
+            ).fetchone()
+        )
+        fields: Dict[str, Any] = {}
+        revision = 0
+        if row is not None:
+            revision = int(row[0])
+            fields = dict(json.loads(row[1]))
+        provenance: List[Dict[str, str]] = []
+        for field in sorted(self._conversion_env):
+            name = self._conversion_env[field]
+            provenance.append(
+                {
+                    "field": field,
+                    "source": "env",
+                    "name": name,
+                    "set": bool(os.environ.get(name)),
+                }
+            )
+        has_secret = False
+        if scope == "chat" and self._secret_store is not None:
+            has_secret = self._secret_store.load(scope) is not None
+        return SettingsSnapshot(
+            scope=scope,
+            revision=revision,
+            fields=fields,
+            capabilities={
+                "secret_write": scope == "chat"
+                and self._secret_store is not None
+            },
+            provenance=provenance,
+            has_secret=has_secret,
+        )
+
+    # -- 写 --------------------------------------------------------------------
+
+    def update(
+        self, scope: str, expected_revision: int, fields: Dict[str, Any]
+    ) -> SettingsSnapshot:
+        """非机密字段的 CAS 更新；凭据键必须走 secret 通道，不进本表。"""
+
+        self._require_scope(scope)
+        if not isinstance(fields, dict):
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument, "fields 必须是 JSON 对象"
+            )
+        if scope == "conversion" and self._conversion_env:
+            # 环境来源字段是只读事实，不接受回写（§7.2）。
+            for field in fields:
+                if field in self._conversion_env:
+                    raise WorkbenchError(
+                        WorkbenchErrorCode.invalid_argument,
+                        "字段 {} 来自环境变量，为只读来源".format(field),
+                        details={"field": str(field)},
+                    )
+        whitelist = SETTINGS_FIELDS[scope]
+        cleaned: Dict[str, Any] = {}
+        for key, value in fields.items():
+            if looks_like_credential_field(str(key)):
+                raise WorkbenchError(
+                    WorkbenchErrorCode.invalid_argument,
+                    "机密字段 {} 不能写入非机密设置，请使用 secret 通道".format(key),
+                    details={"field": str(key)},
+                )
+            if key not in whitelist:
+                raise WorkbenchError(
+                    WorkbenchErrorCode.invalid_argument,
+                    "未知设置字段 {}".format(key),
+                    details={"field": str(key)},
+                )
+            if value is None or isinstance(value, (str, int, float, bool)):
+                cleaned[key] = value
+            else:
+                raise WorkbenchError(
+                    WorkbenchErrorCode.invalid_argument,
+                    "设置字段 {} 只接受标量值".format(key),
+                    details={"field": str(key)},
+                )
+        def _op(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                "SELECT revision, metadata_json FROM settings_metadata"
+                " WHERE scope = ?",
+                (scope,),
+            ).fetchone()
+            if row is None:
+                if int(expected_revision) != 0:
+                    raise WorkbenchError(
+                        WorkbenchErrorCode.stale_revision,
+                        "设置不存在，expected revision 应为 0",
+                        details={"expected": int(expected_revision)},
+                    )
+                merged = cleaned
+                new_revision = 1
+            else:
+                current = int(row[0])
+                if current != int(expected_revision):
+                    raise WorkbenchError(
+                        WorkbenchErrorCode.stale_revision,
+                        "设置已更新，请刷新后重试",
+                        details={
+                            "expected": int(expected_revision),
+                            "current": current,
+                        },
+                    )
+                merged = dict(json.loads(row[1]))
+                merged.update(cleaned)
+                new_revision = current + 1
+            encoded = json.dumps(
+                merged, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            )
+            if len(encoded.encode("utf-8")) > MAX_SETTINGS_METADATA_BYTES:
+                raise WorkbenchError(
+                    WorkbenchErrorCode.request_too_large, "settings 元数据过大"
+                )
+            connection.execute(
+                "INSERT INTO settings_metadata (scope, revision, metadata_json,"
+                " updated_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision,"
+                " metadata_json = excluded.metadata_json,"
+                " updated_at = excluded.updated_at",
+                (scope, new_revision, encoded, utc_now_iso()),
+            )
+
+        self._store.transaction(_op)
+        return self.get(scope)
+
+    def set_secret(self, scope: str, value: str) -> None:
+        """write-only 替换；值不落库、不进日志、不可读回。"""
+
+        self._require_scope(scope)
+        if scope != "chat" or self._secret_store is None:
+            raise WorkbenchError(
+                WorkbenchErrorCode.secret_write_unsupported,
+                "该 scope 暂不支持机密写入（capability=false）",
+                details={"scope": scope},
+            )
+        if not isinstance(value, str) or not value:
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument, "secret 必须是非空字符串"
+            )
+        self._secret_store.save(scope, value)
+
+    def clear_secret(self, scope: str) -> None:
+        self._require_scope(scope)
+        if scope != "chat" or self._secret_store is None:
+            raise WorkbenchError(
+                WorkbenchErrorCode.secret_write_unsupported,
+                "该 scope 暂不支持机密清除（capability=false）",
+                details={"scope": scope},
+            )
+        self._secret_store.clear(scope)
+
+    # -- 内部 --------------------------------------------------------------------
+
+    @staticmethod
+    def _require_scope(scope: str) -> None:
+        if scope not in SETTINGS_SCOPES:
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument,
+                "settings scope 必须是 chat/conversion",
+                details={"scope": str(scope)},
+            )

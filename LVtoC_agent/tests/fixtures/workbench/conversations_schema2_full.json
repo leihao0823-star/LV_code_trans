@@ -1,0 +1,76 @@
+[
+  {
+    "id": "conv-full-1",
+    "schema_version": 2,
+    "title": "完整会话",
+    "updated_at": 1750000000.5,
+    "vi_permission_mode": "auto",
+    "approved_vi_paths": ["D:/proj/a.vi", "D:/proj/b.vi"],
+    "approved_vi_folders": ["D:/proj/lib"],
+    "draft": {
+      "text": "待发送草稿",
+      "attachments": ["D:/proj/note.txt"],
+      "vi_folders": [
+        {
+          "path": "D:/proj/lib",
+          "count": 3,
+          "pending": false,
+          "needs_confirmation": true
+        }
+      ],
+      "notice": "提示文本"
+    },
+    "messages": [
+      {
+        "request_id": "req-1",
+        "status": "completed",
+        "model": "glm-5.2",
+        "provider": "GLM",
+        "agent_mode": "auto",
+        "reasoning_effort": "medium",
+        "role": "user",
+        "content": "请解析 a.vi"
+      },
+      {
+        "request_id": "req-1",
+        "status": "completed",
+        "model": "glm-5.2",
+        "provider": "GLM",
+        "agent_mode": "auto",
+        "reasoning_effort": "medium",
+        "role": "assistant",
+        "content": "解析完成",
+        "reasoning": "思考过程",
+        "error": false,
+        "tool_activity": "[tool] inspect_vi 成功"
+      },
+      {
+        "role": "system",
+        "content": "工具记忆头部\n工具：inspect_vi",
+        "hidden": true,
+        "kind": "tool_memory",
+        "memory_key": "inspect_vi|d:/proj/a.vi|",
+        "tool_name": "inspect_vi",
+        "local_path": "D:/proj/a.vi",
+        "target": "",
+        "ok": true,
+        "degraded": false,
+        "subvi_paths": ["D:/proj/sub.vi"],
+        "logic_tree_paths": [],
+        "logic_tree_file": "",
+        "cached": true,
+        "critical_facts": ["结构事实一"]
+      }
+    ]
+  },
+  {
+    "id": "conv-full-2",
+    "schema_version": 2,
+    "title": "空会话",
+    "updated_at": 1750000100.0,
+    "messages": [],
+    "approved_vi_paths": [],
+    "approved_vi_folders": [],
+    "vi_permission_mode": "ask"
+  }
+]

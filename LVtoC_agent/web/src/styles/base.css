@@ -1,0 +1,84 @@
+/* 基础重置与全局可访问性（§9.4）。 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  background: var(--surface-app);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+a {
+  color: var(--action-primary);
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+}
+
+/* 密度（§9.4）：compact 收紧行高与消息间距 */
+:root[data-density="compact"] body {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+:root[data-density="compact"] {
+  --wb-message-gap: 8px;
+}
+
+:root {
+  --wb-message-gap: 16px;
+}
+
+/* reduced motion：非必要动画全部禁用（§9.4） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.wb-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

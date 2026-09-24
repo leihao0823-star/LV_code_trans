@@ -14,9 +14,12 @@
 /.vinext/
 /out/
 /dist/
+/dist-spa/
 /.wrangler/
 /outputs/
 /work/
+# generated API contract (npm run contracts:generate 产物)
+/openapi.workbench.json
 
 # local environment and secrets
 .env*

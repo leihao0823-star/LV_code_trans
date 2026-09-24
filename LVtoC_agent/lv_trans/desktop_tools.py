@@ -48,8 +48,7 @@ _QUOTED_VI_FOLDER_RE = re.compile(
     r"""本地\s*VI\s*文件夹\s*[：:]\s*[`"']([A-Za-z]:[\\/][^`"'\r\n]+)[`"']""",
     re.IGNORECASE,
 )
-# Mirrors desktop_app's VI_PERMISSION_* values; duplicated rather than imported
-# because desktop_app imports this module.
+# VI 权限模式常量（D5 起为本权威来源；旧 Tk desktop_app 已删除）。
 VI_PERMISSION_ASK = "ask"
 VI_PERMISSION_AUTO = "auto"
 VI_PERMISSION_FULL = "full"

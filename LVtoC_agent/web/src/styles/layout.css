@@ -1,0 +1,138 @@
+/* 三栏布局（§9.2）：240px 侧栏 / 弹性中栏 / 360px 右栏（默认收起）。
+   400px 宽不横溢；窄屏侧栏/右栏转为覆盖层。 */
+
+.wb-app {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  grid-template-rows: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.wb-app[data-right-pane="open"] {
+  grid-template-columns: 240px 1fr 5px var(--wb-right-width, 360px);
+}
+
+.wb-sidebar {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.wb-main {
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wb-right-pane {
+  grid-column: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.wb-pane-separator {
+  grid-column: 3;
+  grid-row: 1;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.wb-pane-separator::after {
+  content: "";
+  display: block;
+  margin: 0 1px;
+  height: 100%;
+  background: var(--border-subtle);
+}
+
+.wb-pane-separator:hover::after,
+.wb-pane-separator:focus-visible::after {
+  background: var(--focus-ring);
+}
+
+.wb-app:not([data-right-pane="open"]) .wb-pane-separator {
+  display: none;
+}
+
+/* 中栏内部 */
+.wb-main-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  min-height: 48px;
+  flex: none;
+}
+
+.wb-main-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 窄屏（≤880px）：侧栏与右栏改为覆盖层，主栏全宽 */
+@media (max-width: 880px) {
+  .wb-app,
+  .wb-app[data-right-pane="open"] {
+    grid-template-columns: 1fr;
+  }
+
+  .wb-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(280px, 84vw);
+    z-index: 40;
+    box-shadow: var(--shadow-dialog);
+  }
+
+  .wb-app[data-sidebar="closed"] .wb-sidebar {
+    display: none;
+  }
+
+  .wb-right-pane {
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(360px, 92vw);
+    z-index: 40;
+    box-shadow: var(--shadow-dialog);
+  }
+
+  .wb-app:not([data-right-pane="open"]) .wb-right-pane {
+    display: none;
+  }
+
+  .wb-pane-separator {
+    display: none !important;
+  }
+}
+
+/* 极窄（≤480px）：16px 页边距、控件不裁剪、不横溢 */
+@media (max-width: 480px) {
+  .wb-main-header {
+    padding: var(--space-2) var(--space-4);
+  }
+
+  .wb-sidebar {
+    width: 100vw;
+  }
+
+  .wb-right-pane {
+    width: 100vw;
+  }
+}

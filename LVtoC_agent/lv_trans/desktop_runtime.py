@@ -12,7 +12,7 @@ from .bridge import labview_bitness
 
 def missing_desktop_modules() -> List[str]:
     missing: List[str] = []
-    for name in ("pythoncom", "win32com.client", "tkinterdnd2"):
+    for name in ("pythoncom", "win32com.client", "tkinter"):
         try:
             importlib.import_module(name)
         except (ImportError, ModuleNotFoundError):

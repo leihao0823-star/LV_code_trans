@@ -1,0 +1,137 @@
+/* 设计令牌（§9.4）：surface/text/border/focus/action/status。
+   默认浅色；深色经 [data-theme="dark"] 或系统偏好（无显式 light 覆盖）生效。 */
+
+:root {
+  --surface-app: #f5f6f8;
+  --surface-panel: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-inset: #eceef2;
+  --surface-hover: #e6e9ee;
+
+  --text-primary: #1c2430;
+  --text-secondary: #57606e;
+  --text-disabled: #9aa3b0;
+  --text-inverse: #ffffff;
+
+  --border-subtle: #d8dce3;
+  --border-strong: #b7bec9;
+
+  --focus-ring: #2f6fed;
+  --focus-offset: 2px;
+
+  --action-primary: #2f6fed;
+  --action-primary-hover: #1f5bd6;
+  --action-primary-text: #ffffff;
+  --action-secondary: #e6e9ee;
+  --action-secondary-hover: #d8dce3;
+  --action-secondary-text: #1c2430;
+  --action-danger: #c0392b;
+  --action-danger-hover: #a93226;
+  --action-danger-text: #ffffff;
+
+  --status-running: #2e86de;
+  --status-success: #1e8e5a;
+  --status-warning: #b7791f;
+  --status-error: #c0392b;
+  --status-muted: #7b8494;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  --font-ui: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: Consolas, "Cascadia Mono", monospace;
+
+  --shadow-dialog: 0 8px 32px rgba(20, 28, 40, 0.18);
+  --shadow-popover: 0 4px 16px rgba(20, 28, 40, 0.12);
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-app: #14181f;
+    --surface-panel: #1b2029;
+    --surface-raised: #222834;
+    --surface-inset: #10141b;
+    --surface-hover: #2a3140;
+
+    --text-primary: #e6e9ef;
+    --text-secondary: #a4adc0;
+    --text-disabled: #5d6577;
+    --text-inverse: #14181f;
+
+    --border-subtle: #2c3442;
+    --border-strong: #3d4757;
+
+    --focus-ring: #6ea0ff;
+
+    --action-primary: #4a83f4;
+    --action-primary-hover: #5f93f7;
+    --action-primary-text: #0e1116;
+    --action-secondary: #2a3140;
+    --action-secondary-hover: #343d4f;
+    --action-secondary-text: #e6e9ef;
+    --action-danger: #d95f4c;
+    --action-danger-hover: #e3705e;
+    --action-danger-text: #ffffff;
+
+    --status-running: #5f93f7;
+    --status-success: #3fae7d;
+    --status-warning: #d3a13c;
+    --status-error: #e0705f;
+    --status-muted: #7b8494;
+
+    --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);
+    --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.4);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-app: #14181f;
+  --surface-panel: #1b2029;
+  --surface-raised: #222834;
+  --surface-inset: #10141b;
+  --surface-hover: #2a3140;
+
+  --text-primary: #e6e9ef;
+  --text-secondary: #a4adc0;
+  --text-disabled: #5d6577;
+  --text-inverse: #14181f;
+
+  --border-subtle: #2c3442;
+  --border-strong: #3d4757;
+
+  --focus-ring: #6ea0ff;
+
+  --action-primary: #4a83f4;
+  --action-primary-hover: #5f93f7;
+  --action-primary-text: #0e1116;
+  --action-secondary: #2a3140;
+  --action-secondary-hover: #343d4f;
+  --action-secondary-text: #e6e9ef;
+  --action-danger: #d95f4c;
+  --action-danger-hover: #e3705e;
+  --action-danger-text: #ffffff;
+
+  --status-running: #5f93f7;
+  --status-success: #3fae7d;
+  --status-warning: #d3a13c;
+  --status-error: #e0705f;
+  --status-muted: #7b8494;
+
+  --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}

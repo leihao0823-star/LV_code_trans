@@ -1,0 +1,220 @@
+import sqlite3
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from lv_trans.workbench.errors import WorkbenchError, WorkbenchErrorCode
+from lv_trans.workbench.locking import SingleInstanceLock
+from lv_trans.workbench.store import WorkbenchStore
+
+TABLES = (
+    "schema_migrations",
+    "conversations",
+    "conversation_state",
+    "messages",
+    "runs",
+    "run_events",
+    "approvals",
+    "artifacts",
+    "settings_metadata",
+    "import_records",
+)
+
+
+@pytest.fixture
+def store(tmp_path):
+    workbench = WorkbenchStore(tmp_path / "workbench.db")
+    yield workbench
+    workbench.close()
+
+
+def test_open_creates_schema_v1_with_all_tables(store):
+    assert store.schema_versions() == [1]
+
+    def _tables(connection):
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+        return {row[0] for row in rows}
+
+    names = store.execute(_tables)
+    for table in TABLES:
+        assert table in names
+
+
+def test_reopen_is_idempotent(tmp_path):
+    db_path = tmp_path / "workbench.db"
+    first = WorkbenchStore(db_path)
+    first.close()
+    second = WorkbenchStore(db_path)
+    try:
+        assert second.schema_versions() == [1]
+        rows = second.execute(
+            lambda connection: connection.execute(
+                "SELECT COUNT(*) FROM schema_migrations"
+            ).fetchone()[0]
+        )
+        assert rows == 1
+    finally:
+        second.close()
+
+
+def test_pragmas_are_enforced(store):
+    journal = store.execute(
+        lambda connection: connection.execute("PRAGMA journal_mode").fetchone()[0]
+    )
+    synchronous = store.execute(
+        lambda connection: connection.execute("PRAGMA synchronous").fetchone()[0]
+    )
+    foreign_keys = store.execute(
+        lambda connection: connection.execute("PRAGMA foreign_keys").fetchone()[0]
+    )
+    busy_timeout = store.execute(
+        lambda connection: connection.execute("PRAGMA busy_timeout").fetchone()[0]
+    )
+    assert journal == "wal"
+    assert synchronous == 2  # FULL
+    assert foreign_keys == 1
+    assert busy_timeout >= 1000
+
+
+def test_future_schema_is_rejected(store, tmp_path):
+    store.execute(
+        lambda connection: connection.execute(
+            "INSERT INTO schema_migrations (version, applied_at, checksum)"
+            " VALUES (99, '2026-01-01T00:00:00+00:00', 'x')"
+        )
+    )
+    store.close()
+    with pytest.raises(WorkbenchError) as error:
+        WorkbenchStore(tmp_path / "workbench.db")
+    assert error.value.code == WorkbenchErrorCode.db_schema_future
+
+
+def test_checksum_mismatch_is_rejected(store, tmp_path):
+    store.execute(
+        lambda connection: connection.execute(
+            "UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1"
+        )
+    )
+    store.close()
+    with pytest.raises(WorkbenchError) as error:
+        WorkbenchStore(tmp_path / "workbench.db")
+    assert error.value.code == WorkbenchErrorCode.schema_checksum_mismatch
+
+
+def test_operations_run_on_dedicated_executor_thread(store):
+    thread_name = store.execute(
+        lambda connection: threading.current_thread().name
+    )
+    assert thread_name == "workbench-store"
+
+
+def test_foreign_keys_are_enforced(store):
+    def _insert(connection):
+        connection.execute(
+            "INSERT INTO messages (id, conversation_id, request_id, ordinal,"
+            " role, kind, payload_version, payload_json)"
+            " VALUES ('m1', 'missing', NULL, 1, 'user', 'message', 1, '{}')"
+        )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.execute(_insert)
+
+
+def test_concurrent_create_conversations_is_exact(tmp_path, store):
+    from lv_trans.workbench.conversations import ConversationRepository
+
+    repository = ConversationRepository(store)
+    barrier = threading.Barrier(8)
+    errors = []
+
+    def _worker(index):
+        barrier.wait()
+        for _ in range(200):
+            try:
+                repository.create("并发会话 {}".format(index))
+            except BaseException as error:  # pragma: no cover - failure path
+                errors.append(error)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert errors == []
+    total = store.execute(
+        lambda connection: connection.execute(
+            "SELECT COUNT(*) FROM conversations"
+        ).fetchone()[0]
+    )
+    assert total == 8 * 200
+
+
+def test_closed_store_rejects_operations(tmp_path):
+    workbench = WorkbenchStore(tmp_path / "workbench.db")
+    workbench.close()
+    with pytest.raises(WorkbenchError) as error:
+        workbench.schema_versions()
+    assert error.value.code == WorkbenchErrorCode.store_closed
+
+
+# -- single instance lock ------------------------------------------------------
+
+
+def test_lock_acquire_release_and_second_handle(tmp_path):
+    lock_path = tmp_path / "workbench.lock"
+    first = SingleInstanceLock(lock_path)
+    second = SingleInstanceLock(lock_path)
+    assert first.acquire() is True
+    assert second.acquire() is False
+    first.release()
+    assert second.acquire() is True
+    second.release()
+
+
+def test_lock_require_raises_when_not_held(tmp_path):
+    lock = SingleInstanceLock(tmp_path / "workbench.lock")
+    with pytest.raises(WorkbenchError) as error:
+        lock.require("测试动作")
+    assert error.value.code == WorkbenchErrorCode.instance_locked
+
+
+def test_lock_context_manager(tmp_path):
+    lock_path = tmp_path / "workbench.lock"
+    with SingleInstanceLock(lock_path):
+        other = SingleInstanceLock(lock_path)
+        assert other.acquire() is False
+    assert SingleInstanceLock(lock_path).acquire() is True
+
+
+def test_lock_is_released_when_owner_process_dies(tmp_path):
+    lock_path = tmp_path / "workbench.lock"
+    child_code = (
+        "import os, sys, time\n"
+        "path = sys.argv[1]\n"
+        "handle = open(path, 'a+b')\n"
+        "os.lseek(handle.fileno(), 0, os.SEEK_SET)\n"
+        "import msvcrt\n"
+        "msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)\n"
+        "print('locked', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", child_code, str(lock_path)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "locked"
+        parent_view = SingleInstanceLock(lock_path)
+        assert parent_view.acquire() is False  # 子进程持有期间不可获取
+    finally:
+        process.kill()
+        process.wait(timeout=30)
+    survivor = SingleInstanceLock(lock_path)
+    assert survivor.acquire() is True  # 进程死亡后 OS 自动释放
+    survivor.release()

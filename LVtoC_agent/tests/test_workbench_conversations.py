@@ -1,0 +1,249 @@
+import threading
+
+import pytest
+
+from lv_trans.workbench.conversations import ConversationRepository
+from lv_trans.workbench.errors import WorkbenchError, WorkbenchErrorCode
+from lv_trans.workbench.models import (
+    ConversationState,
+    MessageKind,
+    MessageRole,
+    RunStatus,
+    ViFolderRef,
+)
+from lv_trans.workbench.runs import CreateRunInput, RunRepository
+from lv_trans.workbench.store import WorkbenchStore
+
+
+@pytest.fixture
+def store(tmp_path):
+    workbench = WorkbenchStore(tmp_path / "workbench.db")
+    yield workbench
+    workbench.close()
+
+
+@pytest.fixture
+def repository(store):
+    return ConversationRepository(store)
+
+
+def test_create_and_get_roundtrip(repository):
+    summary = repository.create("第一个会话")
+    assert summary.revision == 1
+    assert not summary.deleted
+    assert summary.title == "第一个会话"
+
+    loaded = repository.get(summary.id)
+    assert loaded is not None
+    assert loaded.id == summary.id
+    assert loaded.title == "第一个会话"
+    assert loaded.created_at == summary.created_at
+
+    state = repository.get_state(summary.id)
+    assert state is not None
+    assert state.revision == 1
+    assert state.vi_permission_mode == "ask"
+    assert state.draft_text == ""
+    assert state.attachments == ()
+    assert state.approved_vi_paths == ()
+
+
+def test_rename_cas_success_and_stale_revision(repository):
+    summary = repository.create()
+    renamed = repository.rename(summary.id, "新标题", summary.revision)
+    assert renamed.title == "新标题"
+    assert renamed.revision == 2
+
+    with pytest.raises(WorkbenchError) as error:
+        repository.rename(summary.id, "旧 revision 改名", summary.revision)
+    assert error.value.code == WorkbenchErrorCode.stale_revision
+    assert repository.get(summary.id).title == "新标题"
+
+
+def test_rename_missing_conversation(repository):
+    with pytest.raises(WorkbenchError) as error:
+        repository.rename("missing", "标题", 1)
+    assert error.value.code == WorkbenchErrorCode.conversation_not_found
+
+
+def test_list_excludes_deleted_and_paginates(repository):
+    first = repository.create("一")
+    second = repository.create("二")
+    third = repository.create("三")
+    repository.delete(third.id, third.revision)
+
+    visible, cursor = repository.list_conversations(limit=2)
+    assert [item.id for item in visible] == [second.id, first.id] or len(visible) == 2
+    assert cursor is None or cursor != ""
+
+    items = []
+    page_cursor = None
+    while True:
+        page, page_cursor = repository.list_conversations(limit=1, cursor=page_cursor)
+        items.extend(item.id for item in page)
+        if page_cursor is None:
+            break
+    assert set(items) == {first.id, second.id}
+    assert third.id not in items
+
+    including_deleted, _ = repository.list_conversations(include_deleted=True)
+    assert third.id in {item.id for item in including_deleted}
+
+
+def test_save_state_roundtrip(repository):
+    summary = repository.create()
+    state = ConversationState(
+        conversation_id=summary.id,
+        revision=summary.revision,
+        draft_text="草稿内容",
+        draft_notice="提示文本",
+        attachments=("D:/proj/a.vi", "D:/proj/note.txt"),
+        vi_folders=(
+            ViFolderRef(path="D:/proj/lib", count=3, pending=False, needs_confirmation=True),
+        ),
+        vi_permission_mode="auto",
+        approved_vi_paths=("D:/proj/a.vi",),
+        approved_vi_folders=("D:/proj/lib",),
+        legacy_extras={"experimental_ui": {"theme": "dark"}},
+    )
+    saved = repository.save_state(summary.id, summary.revision, state)
+    assert saved.revision == 2
+
+    loaded = repository.get_state(summary.id)
+    assert loaded.draft_text == "草稿内容"
+    assert loaded.draft_notice == "提示文本"
+    assert loaded.attachments == ("D:/proj/a.vi", "D:/proj/note.txt")
+    assert loaded.vi_folders == (
+        ViFolderRef(path="D:/proj/lib", count=3, pending=False, needs_confirmation=True),
+    )
+    assert loaded.vi_permission_mode == "auto"
+    assert loaded.approved_vi_paths == ("D:/proj/a.vi",)
+    assert loaded.approved_vi_folders == ("D:/proj/lib",)
+    assert loaded.legacy_extras == {"experimental_ui": {"theme": "dark"}}
+
+    with pytest.raises(WorkbenchError) as error:
+        repository.save_state(summary.id, summary.revision, state)
+    assert error.value.code == WorkbenchErrorCode.stale_revision
+
+
+def test_concurrent_save_state_exactly_one_wins(repository):
+    summary = repository.create()
+    barrier = threading.Barrier(2)
+    outcomes = []
+
+    def _worker(index):
+        state = ConversationState(
+            conversation_id=summary.id,
+            revision=summary.revision,
+            draft_text="并发草稿 {}".format(index),
+        )
+        barrier.wait()
+        try:
+            repository.save_state(summary.id, summary.revision, state)
+            outcomes.append("ok")
+        except WorkbenchError as error:
+            outcomes.append(error.code)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert sorted(outcomes) == ["ok", WorkbenchErrorCode.stale_revision]
+    assert repository.get_state(summary.id).revision == 2
+
+
+def test_delete_is_soft_and_blocks_further_edits(repository):
+    summary = repository.create()
+    repository.delete(summary.id, summary.revision)
+
+    loaded = repository.get(summary.id)
+    assert loaded is not None and loaded.deleted
+
+    with pytest.raises(WorkbenchError) as error:
+        repository.rename(summary.id, "改名", loaded.revision)
+    assert error.value.code == WorkbenchErrorCode.conversation_not_found
+
+
+def test_delete_refused_while_active_run_exists(store, repository):
+    summary = repository.create()
+    runs = RunRepository(store)
+    runs.create_run(CreateRunInput(conversation_id=summary.id, idempotency_key="k1", request_digest="d1"))
+
+    with pytest.raises(WorkbenchError) as error:
+        repository.delete(summary.id, summary.revision)
+    assert error.value.code == WorkbenchErrorCode.active_run_exists
+
+    runs.set_status(
+        runs.list_active_runs(summary.id)[0].request_id,
+        RunStatus.failed,
+        error="结束",
+    )
+    repository.delete(summary.id, repository.get(summary.id).revision)
+    assert repository.get(summary.id).deleted
+
+
+def test_append_message_assigns_unique_ordinals(repository):
+    summary = repository.create()
+    first = repository.append_message(
+        summary.id,
+        request_id="r1",
+        role=MessageRole.user,
+        kind=MessageKind.message,
+        body={"content": "你好", "status": "completed", "model": "glm-5.2"},
+    )
+    second = repository.append_message(
+        summary.id,
+        request_id="r1",
+        role=MessageRole.assistant,
+        kind=MessageKind.message,
+        body={"content": "回复", "status": "completed", "reasoning": "", "error": False},
+    )
+    assert (first.ordinal, second.ordinal) == (1, 2)
+    assert first.payload["role"] == "user"
+    assert first.payload["content"] == "你好"
+
+    tail = repository.list_messages(summary.id, after_ordinal=1)
+    assert [item.id for item in tail] == [second.id]
+
+    all_messages = repository.list_messages(summary.id)
+    assert [item.ordinal for item in all_messages] == [1, 2]
+
+
+def test_append_message_rejects_non_serializable_payload(repository):
+    summary = repository.create()
+    with pytest.raises(WorkbenchError) as error:
+        repository.append_message(
+            summary.id,
+            request_id="r1",
+            role=MessageRole.user,
+            kind=MessageKind.message,
+            body={"content": object()},
+        )
+    assert error.value.code == WorkbenchErrorCode.invalid_argument
+    assert repository.list_messages(summary.id) == []
+
+
+def test_append_message_rejects_oversized_payload(repository):
+    summary = repository.create()
+    with pytest.raises(WorkbenchError) as error:
+        repository.append_message(
+            summary.id,
+            request_id="r1",
+            role=MessageRole.user,
+            kind=MessageKind.message,
+            body={"content": "x" * (512 * 1024 + 1)},
+        )
+    assert error.value.code == WorkbenchErrorCode.invalid_argument
+
+
+def test_append_message_missing_conversation(repository):
+    with pytest.raises(WorkbenchError) as error:
+        repository.append_message(
+            "missing",
+            request_id="r1",
+            role=MessageRole.user,
+            kind=MessageKind.message,
+            body={"content": "内容"},
+        )
+    assert error.value.code == WorkbenchErrorCode.conversation_not_found

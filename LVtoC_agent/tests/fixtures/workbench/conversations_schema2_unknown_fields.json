@@ -1,0 +1,28 @@
+[
+  {
+    "id": "conv-unknown",
+    "schema_version": 2,
+    "title": "未知字段会话",
+    "updated_at": 1750000000.0,
+    "messages": [
+      {
+        "request_id": "req-u1",
+        "status": "completed",
+        "role": "user",
+        "content": "你好",
+        "client_note": {"x": 1}
+      }
+    ],
+    "approved_vi_paths": [],
+    "approved_vi_folders": [],
+    "vi_permission_mode": "ask",
+    "experimental_ui": {"theme": "dark", "density": "compact"},
+    "draft": {
+      "text": "草稿",
+      "attachments": [],
+      "vi_folders": [],
+      "notice": "",
+      "source_widget": "composer-v1"
+    }
+  }
+]

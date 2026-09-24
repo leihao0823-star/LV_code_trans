@@ -1,0 +1,12 @@
+[
+  {
+    "id": "conv-future",
+    "schema_version": 3,
+    "title": "未来版本会话",
+    "updated_at": 1750000000.0,
+    "messages": [],
+    "approved_vi_paths": [],
+    "approved_vi_folders": [],
+    "vi_permission_mode": "ask"
+  }
+]

@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- 新工作台 SPA 入口（设计 §9，D4）。生产环境由 Python static.py 服务；
+     开发环境 vite dev server 代理 /api 到本地 Python 服务。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>LV Agent 工作台</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

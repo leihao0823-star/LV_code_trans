@@ -10,12 +10,21 @@ readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [
     "pywin32>=306",
-    "tkinterdnd2>=0.6.2,<0.7",
+    "openpyxl>=3.1,<4",
+]
+
+[project.optional-dependencies]
+# 新工作台 HTTP runtime（设计 §10.1）：fastapi/uvicorn 已在 32 位
+# Python 3.10 环境安装并随 D3/D4 验证（见交接文档验证记录）。
+desktop-web = [
+    "fastapi>=0.115,<0.116",
+    "uvicorn>=0.33,<0.34",
 ]
 
 [project.scripts]
 lv-trans = "lv_trans.__main__:main"
-lv-agent-desktop = "lv_trans.desktop_app:main"
+# D5：桌面入口切换到新工作台 launcher（旧 Tk 编排 desktop_app 已删除）。
+lv-agent-desktop = "lv_trans.workbench.launcher:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -23,3 +32,6 @@ include = ["lv_trans*"]
 
 [tool.setuptools.package-data]
 "lv_trans.extraction" = ["schemas/*.json"]
+# SPA 预构建产物（设计 §10.3）：scripts/sync_workbench_assets.py 从
+# web/dist-spa 同步；wheel/sdist 靠这两条 pattern 携带。
+"lv_trans.workbench" = ["webassets/*", "webassets/assets/*"]
