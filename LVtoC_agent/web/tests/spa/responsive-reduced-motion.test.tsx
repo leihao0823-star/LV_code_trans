@@ -30,6 +30,22 @@ describe("样式契约", () => {
     expect(css).toContain("min-width: 0"); // 防横溢的网格最小宽度
   });
 
+  it("shell 使用窄 rail、显式小屏列与非覆盖 footer，hidden 不被 flex 覆盖", () => {
+    const css = readStyle("layout.css");
+    const features = readStyle("features.css");
+    expect(css).toMatch(/\[data-sidebar="closed"\]\s*\{\s*--wb-sidebar-width: 52px/);
+    expect(css).toContain("var(--wb-sidebar-width) minmax(0, 1fr)");
+    expect(css).toMatch(/\.wb-workspace\[hidden\]\s*\{\s*display: none/);
+    const narrow = css.split("@media (max-width: 880px)")[1] ?? "";
+    expect(narrow).toMatch(/\.wb-settings-page\s*\{\s*grid-column: 1/);
+    expect(narrow).toMatch(/\[data-sidebar="closed"\]\s*\{\s*grid-template-columns: 52px minmax\(0, 1fr\)/);
+    expect(narrow).toMatch(/\[data-sidebar="closed"\] > \.wb-settings-page\s*\{\s*grid-column: 2/);
+    expect(features).toMatch(/\.wb-sidebar-list\s*\{[^}]*min-height: 0/);
+    expect(features).toMatch(/\.wb-sidebar-footer\s*\{[^}]*flex: none;[^}]*margin-top: auto/);
+    expect(features).not.toContain(".wb-floating-actions");
+    expect(features).toMatch(/\.wb-workspace-actions\s*\{[^}]*flex: none/);
+  });
+
   it("base.css：prefers-reduced-motion 禁用非必要动画", () => {
     const css = readStyle("base.css");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
@@ -49,7 +65,7 @@ describe("400px 渲染冒烟", () => {
     window.innerWidth = 400;
     window.location.hash = "#bootstrap=nonce-0123456789abcdef";
     useSessionStore.setState({ phase: "boot", launchSession: null, lockReason: null });
-    useUiStore.setState({ selectedConversationId: "conv-1" });
+    useUiStore.setState({ page: "workspace", selectedConversationId: "conv-1" });
     const { container } = render(<App />);
     await waitFor(() => {
       expect(screen.getByText("会话一")).toBeInTheDocument();

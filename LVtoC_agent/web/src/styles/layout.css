@@ -2,15 +2,50 @@
    400px 宽不横溢；窄屏侧栏/右栏转为覆盖层。 */
 
 .wb-app {
+  --wb-sidebar-width: 240px;
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: var(--wb-sidebar-width) minmax(0, 1fr);
   grid-template-rows: 100%;
   height: 100%;
   min-width: 0;
 }
 
+.wb-app[data-sidebar="closed"] {
+  --wb-sidebar-width: 52px;
+}
+
 .wb-app[data-right-pane="open"] {
-  grid-template-columns: 240px 1fr 5px var(--wb-right-width, 360px);
+  grid-template-columns: var(--wb-sidebar-width) minmax(0, 1fr) 5px var(--wb-right-width, 360px);
+}
+
+.wb-workspace,
+.wb-settings-page {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.wb-workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wb-workspace[hidden] {
+  display: none;
+}
+
+.wb-workspace > .wb-main {
+  flex: 1;
+}
+
+.wb-sidebar-collapsed {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
 }
 
 .wb-sidebar {
@@ -90,7 +125,22 @@
 @media (max-width: 880px) {
   .wb-app,
   .wb-app[data-right-pane="open"] {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-app[data-sidebar="closed"] {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+
+  /* 展开侧栏已脱离网格；显式回到第一列，避免 grid-column:2 生成隐式列。 */
+  .wb-workspace,
+  .wb-settings-page {
+    grid-column: 1;
+  }
+
+  .wb-app[data-sidebar="closed"] > .wb-workspace,
+  .wb-app[data-sidebar="closed"] > .wb-settings-page {
+    grid-column: 2;
   }
 
   .wb-sidebar {

@@ -1,4 +1,4 @@
-"""Launch the local LV Agent desktop application."""
+"""Source-tree wrapper for the local FastAPI + browser SPA workbench launcher."""
 
 from pathlib import Path
 import sys

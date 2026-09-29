@@ -14,7 +14,19 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
+from functools import wraps
 from dataclasses import dataclass
+from .model_settings import canonical_fields, chat_catalog, service_identity
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapped
+
 from typing import Any, Dict, List, Optional
 
 from .errors import WorkbenchError, WorkbenchErrorCode
@@ -49,8 +61,9 @@ class SettingsSnapshot:
     revision: int
     fields: Dict[str, Any]
     capabilities: Dict[str, bool]
-    provenance: List[Dict[str, str]]
+    provenance: List[Dict[str, Any]]
     has_secret: bool
+    catalog: Optional[Dict[str, Any]] = None
 
     def to_dto(self) -> Dict[str, Any]:
         return {
@@ -60,6 +73,7 @@ class SettingsSnapshot:
             "capabilities": dict(self.capabilities),
             "provenance": [dict(item) for item in self.provenance],
             "has_secret": self.has_secret,
+            "catalog": self.catalog,
         }
 
 
@@ -73,14 +87,18 @@ class SettingsService:
         secret_store: Optional[Any] = None,
         conversion_env: Optional[Dict[str, str]] = None,
     ) -> None:
+        self._lock = threading.RLock()
         self._store = store
         self._secret_store = secret_store
         # 环境来源映射：字段名 → 环境变量名；默认空，真实清单随转换侧
         # 适配落地（D5），不在本层猜测。
         self._conversion_env = dict(conversion_env or {})
+        # Bind migration before any provider update can occur.
+        self.get("chat")
 
     # -- 读 --------------------------------------------------------------------
 
+    @_serialized
     def get(self, scope: str) -> SettingsSnapshot:
         self._require_scope(scope)
         row = self._store.execute(
@@ -95,8 +113,14 @@ class SettingsService:
         if row is not None:
             revision = int(row[0])
             fields = dict(json.loads(row[1]))
-        provenance: List[Dict[str, str]] = []
-        for field in sorted(self._conversion_env):
+        persisted = dict(fields)
+        if scope == "chat":
+            fields = canonical_fields(fields)
+        provenance: List[Dict[str, Any]] = []
+        if scope == "chat":
+            provenance = [{"field": field, "source": "db" if field in persisted else "default",
+                           "name": "", "set": True} for field in sorted(fields)]
+        for field in sorted(self._conversion_env if scope == "conversion" else {}):
             name = self._conversion_env[field]
             provenance.append(
                 {
@@ -108,7 +132,10 @@ class SettingsService:
             )
         has_secret = False
         if scope == "chat" and self._secret_store is not None:
-            has_secret = self._secret_store.load(scope) is not None
+            migrate = getattr(self._secret_store, "migrate_legacy", None)
+            if callable(migrate):
+                migrate(service_identity(fields))
+            has_secret = self._secret_store.load(service_identity(fields)) is not None
         return SettingsSnapshot(
             scope=scope,
             revision=revision,
@@ -119,10 +146,20 @@ class SettingsService:
             },
             provenance=provenance,
             has_secret=has_secret,
+            catalog=chat_catalog() if scope == "chat" else None,
         )
+
+    @_serialized
+    def runtime_chat(self):
+        """Capture configuration and credential under the same identity lock."""
+        snapshot = self.get("chat")
+        key = self._secret_store.load(service_identity(snapshot.fields)) if self._secret_store is not None else None
+        return snapshot, key or ""
+
 
     # -- 写 --------------------------------------------------------------------
 
+    @_serialized
     def update(
         self, scope: str, expected_revision: int, fields: Dict[str, Any]
     ) -> SettingsSnapshot:
@@ -178,7 +215,7 @@ class SettingsService:
                         "设置不存在，expected revision 应为 0",
                         details={"expected": int(expected_revision)},
                     )
-                merged = cleaned
+                merged = canonical_fields(cleaned) if scope == "chat" else cleaned
                 new_revision = 1
             else:
                 current = int(row[0])
@@ -192,7 +229,10 @@ class SettingsService:
                         },
                     )
                 merged = dict(json.loads(row[1]))
-                merged.update(cleaned)
+                if scope == "chat":
+                    merged = canonical_fields(cleaned, canonical_fields(merged))
+                else:
+                    merged.update(cleaned)
                 new_revision = current + 1
             encoded = json.dumps(
                 merged, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -210,10 +250,15 @@ class SettingsService:
                 (scope, new_revision, encoded, utc_now_iso()),
             )
 
+        if scope == "chat" and self._secret_store is not None:
+            bind = getattr(self._secret_store, "ensure_legacy_binding", None)
+            if callable(bind):
+                bind(service_identity(self.get("chat").fields))
         self._store.transaction(_op)
         return self.get(scope)
 
-    def set_secret(self, scope: str, value: str) -> None:
+    @_serialized
+    def set_secret(self, scope: str, value: str, expected_revision: Optional[int] = None) -> None:
         """write-only 替换；值不落库、不进日志、不可读回。"""
 
         self._require_scope(scope)
@@ -227,9 +272,12 @@ class SettingsService:
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument, "secret 必须是非空字符串"
             )
-        self._secret_store.save(scope, value)
+        snapshot = self.get(scope)
+        self._check_secret_revision(snapshot, expected_revision)
+        self._secret_store.save(service_identity(snapshot.fields), value)
 
-    def clear_secret(self, scope: str) -> None:
+    @_serialized
+    def clear_secret(self, scope: str, expected_revision: Optional[int] = None) -> None:
         self._require_scope(scope)
         if scope != "chat" or self._secret_store is None:
             raise WorkbenchError(
@@ -237,7 +285,14 @@ class SettingsService:
                 "该 scope 暂不支持机密清除（capability=false）",
                 details={"scope": scope},
             )
-        self._secret_store.clear(scope)
+        snapshot = self.get(scope)
+        self._check_secret_revision(snapshot, expected_revision)
+        self._secret_store.clear(service_identity(snapshot.fields))
+
+    @staticmethod
+    def _check_secret_revision(snapshot, expected_revision):
+        if expected_revision is not None and expected_revision != snapshot.revision:
+            raise WorkbenchError(WorkbenchErrorCode.stale_revision, "设置已更新，请刷新后重试")
 
     # -- 内部 --------------------------------------------------------------------
 

@@ -92,7 +92,10 @@ class ScriptedClient:
 class ApiHarness:
     """一个 app + 一个已交换 token 的 httpx 客户端。"""
 
-    def __init__(self, db_path, *, peer=("127.0.0.1", 51000)):
+    def __init__(
+        self, db_path, *, peer=("127.0.0.1", 51000), assets_root=None,
+        exchange_immediately=True,
+    ):
         self.scheduler = FakeScheduler()
         self.service = WorkbenchService.open(
             db_path,
@@ -118,6 +121,7 @@ class ApiHarness:
             auth=self.auth,
             expected_host=HOST,
             service_origin=ORIGIN,
+            assets_root=assets_root,
         )
         self.app = asgi24
         self.nonce = self.auth.bootstrap_url(PORT).split("#bootstrap=", 1)[1]
@@ -126,6 +130,9 @@ class ApiHarness:
         # starlette TestClient（httpx.Client 子类，portal 线程驱动 ASGI
         # app），client= 直接落到 scope["client"]，保住 peer 校验语义。
         self.client = TestClient(self.app, base_url=ORIGIN, client=peer)
+        self.token = None
+        if not exchange_immediately:
+            return
         # 首次交换（unsafe 方法需同源 Origin），此后复用 bearer。
         response = self.client.post(
             "/api/v1/session/exchange",

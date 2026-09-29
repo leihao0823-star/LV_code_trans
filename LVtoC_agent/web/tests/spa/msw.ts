@@ -6,6 +6,7 @@
 
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
+import type { SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
 
 export const API = "/api/v1";
 
@@ -31,7 +32,57 @@ export function sseFrame(body: Record<string, unknown>): string {
   return "data: ".concat(JSON.stringify(body), "\r\n\r\n");
 }
 
+// Synthetic catalog intentionally differs from production: UI must consume the
+// server directory, not duplicate provider/model presets in TypeScript.
+export const SETTINGS_CATALOG: SettingsCatalogDto = {
+  providers: [
+    { name: "GLM", base_url: "https://a.example/v1", default_model: "a-reasoner", protocols: ["openai", "anthropic"] },
+    { name: "GPT", base_url: "https://b.example/v1", default_model: "b-chat", protocols: ["openai"] },
+  ],
+  models: [
+    { display_name: "A Reasoner", wire_id: "a-reasoner", provider: "GLM", supported_efforts: ["low", "high"], supports_thinking: true, supports_tools: true },
+    { display_name: "A Basic", wire_id: "a-basic", provider: "GLM", supported_efforts: [], supports_thinking: false, supports_tools: true },
+    { display_name: "B Chat", wire_id: "b-chat", provider: "GPT", supported_efforts: ["off"], supports_thinking: false, supports_tools: true },
+  ],
+  protocols: ["openai", "anthropic"], reasoning_efforts: ["off", "low", "medium", "high", "xhigh"],
+};
+
+export function chatSnapshot(): SettingsSnapshotDto {
+  return { scope: "chat", revision: 0, fields: { provider: "GLM", model: "a-reasoner", base_url: "https://a.example/v1", protocol: "openai", reasoning_effort: "high", thinking_enabled: true },
+    catalog: SETTINGS_CATALOG, capabilities: { secret_write: true }, provenance: [{ field: "model", source: "default", name: "", set: true }], has_secret: false };
+}
+
+export function settingsHandlers(): ReturnType<typeof http.get>[] {
+  let chat = chatSnapshot();
+  const identities = new Set<string>();
+  const identity = (): string => `${String(chat.fields["provider"])}:${new URL(String(chat.fields["base_url"])).origin}`;
+  const current = (): SettingsSnapshotDto => ({ ...chat, has_secret: identities.has(identity()) });
+  const conflict = (): Response => HttpResponse.json({ error: { code: "stale_revision", message: "设置已被修改", retryable: false, request_id: null } }, { status: 409 });
+  return [
+    http.get(`${API}/settings/chat`, () => HttpResponse.json(current())),
+    http.get(`${API}/settings/conversion`, () => HttpResponse.json({ scope: "conversion", revision: 0, fields: {}, catalog: null, capabilities: { secret_write: false }, provenance: [{ field: "model", source: "env", name: "LV_TRANS_AI_MODEL", set: true }], has_secret: false } satisfies SettingsSnapshotDto)),
+    http.patch(`${API}/settings/chat`, async ({ request }) => {
+      const body = await request.json() as SettingsUpdateRequest;
+      if (body.expected_revision !== chat.revision) return conflict();
+      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, ...body.fields } as SettingsSnapshotDto["fields"] };
+      return HttpResponse.json(current());
+    }),
+    http.put(`${API}/settings/chat/secret`, async ({ request }) => {
+      const body = await request.json() as { expected_revision?: number };
+      if (body.expected_revision !== chat.revision) return conflict();
+      identities.add(identity());
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.delete(`${API}/settings/chat/secret`, ({ request }) => {
+      if (Number(new URL(request.url).searchParams.get("expected_revision")) !== chat.revision) return conflict();
+      identities.delete(identity());
+      return new HttpResponse(null, { status: 204 });
+    }),
+  ];
+}
+
 export const handlers = [
+  ...settingsHandlers(),
   http.post("".concat(API, "/session/exchange"), async () =>
     HttpResponse.json({
       token: TOKEN,

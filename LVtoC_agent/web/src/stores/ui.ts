@@ -10,6 +10,7 @@ import { create } from "zustand";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type Density = "comfortable" | "compact";
+export type WorkbenchPage = "workspace" | "settings";
 
 interface UiPrefs {
   theme: ThemeMode;
@@ -20,6 +21,8 @@ interface UiPrefs {
 }
 
 interface UiStore extends UiPrefs {
+  page: WorkbenchPage;
+  setPage: (page: WorkbenchPage) => void;
   setTheme: (theme: ThemeMode) => void;
   setDensity: (density: Density) => void;
   toggleRightPane: (open?: boolean) => void;
@@ -96,6 +99,9 @@ export const useUiStore = create<UiStore>((set, get) => {
   savePrefs(initial);
   return {
     ...initial,
+    // 页面导航只保留在内存，重开工作台仍进入会话。
+    page: "workspace",
+    setPage: (page) => { set({ page }); },
     setTheme: (theme) => {
       set({ theme });
       savePrefs({ ...get(), theme });

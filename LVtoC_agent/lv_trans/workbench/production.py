@@ -7,13 +7,16 @@
 - 取消钩子：绑定 COM broker 的精确 cancel_event（普通取消绝不强停）；
 - secret store：settings 服务要求的 load/save/clear 适配器。
 
-本模块不 import fastapi/uvicorn/Tk——workbench 核心包在未安装 fastapi 的
-环境仍可导入；HTTP/Tk 侧由 launcher 负责。
+本模块不 import fastapi/uvicorn——workbench 核心包在未安装 fastapi 的
+环境仍可导入；HTTP 与 Windows native picker 由 launcher 负责。
 """
 
 from __future__ import annotations
 
 import os
+import json
+import hashlib
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -21,13 +24,11 @@ from ..desktop.action_policy import DesktopActionPolicy
 from ..desktop_client import (
     CompatibleChatClient,
     ModelSettings,
-    canonical_provider_base_url,
-    model_provider_preset,
 )
 from ..desktop_secrets import protect_secret, unprotect_secret
 from ..desktop_tools import DesktopToolRegistry
 from .execution import CancelHooks, ToolExecutionContext
-from .picker import PickerRequest
+from .model_settings import canonical_fields
 
 # UI 显式动作 → registry Agent 模式：convert = 本轮显式转换（edit 语义，
 # 需本轮明确要求）；未指定动作维持默认 AUTO（与旧链默认一致）。
@@ -43,15 +44,72 @@ class DpapiSecretStore:
 
     def __init__(self, base_dir: Path) -> None:
         self._base = Path(base_dir)
+        self._lock = threading.RLock()
+        self._legacy_identity = None
 
-    def _path(self, scope: str) -> Path:
-        return self._base / "workbench-{}-secret.bin".format(scope)
+    def _path(self, identity: str) -> Path:
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return self._base / "workbench-chat-{}.bin".format(digest)
+
+    def migrate_legacy(self, identity: str) -> None:
+        """Retain the original blob; persist its original binding before importing.
+
+        Pending markers survive failures/restarts, so a later provider switch can
+        never rebind the old credential. Completed markers prevent resurrection.
+        """
+        with self._lock:
+            marker = self._base / "workbench-chat-secret-migration.json"
+            legacy = self._base / "workbench-chat-secret.bin"
+            if self._legacy_identity is None:
+                self._legacy_identity = identity
+            try:
+                if marker.exists():
+                    state = json.loads(marker.read_text(encoding="utf-8"))
+                    if state["status"] == "complete":
+                        return
+                    bound = state["identity"]
+                else:
+                    if not legacy.exists():
+                        return
+                    bound = self._legacy_identity
+                    self._write_marker(marker, {"identity": bound, "status": "pending"})
+                # Never overwrite an existing scoped credential, including a
+                # deliberately cleared/corrupt entry. The original remains intact.
+                if not self._path(bound).exists():
+                    value = unprotect_secret(legacy.read_text(encoding="utf-8"))
+                    if not value:
+                        return
+                    self.save(bound, value)
+                self._write_marker(marker, {"identity": bound, "status": "complete"})
+            except Exception:
+                # Failed migration is retried against the same pending identity.
+                return
+
+    def ensure_legacy_binding(self, identity: str) -> None:
+        self.migrate_legacy(identity)
+        if not (self._base / "workbench-chat-secret.bin").exists():
+            return
+        try:
+            marker = self._base / "workbench-chat-secret-migration.json"
+            state = json.loads(marker.read_text(encoding="utf-8"))
+            if state["status"] not in ("pending", "complete") or not isinstance(state["identity"], str):
+                raise ValueError("invalid migration marker")
+        except Exception:
+            from .errors import WorkbenchError, WorkbenchErrorCode
+            raise WorkbenchError(WorkbenchErrorCode.internal,
+                                 "无法保存旧凭据的服务绑定，请重试设置更新") from None
+
+    @staticmethod
+    def _write_marker(path: Path, state: Dict[str, str]) -> None:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(str(temporary), str(path))
 
     def load(self, scope: str) -> Optional[str]:
         path = self._path(scope)
         try:
             encoded = path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeError):
             return None
         try:
             # protect/unprotect 以 base64 文本往返（desktop_secrets 契约）。
@@ -68,10 +126,8 @@ class DpapiSecretStore:
         os.replace(str(temporary), str(path))
 
     def clear(self, scope: str) -> None:
-        try:
-            self._path(scope).unlink()
-        except OSError:
-            pass
+        # A tombstone preserves files and prevents legacy re-import after clear.
+        self.save(scope, "")
 
 
 def build_model_settings(
@@ -79,20 +135,14 @@ def build_model_settings(
 ) -> ModelSettings:
     """workbench chat 设置 → ModelSettings；不读旧 settings.json。"""
 
+    fields = canonical_fields(chat_fields)
     settings = ModelSettings()
-    provider = str(chat_fields.get("provider") or settings.provider)
-    base_url = str(chat_fields.get("base_url") or settings.base_url)
-    preset = model_provider_preset(provider, base_url)
-    settings.provider = preset.name
-    settings.base_url = canonical_provider_base_url(preset.name, base_url)
-    if chat_fields.get("model"):
-        settings.model = str(chat_fields["model"])
-    if chat_fields.get("protocol"):
-        settings.api_protocol = str(chat_fields["protocol"])
-    if chat_fields.get("reasoning_effort"):
-        settings.reasoning_effort = str(chat_fields["reasoning_effort"])
-    if "thinking_enabled" in chat_fields:
-        settings.thinking_enabled = bool(chat_fields["thinking_enabled"])
+    settings.provider = fields["provider"]
+    settings.base_url = fields["base_url"]
+    settings.model = fields["model"]
+    settings.api_protocol = fields["protocol"]
+    settings.reasoning_effort = fields["reasoning_effort"]
+    settings.thinking_enabled = fields["thinking_enabled"]
     settings.api_key = str(api_key or "")
     return settings
 
@@ -183,11 +233,7 @@ def make_client_factory(
     """client 工厂：每次 run 重读 chat 设置（变更即时生效，无需重启）。"""
 
     def factory() -> CompatibleChatClient:
-        snapshot = settings_reader().get("chat")
-        api_key = ""
-        load = getattr(secret_store, "load", None)
-        if callable(load):
-            api_key = load("chat") or ""
+        snapshot, api_key = settings_reader().runtime_chat()
         return CompatibleChatClient(
             build_model_settings(dict(snapshot.fields), api_key)
         )
@@ -205,25 +251,3 @@ def make_hooks_factory(com_broker: Any) -> Callable[[Any], CancelHooks]:
         )
 
     return hooks_factory
-
-
-def make_tk_dialog_runner(root: Any) -> Callable[[PickerRequest], Optional[str]]:
-    """最小隐藏 Tk root 的 native 文件/目录选择；只能在主线程调用。"""
-
-    from tkinter import filedialog
-
-    def runner(request: PickerRequest) -> Optional[str]:
-        title = (
-            "选择 LabVIEW VI 文件"
-            if request.kind == "file"
-            else "选择 LabVIEW VI 文件夹"
-        )
-        if request.kind == "file":
-            return filedialog.askopenfilename(
-                parent=root,
-                title=title,
-                filetypes=[("LabVIEW VI", "*.vi"), ("所有文件", "*.*")],
-            ) or None
-        return filedialog.askdirectory(parent=root, title=title) or None
-
-    return runner

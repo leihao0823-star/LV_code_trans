@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 import json
+import runpy
 import shutil
 import sys
 import threading
@@ -440,7 +441,7 @@ def test_build_model_settings_maps_chat_fields():
     settings = build_model_settings(
         {
             "provider": "GLM",
-            "base_url": "https://api.example.cn/",
+            "base_url": "http://localhost:8123/v1/",
             "model": "glm-5.3",
             "protocol": "anthropic",
             "reasoning_effort": "high",
@@ -456,12 +457,19 @@ def test_build_model_settings_maps_chat_fields():
     assert settings.provider and settings.base_url  # 经 preset 规范化非空
 
 
-def test_dpapi_secret_store_roundtrip_and_corruption(tmp_path):
+def test_dpapi_secret_store_roundtrip_and_corruption(tmp_path, monkeypatch):
+    from lv_trans.workbench import production
+    def decrypt(value):
+        if not value.startswith("encrypted:"):
+            raise ValueError("invalid ciphertext")
+        return value[len("encrypted:"):]
+    monkeypatch.setattr(production, "protect_secret", lambda value: "encrypted:" + value)
+    monkeypatch.setattr(production, "unprotect_secret", decrypt)
     store = DpapiSecretStore(tmp_path)
     assert store.load("chat") is None
     store.save("chat", "plain-secret")
     assert store.load("chat") == "plain-secret"
-    blob = tmp_path / "workbench-chat-secret.bin"
+    blob = store._path("chat")
     blob.write_text("corrupt-not-base64!", encoding="utf-8")
     assert store.load("chat") is None  # 损坏按无凭据处理，不抛异常
     store.clear("chat")
@@ -549,9 +557,21 @@ def _quiet_runtime(monkeypatch):
 def _assets_dir(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
+    (assets / "assets" / "chunks").mkdir(parents=True)
     (assets / "index.html").write_text(
-        "<html>workbench-fixture</html>", encoding="utf-8"
+        '<html><head><link rel="stylesheet" href="/assets/index-a1.css">'
+        '<link rel="icon" href="/favicon.svg"></head><body>workbench-fixture'
+        '<script type="module" src="/assets/index-b2.js"></script></body></html>',
+        encoding="utf-8",
     )
+    for name, content in {
+        "assets/index-a1.css": "body { color: black; }",
+        "assets/index-b2.js": 'import("./chunks/lazy-c3.js");',
+        "assets/chunks/lazy-c3.js": "export const loaded = true;",
+        "favicon.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    }.items():
+        (assets / name).write_text(content, encoding="utf-8")
+    (assets / "og.png").write_bytes(b"\x89PNG\r\n\x1a\nfixture")
     return assets
 
 
@@ -663,19 +683,31 @@ def _run_launcher_until_ready(tmp_path, monkeypatch, *, legacy_fixture=None):
     )
     thread.start()
     deadline = time.monotonic() + START_TIMEOUT
-    while time.monotonic() < deadline:
-        if (
-            launcher.port is not None
-            and launcher.server is not None
-            and launcher.server.started
-            and opened.get("url")
-        ):
-            return launcher, thread, result, opened
-        assert thread.is_alive(), "launcher 线程提前退出：{}".format(
-            launcher._stderr.getvalue()
-        )
-        time.sleep(0.05)
-    raise AssertionError("HTTP 服务未在 {} 秒内就绪".format(START_TIMEOUT))
+    try:
+        while time.monotonic() < deadline:
+            if (
+                launcher.port is not None
+                and launcher.server is not None
+                and launcher.server.started
+                and opened.get("url")
+            ):
+                return launcher, thread, result, opened
+            assert thread.is_alive(), "launcher 线程提前退出：{}".format(
+                launcher._stderr.getvalue()
+            )
+            time.sleep(0.05)
+        raise AssertionError("HTTP 服务未在 {} 秒内就绪".format(START_TIMEOUT))
+    except BaseException:
+        _stop_launcher(launcher, thread)
+        raise
+
+
+def _stop_launcher(launcher, thread):
+    # 即便前面的 HTTP/assert 失败，也让 owner thread 执行正常 teardown。
+    if launcher.server is not None:
+        launcher.server.should_exit = True
+    thread.join(timeout=JOIN_TIMEOUT)
+    assert not thread.is_alive(), launcher._stderr.getvalue()
 
 
 def _origin_headers(origin, token=None):
@@ -694,13 +726,27 @@ def test_offline_start_bootstrap_serve_and_thread_recycling(
     port = launcher.port
     origin = "http://127.0.0.1:{}".format(port)
     url = opened["url"]
-    assert url.startswith("http://127.0.0.1:{}/#bootstrap=".format(port))
-    nonce = url.split("#bootstrap=", 1)[1]
     try:
-        with httpx.Client(timeout=10) as client:
+        assert url.startswith("http://127.0.0.1:{}/#bootstrap=".format(port))
+        nonce = url.split("#bootstrap=", 1)[1]
+        with httpx.Client(timeout=10, trust_env=False) as client:
             health = client.get(origin + "/api/v1/health")
             assert health.status_code == 200
             assert health.json()["status"] == "ok"
+
+            # 浏览器必须先匿名加载真正的 Vite 入口与所有静态依赖，才可能 exchange。
+            for path in (
+                "/", "/index.html", "/assets/index-b2.js", "/assets/index-a1.css",
+                "/assets/chunks/lazy-c3.js", "/favicon.svg", "/og.png",
+            ):
+                response = client.get(origin + path)
+                assert response.status_code == 200, (path, response.text)
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers["Content-Security-Policy"]
+                assert response.headers["Referrer-Policy"] == "no-referrer"
+                assert response.headers["X-Content-Type-Options"] == "nosniff"
+                assert nonce not in response.text
+            assert client.get(origin + "/api/v1/conversations").status_code == 401
 
             exchange = client.post(
                 origin + "/api/v1/session/exchange",
@@ -710,12 +756,15 @@ def test_offline_start_bootstrap_serve_and_thread_recycling(
             assert exchange.status_code == 200, exchange.text
             token = exchange.json()["token"]
 
-            # 无 bearer 的静态请求被拒；带 bearer 才能拿到 SPA index
-            unauth = client.get(origin + "/")
-            assert unauth.status_code == 401
-            index = client.get(origin + "/", headers=_origin_headers(origin, token))
-            assert index.status_code == 200
-            assert "workbench-fixture" in index.text
+            listed = client.get(
+                origin + "/api/v1/conversations", headers=_origin_headers(origin, token)
+            )
+            assert listed.status_code == 200
+            reused = client.post(
+                origin + "/api/v1/session/exchange", json={"nonce": nonce},
+                headers={"Origin": origin},
+            )
+            assert reused.status_code == 401
 
             shutdown = client.post(
                 origin + "/api/v1/lifecycle/shutdown",
@@ -725,7 +774,7 @@ def test_offline_start_bootstrap_serve_and_thread_recycling(
             assert shutdown.status_code == 200, shutdown.text
             assert shutdown.json()["shutdown"] is True
     finally:
-        thread.join(timeout=JOIN_TIMEOUT)
+        _stop_launcher(launcher, thread)
     assert not thread.is_alive()
     assert result["code"] == launcher_mod.EXIT_OK
     # 线程回收：uvicorn 线程与 scheduler worker 都必须结束
@@ -754,7 +803,7 @@ def test_legacy_conversations_visible_after_migration(tmp_path, monkeypatch):
     origin = "http://127.0.0.1:{}".format(port)
     nonce = opened["url"].split("#bootstrap=", 1)[1]
     try:
-        with httpx.Client(timeout=10) as client:
+        with httpx.Client(timeout=10, trust_env=False) as client:
             exchange = client.post(
                 origin + "/api/v1/session/exchange",
                 json={"nonce": nonce},
@@ -778,9 +827,308 @@ def test_legacy_conversations_visible_after_migration(tmp_path, monkeypatch):
                 headers=_origin_headers(origin, token),
             )
     finally:
-        thread.join(timeout=JOIN_TIMEOUT)
+        _stop_launcher(launcher, thread)
     assert result["code"] == launcher_mod.EXIT_OK
     # 迁移备份保留在数据目录（§5.3）
     backups = list(Path(launcher.data_dir).glob("conversations.pre-import.*"))
     assert backups, "迁移备份缺失"
     assert json.loads(backups[0].read_text(encoding="utf-8"))
+
+
+class FakeNativeRunner:
+    def __init__(self):
+        self.owner = threading.get_ident()
+        self.closed = False
+
+    def __call__(self, request):
+        assert threading.get_ident() == self.owner
+        return None
+
+    def close(self):
+        assert threading.get_ident() == self.owner
+        self.closed = True
+
+
+def _native_launcher(tmp_path, monkeypatch, runner):
+    _quiet_runtime(monkeypatch)
+    monkeypatch.setattr(
+        "lv_trans.workbench.windows_picker.WindowsDialogRunner", lambda: runner
+    )
+    return launcher_mod.WorkbenchLauncher(
+        data_dir=tmp_path / "data", assets_root=str(_assets_dir(tmp_path)),
+        stderr=io.StringIO(),
+    )
+
+
+def _assert_launcher_released(launcher):
+    if launcher.scheduler is not None:
+        assert all(not worker.is_alive() for worker in launcher.scheduler._workers)
+    if launcher.server_thread is not None:
+        assert not launcher.server_thread.is_alive()
+    if launcher._socket is not None:
+        assert launcher._socket.fileno() == -1
+    relock = SingleInstanceLock(launcher.data_dir / "workbench.lock")
+    assert relock.acquire()
+    relock.release()
+
+
+def test_default_native_runner_owned_and_no_tk(tmp_path, monkeypatch):
+    runner = FakeNativeRunner()
+    launcher = _native_launcher(tmp_path, monkeypatch, runner)
+    monkeypatch.setitem(sys.modules, "tkinter", None)
+
+    def serve(session):
+        assert launcher.service.picker._runner is runner
+        return launcher_mod.EXIT_OK
+
+    monkeypatch.setattr(launcher, "_serve", serve)
+    assert launcher.start() == launcher_mod.EXIT_OK, launcher._stderr.getvalue()
+    assert runner.closed
+    assert launcher.service._store._connection is None
+    _assert_launcher_released(launcher)
+
+
+def test_injected_runner_is_not_owned(tmp_path, monkeypatch):
+    runner = FakeNativeRunner()
+    launcher = _native_launcher(tmp_path, monkeypatch, None)
+    launcher._dialog_runner = runner
+    monkeypatch.setattr(launcher, "_serve", lambda session: launcher_mod.EXIT_OK)
+    assert launcher.start() == launcher_mod.EXIT_OK
+    assert launcher._picker_runtime is None
+    assert not runner.closed
+    _assert_launcher_released(launcher)
+
+
+def test_native_init_failure_exits_before_http(tmp_path, monkeypatch):
+    launcher = _native_launcher(tmp_path, monkeypatch, None)
+
+    def fail_init():
+        raise RuntimeError("STA apartment conflict")
+
+    monkeypatch.setattr(
+        "lv_trans.workbench.windows_picker.WindowsDialogRunner", fail_init
+    )
+    monkeypatch.setattr(launcher, "_serve", lambda session: pytest.fail("HTTP started"))
+    assert launcher.start() == launcher_mod.EXIT_ERROR
+    assert "STA" in launcher._stderr.getvalue()
+    assert "pywin32" in launcher._stderr.getvalue()
+    assert launcher.service is None and launcher.scheduler is None
+    _assert_launcher_released(launcher)
+
+
+@pytest.mark.parametrize("failure", ["broker", "scheduler", "secret", "app", "config", "server", "thread"])
+def test_assembly_failure_releases_native_and_resources(tmp_path, monkeypatch, failure):
+    runner = FakeNativeRunner()
+    launcher = _native_launcher(tmp_path, monkeypatch, runner)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected {} failure".format(failure))
+
+    targets = {
+        "broker": "lv_trans.concurrency.ComExtractionBroker",
+        "scheduler": "lv_trans.desktop.controller.DesktopRequestScheduler",
+        "secret": "lv_trans.workbench.production.DpapiSecretStore",
+        "app": "lv_trans.workbench.api.app.create_app",
+        "config": "uvicorn.Config",
+        "server": "uvicorn.Server",
+    }
+    if failure == "thread":
+        original_start = threading.Thread.start
+
+        def start(thread):
+            if thread.name == "lvagent-workbench-http":
+                fail()
+            return original_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+    else:
+        monkeypatch.setattr(targets[failure], fail)
+    assert launcher.start() == launcher_mod.EXIT_ERROR
+    assert "injected {} failure".format(failure) in launcher._stderr.getvalue()
+    assert runner.closed
+    if launcher.service is not None:
+        assert launcher.service._store._connection is None
+    _assert_launcher_released(launcher)
+
+
+def test_partial_service_open_failure_closes_internal_store(tmp_path, monkeypatch):
+    from lv_trans.workbench import service as service_mod
+
+    stores = []
+    real_store = service_mod.WorkbenchStore
+
+    class CapturedStore(real_store):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            stores.append(self)
+
+    def fail(*args):
+        raise RuntimeError("stale run recovery failed")
+
+    runner = FakeNativeRunner()
+    launcher = _native_launcher(tmp_path, monkeypatch, runner)
+    monkeypatch.setattr(service_mod, "WorkbenchStore", CapturedStore)
+    monkeypatch.setattr(service_mod.RunRepository, "interrupt_stale_runs", fail)
+    assert launcher.start() == launcher_mod.EXIT_ERROR
+    assert launcher.service is None
+    assert stores and all(store._connection is None for store in stores)
+    assert runner.closed
+    _assert_launcher_released(launcher)
+
+
+@pytest.mark.parametrize("external_scheduler", [False, True])
+def test_service_partial_open_cleans_only_owned_scheduler(
+    tmp_path, monkeypatch, external_scheduler
+):
+    from lv_trans.workbench import service as service_mod
+
+    scheduler = FakeScheduler()
+    closed = []
+    monkeypatch.setattr(scheduler, "close", lambda **kwargs: closed.append(kwargs))
+    monkeypatch.setattr(
+        "lv_trans.desktop.controller.DesktopRequestScheduler", lambda **kwargs: scheduler
+    )
+
+    def fail(*args):
+        raise RuntimeError("partial facade construction")
+
+    monkeypatch.setattr(service_mod.RunRepository, "interrupt_stale_runs", fail)
+    with pytest.raises(RuntimeError, match="partial facade construction"):
+        WorkbenchService.open(
+            tmp_path / "partial.db", launch_session="partial",
+            scheduler_factory=(lambda: scheduler) if external_scheduler else None,
+        )
+    assert closed == ([] if external_scheduler else [{"wait": True}])
+
+
+def test_partial_open_preserves_original_error_when_cleanup_fails(tmp_path, monkeypatch, caplog):
+    from lv_trans.workbench import service as service_mod
+
+    stores = []
+    real_store = service_mod.WorkbenchStore
+
+    class CapturedStore(real_store):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            stores.append(self)
+
+    scheduler = FakeScheduler()
+
+    def fail_close(**kwargs):
+        raise RuntimeError("scheduler cleanup failed")
+
+    def fail_recovery(*args):
+        raise ValueError("original recovery failed")
+
+    monkeypatch.setattr(service_mod, "WorkbenchStore", CapturedStore)
+    monkeypatch.setattr(scheduler, "close", fail_close)
+    monkeypatch.setattr("lv_trans.desktop.controller.DesktopRequestScheduler", lambda **kwargs: scheduler)
+    monkeypatch.setattr(service_mod.RunRepository, "interrupt_stale_runs", fail_recovery)
+    with pytest.raises(ValueError, match="original recovery failed"):
+        WorkbenchService.open(tmp_path / "cleanup.db", launch_session="cleanup")
+    assert stores and all(store._connection is None for store in stores)
+    assert "scheduler cleanup failed" in caplog.text
+
+
+@pytest.mark.parametrize("broken", [
+    None, "service", "picker", "hub", "http", "scheduler", "broker",
+    "service-close", "store", "native",
+])
+def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, broken):
+    events = []
+    runner = FakeNativeRunner()
+    launcher = _native_launcher(tmp_path, monkeypatch, runner)
+
+    def action(name):
+        def call(*args, **kwargs):
+            events.append(name)
+            if name == broken:
+                raise RuntimeError(name + " close failed")
+        return call
+
+    class Server:
+        @property
+        def should_exit(self):
+            return False
+
+        @should_exit.setter
+        def should_exit(self, value):
+            action("http")()
+
+    def serve(session):
+        # Real service assembly is released first, then instrument only teardown.
+        launcher.service.close()
+        launcher.scheduler.close(wait=True)
+        launcher.com_broker.close(wait=True)
+        launcher.service = SimpleNamespace(
+            shutdown=action("service"), picker=SimpleNamespace(close=action("picker")),
+            _hub=SimpleNamespace(close_all=action("hub")), close=action("service-close"),
+            _store=SimpleNamespace(close=action("store")),
+        )
+        launcher.server = Server()
+        launcher.scheduler = SimpleNamespace(close=action("scheduler"))
+        launcher.com_broker = SimpleNamespace(close=action("broker"))
+        launcher._picker_runtime = SimpleNamespace(close=action("native"))
+        return launcher_mod.EXIT_OK
+
+    original_release = SingleInstanceLock.release
+
+    def release(lock):
+        events.append("lock")
+        return original_release(lock)
+
+    monkeypatch.setattr(launcher, "_serve", serve)
+    monkeypatch.setattr(SingleInstanceLock, "release", release)
+    code = launcher.start()
+    assert code == (launcher_mod.EXIT_ERROR if broken else launcher_mod.EXIT_OK)
+    assert events == [
+        "service", "picker", "hub", "http", "scheduler", "broker",
+        "service-close", "store", "native", "lock",
+    ]
+
+
+def test_source_entry_forwards_only_to_launcher(monkeypatch):
+    calls = []
+    monkeypatch.setattr(launcher_mod, "main", lambda: calls.append("main"))
+    original_path = list(sys.path)
+    try:
+        runpy.run_path(
+            str(Path(__file__).resolve().parents[1] / "scripts" / "run_desktop_agent.py"),
+            run_name="__main__",
+        )
+    finally:
+        sys.path[:] = original_path
+    assert calls == ["main"]
+
+
+def test_console_and_all_bat_branches_share_launcher():
+    root = Path(__file__).resolve().parents[1]
+    project = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'lv-agent-desktop = "lv_trans.workbench.launcher:main"' in project
+    bat = (root / "run_lv_agent.bat").read_text(encoding="utf-8")
+    probes = [line for line in bat.splitlines() if ' -c "' in line]
+    assert len(probes) == 3
+    for line in probes:
+        assert all(name in line for name in ("pythoncom", "win32com.client", "fastapi", "uvicorn"))
+        assert "-32" in line or "struct.calcsize('P') == 4" in line
+    branches = [line.strip() for line in bat.splitlines() if " -B " in line]
+    assert branches == [
+        '".venv\\Scripts\\python.exe" -B scripts\\run_desktop_agent.py',
+        'py -%%V-32 -B scripts\\run_desktop_agent.py',
+        'python -B scripts\\run_desktop_agent.py',
+    ]
+    assert bat.count("goto :finish") == 3
+    assert "tkinter" not in bat.lower()
+
+
+@pytest.mark.parametrize("code", [0, 2, 3, 4])
+def test_main_exit_code_contract(monkeypatch, code):
+    monkeypatch.setattr(
+        launcher_mod, "WorkbenchLauncher", lambda: SimpleNamespace(start=lambda: code)
+    )
+    if code:
+        with pytest.raises(SystemExit) as error:
+            launcher_mod.main()
+        assert error.value.code == code
+    else:
+        assert launcher_mod.main() is None

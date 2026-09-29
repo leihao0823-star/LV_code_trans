@@ -19,8 +19,8 @@
 
 ## Skills 与执行边界
 
-- [架构工作流](.claude/skills/project-architecture-workflow/SKILL.md)：源码阅读、分析、修改及文档同步。
-- [提交准备](.claude/skills/prepare-project-commit/SKILL.md)：优先阅读更新记录，检查实际变更、测试和暂存范围。
+- [架构工作流](../.claude/skills/project-architecture-workflow/SKILL.md)：源码阅读、分析、修改及文档同步。
+- [提交准备](../.claude/skills/prepare-project-commit/SKILL.md)：优先阅读更新记录，检查实际变更、测试和暂存范围。
 - [CLAUDE.md](CLAUDE.md) 是 Claude Code 原生规则入口。当前未创建或启用自动检查 Hook；规范和 Skills 需要执行者遵守，不构成对所有终端、IDE 或其他客户端的技术拦截。
 
 ## 测试与脚本文件

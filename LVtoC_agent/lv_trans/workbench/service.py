@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -196,54 +198,78 @@ class WorkbenchService:
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument, "必须提供 launch session 标识"
             )
-        store = WorkbenchStore(db_path)
-        conversations = ConversationRepository(store)
-        runs = RunRepository(store)
-        hub = CommittedEventHub()
-        committer = RunCommitter(runs, hub)
-        approvals = ApprovalService(launch_session=launch_session)
-        path_validator = validator or PathValidator()
-        grants = GrantService(
-            launch_session=launch_session, validator=path_validator
-        )
-        picker = NativePickerService(
-            dialog_runner or _refuse_dialog_runner,
-            grants=grants,
-            launch_session=launch_session,
-            validator=path_validator,
-        )
-        scheduler = (
-            scheduler_factory
-            or (lambda: DesktopRequestScheduler(max_concurrent=3))
-        )()
-        engine = ExecutionEngine(
-            run_committer=committer,
-            run_repository=runs,
-            conversations=conversations,
-            approvals=approvals,
-            scheduler=scheduler,
-            client_factory=client_factory or _missing_client_factory,
-            registry_factory=registry_factory or _missing_registry_factory,
-            hooks_factory=hooks_factory,
-        )
-        # §4.1：重启后发现的 queued/非终态 run 一律标 interrupted，不自动重跑。
-        interrupted = tuple(runs.interrupt_stale_runs())
-        return cls(
-            store=store,
-            conversations=conversations,
-            runs=runs,
-            run_committer=committer,
-            hub=hub,
-            approvals=approvals,
-            grants=grants,
-            picker=picker,
-            engine=engine,
-            launch_session=launch_session,
-            interrupted_runs=interrupted,
-            settings=SettingsService(
-                store, secret_store=secret_store, conversion_env=conversion_env
-            ),
-        )
+        # 未返回 facade 前，launcher 无法访问内部 store；装配失败须在这里回收。
+        # 外部 scheduler_factory 的资源仍归调用方，不在失败路径夺取其所有权。
+        with ExitStack() as cleanup:
+            def register_cleanup(callback: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+                def release(exc_type: Any, exc: Any, traceback: Any) -> None:
+                    try:
+                        callback(*args, **kwargs)
+                    except Exception:
+                        if exc is None:
+                            raise
+                        # 保留装配原始异常，同时记录回收失败；后续资源仍继续释放。
+                        logging.getLogger(__name__).exception("WorkbenchService.open cleanup failed")
+                cleanup.push(release)
+
+            store = WorkbenchStore(db_path)
+            register_cleanup(store.close)
+            conversations = ConversationRepository(store)
+            runs = RunRepository(store)
+            hub = CommittedEventHub()
+            committer = RunCommitter(runs, hub)
+            approvals = ApprovalService(launch_session=launch_session)
+            register_cleanup(approvals.release_all, "shutdown")
+            path_validator = validator or PathValidator()
+            grants = GrantService(
+                launch_session=launch_session, validator=path_validator
+            )
+            picker = NativePickerService(
+                dialog_runner or _refuse_dialog_runner,
+                grants=grants,
+                launch_session=launch_session,
+                validator=path_validator,
+            )
+            register_cleanup(picker.close)
+            scheduler = (
+                scheduler_factory
+                or (lambda: DesktopRequestScheduler(max_concurrent=3))
+            )()
+            if scheduler_factory is None:
+                register_cleanup(scheduler.close, wait=True)
+            engine = ExecutionEngine(
+                run_committer=committer,
+                run_repository=runs,
+                conversations=conversations,
+                approvals=approvals,
+                scheduler=scheduler,
+                client_factory=client_factory or _missing_client_factory,
+                registry_factory=registry_factory or _missing_registry_factory,
+                hooks_factory=hooks_factory,
+            )
+            # 尚未发布的 engine 没有 run/worker；不能调用 shutdown，因为它
+            # 会 close 注入的 scheduler。picker/审批/store 与自建 scheduler
+            # 已分别注册清理，engine 本身只持内存状态。
+            # §4.1：重启后发现的 queued/非终态 run 标 interrupted，不自动重跑。
+            interrupted = tuple(runs.interrupt_stale_runs())
+            service = cls(
+                store=store,
+                conversations=conversations,
+                runs=runs,
+                run_committer=committer,
+                hub=hub,
+                approvals=approvals,
+                grants=grants,
+                picker=picker,
+                engine=engine,
+                launch_session=launch_session,
+                interrupted_runs=interrupted,
+                settings=SettingsService(
+                    store, secret_store=secret_store, conversion_env=conversion_env
+                ),
+            )
+            cleanup.pop_all()
+            return service
 
     # -- 会话 ------------------------------------------------------------------
 
@@ -591,11 +617,11 @@ class WorkbenchService:
     ) -> SettingsSnapshot:
         return self.settings.update(scope, expected_revision, fields)
 
-    def set_settings_secret(self, scope: str, value: str) -> None:
-        self.settings.set_secret(scope, value)
+    def set_settings_secret(self, scope: str, value: str, expected_revision: Optional[int] = None) -> None:
+        self.settings.set_secret(scope, value, expected_revision)
 
-    def clear_settings_secret(self, scope: str) -> None:
-        self.settings.clear_secret(scope)
+    def clear_settings_secret(self, scope: str, expected_revision: Optional[int] = None) -> None:
+        self.settings.clear_secret(scope, expected_revision)
 
     def shutdown(self, *, wait_timeout: float = 10.0) -> ShutdownSummary:
         if self._closed:

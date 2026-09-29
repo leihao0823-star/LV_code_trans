@@ -2,7 +2,7 @@
 
 调用方只提交 kind/purpose/conversation，不提交任意本地 path；主线程
 ``serve_one()`` 按队列弹出请求并调用注入的 dialog runner（D2 为 fake，
-D5 接最小 Tk root 的 native filedialog），后端负责 canonical path、类型
+生产接 Windows 原生 STA runner），后端负责 canonical path、类型
 与存在性校验并签发单次 grant。关闭服务时未处理请求立即以 picker_closed
 释放，不挂住调用方。
 """

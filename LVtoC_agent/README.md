@@ -5,6 +5,23 @@
 
 LabVIEW VI → Python/C 自动转换框架（基于 NI vi_advisor）。
 
+当前 Python 包版本 **0.3.0**，D6 单链收口与**离线发布验收已通过**（未提交、未发布）。
+旧 Web 链已删除，官方 npm 源更新 lock 并安装；本轮 contracts 两次生成字节一致且 check
+通过，typecheck/lint/build 通过，Vitest 8 文件 43 用例全过。Python 3.10.8-32 依赖已就绪：
+定向 59 passed，全量 1309 passed / 2 skipped / 4 warnings（两个 skip 为缺 MSVC x64）。
+获明确目录授权后，`web/dist-spa/` 已同步到包内 `webassets`，279 文件只读检查一致，重复
+同步的字节/文件集合/mtime 不变。资产脚本 `--check` 退出码为一致 0、差异 1、缺构建 2。
+wheel/sdist 及从 sdist 重建 wheel 均通过资产逐字节检查；仓库外独立 32 位 venv 安装及
+无 Node PATH 的导入、资产定位、CLI 检查通过。验收归档位于
+`output/D6-release-20260926-004804/final/`（不是已发布的发行版；包内 README 为构建时快照）。
+Python 3.8.0-64 资产回归 26 passed（0.34 秒），无 FastAPI 环境的 CLI `--help` 正常。
+真实 LVAgent APPDATA 迁移、COM/远端模型端到端与真实 VI 行为等价仍未验证。
+当前进度和实际验证见[开发交接](docs/项目架构文档/前后端工作台开发交接.md)。
+
+2026-09-27 后续修复：SPA 冷启动 401 与生产隐藏 Tk runtime 已修正（详见下文桌面启动与
+开发交接 §7.14）。上述 D6 包与测试数字是历史验收快照，不包含这次 Python 修复；本批没有
+重建前端或重新打包，最新测试与未验证边界见项目更新记录。
+
 ## 快速开始
 
 ```bash
@@ -49,7 +66,7 @@ python scripts/c_coverage_report.py
 | 路径 | 说明 |
 |------|------|
 | `lv_trans/` | Python 转换框架（按功能分子包；`workbench/` 为 D5 起的桌面工作台后端与 launcher） |
-| `web/` | 前端工程：工作台 SPA（`src/`，构建产物入包 `lv_trans/workbench/webassets/`）与旧 Next 聊天链并存 |
+| `web/` | 唯一 React/Vite 工作台 SPA（`src/`）；构建输出 `dist-spa/`，发布时需另同步至 `lv_trans/workbench/webassets/`；见 [Web README](web/README.md) |
 | `config/` | AI 等运行时配置 |
 | `docs/` | 架构与路线图文档 |
 | `examples/` | 参考代码样例 |
@@ -95,14 +112,33 @@ lv-agent-desktop
 ```
 
 桌面工作台为前后端架构：launcher 在后台启动只监听 `127.0.0.1` 的本地服务并自动打开浏览器
-界面（预构建 SPA 随包分发，运行不需要 Node）；Tk 只保留一个隐藏窗口用于系统文件/文件夹
-选择对话框。聊天默认使用 GLM / `glm-5.3`，设置在界面“设置”面板配置并保存在当前用户应用
-数据目录的工作台数据库中，不读取项目 `config/ai_config.json` 或 `LV_TRANS_AI_*` 环境变量。
-模型设置内置 GLM、GPT、DeepSeek 三个提供商预设，并允许填写内网转发服务地址：localhost、
-私网 IP 等地址会保留，GLM Coding Plan 专用路径也会保留；其他外部自定义主机仍会归一化到
-内置提供商端点。API Key 使用 Windows DPAPI 按当前登录用户加密保存，界面不回显已保存的
-明文，只能替换或清除。首次启动发现旧版 `%APPDATA%/LVAgent/conversations.json` 会话档时，
+界面（预构建 SPA 随包分发，运行不需要 Node）；文件/文件夹选择使用 pywin32 Windows
+原生对话框，launcher owner thread 独立管理 picker STA，不再依赖 Tk。聊天默认使用 GLM /
+`glm-5.3`。本架构**不引入 Electron**：从左侧栏底部固定的“设置”入口进入一级设置中心，
+侧栏折叠后底部图标仍可用；设置页分为外观、聊天模型、转换配置状态，不再使用右上角设置弹窗。
+进入设置时工作区以 `hidden` 隐藏而不卸载，保留当前会话的 SSE、run 投影与输入草稿；详情栏暂不显示。
+聊天配置保存在当前用户应用数据目录的 SQLite 中，不读取项目 `config/ai_config.json`、
+`LV_TRANS_AI_*` 或旧桌面 `settings.json`，也不自动迁移后者的跨代设置/密钥。
+后端 catalog 提供 GLM、GPT、DeepSeek 及模型能力；首次读取即返回完整有效默认值。
+保存聊天配置后下一次 run 生效，不修改正在运行的快照。localhost、私网转发地址和 GLM Coding Plan
+路径继续支持；任意公网自定义 host 在保存时明确拒绝，不再静默改写为内置端点。
+API Key 使用 Windows DPAPI，按 canonical provider + endpoint origin 隔离，只写不读；应先保存服务配置，
+再替换或清除该身份的密钥。界面密钥请求携带 `expected_revision`，防止陈旧页面误写切换后的服务。
+旧 `workbench-chat-secret.bin` **保留不删除**，一次性导入使用 pending/complete 绑定标记防止换服务后重复导入；
+清除使用空密钥墓碑防止复活。这是实现规则，不代表已迁移真实用户档案。
+转换配置状态页只读展示来源名称、是否设置及能力，不提供尚未接入 AiConfig 的保存动作。
+本批设置中心最终离线验证：Python 1430 passed / 3 skipped / 4 warnings（46.26s），
+前端 57 passed，typecheck/lint/build 通过，契约已重新生成，最终资产检查 279 文件一致。
+上方 D6 发行归档不覆盖本次改动；未重新打包，不代表真实 COM/模型或用户迁移已验证。
+首次启动发现旧版 `%APPDATA%/LVAgent/conversations.json` 会话档时，
 会先备份再一次性导入新数据库（导入失败不影响原档，修复后重试）。
+
+三个入口统一汇入 `lv_trans.workbench.launcher:main`：安装命令 `lv-agent-desktop`、源码
+wrapper `scripts/run_desktop_agent.py`、调用该 wrapper 的 BAT（仍只自动选择 32 位 Python）。
+冷启动先匿名 GET 包内实际存在且通过路径校验的首页/index/favicon/og/assets，再读取 fragment
+nonce 做一次性 exchange，随后所有受保护 API 使用仅驻留 JS 内存的 bearer；静态例外不绕过
+Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后端；当前 SPA 没有退出按钮，
+可在启动终端 Ctrl+C 或通过带认证的 `/api/v1/lifecycle/shutdown` 退出，本批未增加 Web 退出 UI。
 
 注意：桌面调用转换工具后，`SingleVIPipeline` 内部的可选 AI 生成/审查仍读取转换侧
 `AiConfig`，不会自动继承聊天设置。两套配置的来源与当前参数透传限制见
@@ -124,9 +160,10 @@ lv-agent-desktop
   用户明确要求在对话中输出全文时不再降级为摘要。
 - 模型请求使用真正的 SSE 流式输出，包含增量 `content`、`reasoning_content` 和
   `tool_calls` 参数拼接；工具调用后的最终回答也保持流式。
-- Think 默认启用但隐藏具体内容，只显示“模型正在思考”活动状态；可在设置中选择
-  显示 Think。工具轮之间仍在内部保留 reasoning，保证交错思考连续。
-- 设置面板可配置最大输出 Tokens、输入字符预算和回答保存字符上限。超预算历史会压缩成
+- Think 默认启用；设置中心提供模型能力约束下的 Thinking 开关与 reasoning effort，
+  不提供旧 Tk 的“显示 Think”选项。工具轮之间仍在内部保留 reasoning。
+- 最大输出 Tokens、输入字符预算和回答保存字符上限沿用 ModelSettings 默认值，当前设置中心
+  不提供这些旧 Tk 控件。超预算历史会压缩成
   路径、用户约束、决定和执行结果组成的记忆摘要，并保留最近完整对话/工具轮；模型因长度
   停止时桌面端会自动续写（最多 3 轮、续写不限定字数）直至完成，仍触顶时在截断提示中
   给出真实本地产物路径。默认引用路径不重复整份源码，用户明确要求时除外。
@@ -158,7 +195,7 @@ lv-agent-desktop
   会自动重启一次，并在当前调用线程有界等待 COM 注册真正稳定后重试；启动竞态不会再
   直接记为当前 VI 解析失败。
 - 由于 32/64 位 LabVIEW 的 `LabVIEW.Application` 注册名相同，`run_lv_agent.bat` 只会选择
-  已安装 `pythoncom`、`win32com` 和 `uvicorn` 的 **32 位 Python**，从而稳定连接 32 位
+  已安装 `pythoncom`、`win32com.client`、`fastapi` 和 `uvicorn` 的 **32 位 Python**，从而稳定连接 32 位
   LabVIEW。若没有可用环境，启动时会显示当前解释器和准确安装命令；桌面 Web 依赖
   （fastapi/uvicorn）缺失时 launcher 也会给出对应安装指引。确需使用 64 位 LabVIEW 时，
   可设置 `LV_TRANS_LABVIEW_BITNESS=64` 并用 64 位 Python 启动。
@@ -169,7 +206,7 @@ lv-agent-desktop
 
 - [项目更新文档](docs/项目更新文档.md) — 每批文档修改登记修改人、修改时间、修改内容与验证结果；提交准备时优先阅读。
 - [项目准则](AGENTS.md)与 [Claude Code 入口](CLAUDE.md) — 阅读或修改源码前先读架构文档；修改代码后同步架构文档并登记。
-- [架构工作流 Skill](.claude/skills/project-architecture-workflow/SKILL.md)与[提交准备 Skill](.claude/skills/prepare-project-commit/SKILL.md) — 分别对应 `/project-architecture-workflow`、`/prepare-project-commit`。
+- [架构工作流 Skill](../.claude/skills/project-architecture-workflow/SKILL.md)与[提交准备 Skill](../.claude/skills/prepare-project-commit/SKILL.md) — 分别对应 `/project-architecture-workflow`、`/prepare-project-commit`。
 
 以上为项目规范与 Skills，尚未启用自动检查 Hook。Skills 是否已被当前会话发现应以客户端列表为准；新会话请从 `LVtoC_agent` 应用目录启动。
 
@@ -183,7 +220,7 @@ lv-agent-desktop
 - [开发设计](docs/项目架构文档/前后端工作台开发设计.md) — React/Vite + Python/FastAPI 目标架构、SQLite 迁移、授权/API/SSE、UI、依赖清单与验收矩阵。
 - [开发交接](docs/项目架构文档/前后端工作台开发交接.md) — 已完成/待开发/未验证、当前入口、测试、提交范围与后续开发顺序。
 
-**新工作台 D1–D5 已实现并成为生产桌面入口（2026-09-24）**：`lv-agent-desktop` 启动 workbench launcher（本地服务 + 浏览器 SPA），旧 Tk 聊天编排已删除；Web 侧旧 Next 聊天链仍并存，待 D6 收口时移除。各阶段实施与验证状态见开发交接 §7。
+**新工作台 D1–D5 已实现并成为生产桌面入口（2026-09-24 历史基线）**：`lv-agent-desktop` 启动 workbench launcher（本地服务 + 浏览器 SPA），旧 Tk 聊天编排已删除。2026-09-25 D6 已移除旧 Next/Worker/D1 链及重复 `.spa` 配置，只保留标准 Vite/TypeScript SPA；历史 D4/D5 验证数字不代表本轮发布已验收。各阶段实施及 D6 最终离线验收结果见开发交接 §7.13；历史安装/资产阻塞已解除。
 
 以下文档保留架构设计与历史演进背景；涉及当前实现时，请结合上述代码导读及源码核对。
 

@@ -8,6 +8,8 @@
  * 为准，不得凭空添加后端不存在的字段。
  */
 
+import type { components } from "./schema";
+
 export const API_BASE = "/api/v1";
 
 export interface ExchangeRequest {
@@ -183,28 +185,25 @@ export interface ArtifactPreviewDto {
   revision: number;
 }
 
-export interface SettingsSnapshotDto {
-  scope: string;
-  revision: number;
+export type ChatSettingsFields = components["schemas"]["ChatFields"];
+export type SettingsScope = components["schemas"]["SettingsSnapshotResponse"]["scope"];
+export type SettingsProtocol = ChatSettingsFields["protocol"];
+export type SettingsEffort = ChatSettingsFields["reasoning_effort"];
+export type SettingsCatalogDto = components["schemas"]["SettingsCatalog"];
+
+// Keep indexed field access for the retained legacy dialog while deriving the
+// actual DTO (including catalog, capabilities and provenance) from OpenAPI.
+export type SettingsSnapshotDto = components["schemas"]["SettingsSnapshotResponse"] & {
   fields: Record<string, string | number | boolean | null>;
-  capabilities: Record<string, boolean>;
-  provenance: Array<{
-    field: string;
-    source: string;
-    name: string;
-    set: boolean;
-  }>;
-  has_secret: boolean;
-}
+};
+export type SettingsUpdateRequest = components["schemas"]["SettingsUpdateRequest"];
 
-export interface SettingsUpdateRequest {
+export interface ChatSettingsUpdateRequest {
   expected_revision: number;
-  fields: Record<string, unknown>;
+  fields: ChatSettingsFields;
 }
 
-export interface SecretWriteRequest {
-  value: string;
-}
+export type SecretWriteRequest = components["schemas"]["SecretWriteRequest"];
 
 export interface ShutdownRequest {
   wait_timeout_seconds?: number;

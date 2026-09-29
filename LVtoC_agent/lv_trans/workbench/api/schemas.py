@@ -7,7 +7,7 @@ extra = "forbid"``），pin 组合在获准安装时验证（设计 §10.1）。
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal, Union
 
 from pydantic import BaseModel, Field
 
@@ -124,6 +124,73 @@ class SettingsUpdateRequest(_Strict):
 
 class SecretWriteRequest(_Strict):
     value: str = Field(min_length=1, max_length=8192)
+    expected_revision: int = Field(ge=0)
+
+
+SettingsScope = Literal["chat", "conversion"]
+ChatProvider = Literal["GLM", "GPT", "DeepSeek"]
+ChatProtocol = Literal["openai", "anthropic"]
+ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh"]
+
+
+class ChatFields(_Strict):
+    provider: ChatProvider
+    model: str
+    base_url: str
+    protocol: ChatProtocol
+    reasoning_effort: ReasoningEffort
+    thinking_enabled: bool
+
+
+class ConversionFields(_Strict):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+    protocol: Optional[str] = None
+
+
+class SettingsProvenance(_Strict):
+    field: str
+    source: Literal["default", "db", "env"]
+    name: str
+    set: bool
+
+
+class SettingsCapabilities(_Strict):
+    secret_write: bool
+
+
+class ProviderOption(_Strict):
+    name: ChatProvider
+    base_url: str
+    default_model: str
+    protocols: List[ChatProtocol]
+
+
+class ModelOption(_Strict):
+    display_name: str
+    wire_id: str
+    provider: ChatProvider
+    supported_efforts: List[ReasoningEffort]
+    supports_thinking: bool
+    supports_tools: bool
+
+
+class SettingsCatalog(_Strict):
+    providers: List[ProviderOption]
+    models: List[ModelOption]
+    protocols: List[ChatProtocol]
+    reasoning_efforts: List[ReasoningEffort]
+
+
+class SettingsSnapshotResponse(_Strict):
+    scope: SettingsScope
+    revision: int
+    fields: Union[ChatFields, ConversionFields]
+    catalog: Optional[SettingsCatalog]
+    capabilities: SettingsCapabilities
+    provenance: List[SettingsProvenance]
+    has_secret: bool
 
 
 # -- lifecycle -----------------------------------------------------------------------------

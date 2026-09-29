@@ -1,0 +1,2 @@
+# Vite preserves HTML input line endings; keep generated entry assets stable.
+index.html text eol=lf

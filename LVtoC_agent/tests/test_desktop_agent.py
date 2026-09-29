@@ -4043,6 +4043,20 @@ def test_complete_analysis_cannot_finish_while_coverage_has_a_gap():
 
 # ===== tests/test_desktop_runtime.py =====
 
+def test_runtime_does_not_probe_tkinter():
+    seen = []
+
+    def import_module(name):
+        seen.append(name)
+        if name == "tkinter":
+            raise ModuleNotFoundError(name)
+        return object()
+
+    with patch("lv_trans.desktop_runtime.importlib.import_module", side_effect=import_module):
+        assert missing_desktop_modules() == []
+    assert seen == ["pythoncom", "win32com.client"]
+
+
 def test_missing_com_modules_reports_failed_imports():
     def import_module(name):
         if name == "pythoncom":
@@ -4068,8 +4082,9 @@ def test_missing_com_modules_reports_failed_imports():
 def test_desktop_batch_launcher_selects_a_pywin32_runtime():
     launcher = Path(__file__).resolve().parents[1] / "run_lv_agent.bat"
     content = launcher.read_text(encoding="utf-8")
-    assert 'import pythoncom, win32com.client, uvicorn' in content
-    assert "struct.calcsize('P') == 4" in content
+    assert content.count('import pythoncom, win32com.client, fastapi, uvicorn') == 3
+    assert content.count("struct.calcsize('P') == 4") == 3
+    assert "tkinter" not in content
     assert "where python" in content
     assert "py -%%V-32" in content
     assert "py -%%V -B" not in content

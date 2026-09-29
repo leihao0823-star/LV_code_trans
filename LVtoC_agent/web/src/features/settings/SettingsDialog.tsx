@@ -83,7 +83,12 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps): JSX.Elem
   });
 
   const writeSecret = useMutation({
-    mutationFn: (value: string) => api.setSettingsSecret(scope, { value }),
+    mutationFn: (value: string) => {
+      if (snapshot.data === undefined) {
+        throw new Error("设置尚未加载");
+      }
+      return api.setSettingsSecret(scope, { value, expected_revision: snapshot.data.revision });
+    },
     onSuccess: () => {
       setSecretInput(""); // 成功即清空：界面只保留 has_secret 状态
       setSavedNotice("密钥已保存");

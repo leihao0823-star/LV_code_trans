@@ -1,7 +1,7 @@
 """API 功能面测试（设计 §7.1–§7.4、§12 SSE/settings 行）。
 
-依赖 fastapi/httpx——按“先写代码后安装”决策，依赖未装时整文件跳过，
-安装后自动生效。in-process httpx ASGI + 真实 WorkbenchService（fake
+依赖可选的 fastapi/httpx，缺失时整文件跳过；完整发布验证须安装依赖，
+不能将此跳过作为 API 验证通过。in-process httpx ASGI + 真实 WorkbenchService（fake
 scheduler/client），无真实网络/模型/COM。
 """
 
@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip(
-    "fastapi", reason="D3 wire 层依赖未安装（用户决策：先写代码后安装）"
-)
-pytest.importorskip("httpx", reason="D3 HTTP 测试依赖未安装")
+pytest.importorskip("fastapi", reason="可选 API 测试依赖 fastapi 不可用")
+pytest.importorskip("httpx", reason="可选 API 测试依赖 httpx 不可用")
 
 from workbench_api_support import ApiHarness  # noqa: E402
 
@@ -113,6 +111,76 @@ def test_conversations_crud_draft_and_messages(tmp_path):
         harness.close()
 
 
+def test_settings_typed_contract_and_secret_revision(tmp_path):
+    from lv_trans.workbench.settings import SettingsService
+    class Secrets:
+        def __init__(self):
+            self.values = {}
+        def load(self, identity):
+            return self.values.get(identity)
+        def save(self, identity, value):
+            self.values[identity] = value
+        def clear(self, identity):
+            self.values.pop(identity, None)
+    harness = ApiHarness(tmp_path / "app.db")
+    harness.service.settings = SettingsService(harness.service._store, secret_store=Secrets())
+    try:
+        snapshot = harness.client.get("/api/v1/settings/chat", headers=harness.headers()).json()
+        assert snapshot["revision"] == 0
+        assert snapshot["fields"]["provider"] == "GLM"
+        assert len(snapshot["fields"]) == 6
+        assert {p["name"] for p in snapshot["catalog"]["providers"]} == {"GLM", "GPT", "DeepSeek"}
+        schema = harness._raw_app.openapi()
+        for method in ("get", "patch"):
+            response = schema["paths"]["/api/v1/settings/{scope}"][method]["responses"]["200"]
+            assert response["content"]["application/json"]["schema"]["$ref"].endswith("/SettingsSnapshotResponse")
+        result = harness.client.put("/api/v1/settings/chat/secret", headers=harness.headers(),
+                                    json={"value": "glm-private-key", "expected_revision": 0})
+        assert result.status_code == 204
+        result = harness.client.patch("/api/v1/settings/chat", headers=harness.headers(),
+                                      json={"fields": {"provider": "GPT"}, "expected_revision": 0})
+        assert result.status_code == 200
+        assert not result.json()["has_secret"]
+        # HTTP secret mutations fail closed without the saved configuration
+        # revision, even for older clients; validation never echoes input/body.
+        missing_put = harness.client.put(
+            "/api/v1/settings/chat/secret", headers=harness.headers(),
+            json={"value": "missing-revision-private-key"},
+        )
+        missing_delete = harness.client.delete(
+            "/api/v1/settings/chat/secret", headers=harness.headers(),
+        )
+        for response in (missing_put, missing_delete):
+            assert response.status_code == 422
+            assert response.json() == {"error": {
+                "code": "invalid_argument", "message": "请求参数不符合接口要求",
+                "retryable": False, "request_id": None,
+            }}
+            assert "missing-revision-private-key" not in response.text
+        assert harness.service.settings._secret_store.values == {
+            "GLM|https://open.bigmodel.cn": "glm-private-key"
+        }
+        secret_schema = schema["components"]["schemas"]["SecretWriteRequest"]
+        assert "expected_revision" in secret_schema["required"]
+        delete_parameters = schema["paths"]["/api/v1/settings/{scope}/secret"]["delete"]["parameters"]
+        assert next(item for item in delete_parameters if item["name"] == "expected_revision")["required"]
+        stale = harness.client.put("/api/v1/settings/chat/secret", headers=harness.headers(),
+                                   json={"value": "do-not-expose", "expected_revision": 0})
+        assert stale.status_code == 409
+        assert "do-not-expose" not in stale.text
+        stale = harness.client.delete("/api/v1/settings/chat/secret?expected_revision=0", headers=harness.headers())
+        assert stale.status_code == 409
+        invalid = harness.client.patch("/api/v1/settings/chat", headers=harness.headers(),
+                                       json={"fields": {"model": "glm-5.3"}, "expected_revision": 1})
+        assert invalid.status_code == 400
+        assert invalid.json()["error"]["code"] == "invalid_argument"
+        snapshot = harness.client.get("/api/v1/settings/chat", headers=harness.headers())
+        assert "glm-private-key" not in snapshot.text
+        assert snapshot.json()["revision"] == 1
+    finally:
+        harness.close()
+
+
 def test_settings_roundtrip_and_secret_refused(tmp_path):
     harness = ApiHarness(tmp_path / "app.db")
     try:
@@ -138,7 +206,7 @@ def test_settings_roundtrip_and_secret_refused(tmp_path):
 
         secret = harness.client.put(
             "/api/v1/settings/chat/secret",
-            json={"value": "sk-should-not-stick"},
+            json={"value": "sk-should-not-stick", "expected_revision": 1},
             headers=harness.headers(),
         )
         # 未接 DPAPI adapter：如实 409，不假成功（§7.2）。

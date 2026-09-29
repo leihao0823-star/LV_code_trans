@@ -9,9 +9,11 @@ Origin（unsafe 方法必须携带）、bearer、请求体上限、no-store 响�
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ..errors import WorkbenchError, WorkbenchErrorCode
@@ -165,7 +167,9 @@ def create_app(
     """装配 /api/v1 全端点 + 安全中间件；静态资源见 static.register_static。"""
 
     from .routes import register_routes
+    from .static import is_public_spa_get
 
+    static_root = Path(assets_root).resolve() if assets_root is not None else None
     guard = RequestGuard(expected_host=expected_host, service_origin=service_origin)
     state = AppState(
         service=service,
@@ -185,8 +189,8 @@ def create_app(
     @app.middleware("http")
     async def workbench_guard(request: Request, call_next: Any) -> Any:
         path = request.url.path
-        is_exchange = path == "/api/v1/session/exchange"
-        is_health = path == "/api/v1/health"
+        is_exchange = path == "/api/v1/session/exchange" and request.method == "POST"
+        is_health = path == "/api/v1/health" and request.method == "GET"
         client = request.client
         peer = "{}:{}".format(client[0], client[1]) if client else ""
         try:
@@ -196,16 +200,20 @@ def create_app(
                     WorkbenchErrorCode.request_too_large,
                     "请求体超过 {} 字节上限".format(MAX_REQUEST_BODY_BYTES),
                 )
+            public_static = static_root is not None and is_public_spa_get(
+                static_root, path, request.method
+            )
+            require_token = not (is_exchange or is_health or public_static)
             guard.check(
                 method=request.method,
                 host=request.headers.get("host", ""),
                 origin=request.headers.get("origin", ""),
                 peer=peer,
                 token=_bearer_token(request),
-                require_token=not (is_exchange or is_health),
+                require_token=require_token,
             )
-            if not (is_exchange or is_health):
-                # exchange 尚无 bearer；health 是 §6.1 允许的免 token 端点。
+            if require_token:
+                # 静态例外只免 bearer，其余 Host/peer/Origin/body 守卫不变。
                 guard.check_token(auth, _bearer_token(request))
         except WorkbenchError as error:
             return error_response(error)
@@ -218,9 +226,19 @@ def create_app(
     async def workbench_error_handler(request: Request, error: WorkbenchError) -> Any:
         return error_response(error)
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(request: Request, error: RequestValidationError) -> Any:
+        # Pydantic errors may embed input/body, including write-only secrets.
+        # Never serialize the exception, individual errors, or submitted values.
+        response = error_response(WorkbenchError(
+            WorkbenchErrorCode.invalid_argument, "请求参数不符合接口要求"
+        ))
+        response.status_code = 422
+        return response
+
     register_routes(app)
-    if assets_root is not None:
+    if static_root is not None:
         from .static import register_static
 
-        register_static(app, state=state, root=assets_root)
+        register_static(app, state=state, root=static_root)
     return app

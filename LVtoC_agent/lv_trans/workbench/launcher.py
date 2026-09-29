@@ -3,14 +3,14 @@
 启动顺序：解释器位数/依赖/本地 SPA assets 检查 → 单实例锁（D1 locking）→
 验证/迁移 DB（真实 %APPDATA% 迁移须单独授权；测试一律注入临时数据目录）→
 构造服务/broker（生产接线见 production.py）→ 预绑定 127.0.0.1:0 socket、
-后台线程跑 uvicorn → 最小隐藏 Tk root 的 picker loop → ready 后开浏览器
+后台线程跑 uvicorn → Windows native picker loop → ready 后开浏览器
 ``/#bootstrap=<nonce>``。
 
 退出顺序：停新命令 → 拒审批/picker → 取消或等 active run → flush → 逐层
-close（engine → HTTP → scheduler join → broker → store → Tk root）→ 释放锁。
-浏览器关闭不触发退出；退出由 POST /lifecycle/shutdown（UI 显式）或 Ctrl+C 触发。
+close（engine → HTTP → scheduler join → broker → store → picker STA）→ 释放锁。
+浏览器关闭不触发退出；退出由 POST /lifecycle/shutdown 或 Ctrl+C 触发。
 
-fastapi/uvicorn/Tk 只在运行路径上导入：本模块顶层仅依赖 workbench 核心包，
+fastapi/uvicorn/Windows picker 只在运行路径上导入：本模块顶层仅依赖 workbench 核心包，
 未安装 desktop-web extra 的环境仍可 import（依赖检查会如实报缺）。
 """
 
@@ -119,7 +119,9 @@ class WorkbenchLauncher:
         self.data_dir: Optional[Path] = None
         self.assets_root: Optional[Path] = None
         self.lock: Optional[SingleInstanceLock] = None
-        self._root: Any = None
+        self._picker_runtime: Any = None
+        self._socket: Optional[socket.socket] = None
+        self._cleanup_failed = False
 
     # -- 启动 ---------------------------------------------------------------
 
@@ -173,7 +175,6 @@ class WorkbenchLauncher:
             make_client_factory,
             make_hooks_factory,
             make_registry_factory,
-            make_tk_dialog_runner,
         )
         from .service import WorkbenchService
         from .store import WorkbenchStore
@@ -194,56 +195,56 @@ class WorkbenchLauncher:
             finally:
                 migration_store.close()
 
-        dialog_runner = self._dialog_runner
-        if dialog_runner is None:
-            # 最小隐藏 Tk root：native picker 与事件循环共用（§6.4）。
-            try:
-                import tkinter as tk
-
-                root = tk.Tk()
-                root.withdraw()
-            except Exception as error:
-                self._fail("无法初始化 Tk（native picker 不可用）：{}".format(error))
-                return EXIT_ERROR
-            self._root = root
-            dialog_runner = make_tk_dialog_runner(root)
-
-        launch_session = new_id()
-        self.com_broker = ComExtractionBroker()
-        self.scheduler = DesktopRequestScheduler(max_concurrent=3)
-        self.secret_store = DpapiSecretStore(self.data_dir)
-        # service 装配晚于工厂：闭包延迟取用（首次 run 发生在 open 之后）。
-        cell: dict = {}
-
-        def conversations_reader() -> Any:
-            return cell["service"].conversations
-
-        def settings_reader() -> Any:
-            return cell["service"].settings
-
-        service = WorkbenchService.open(
-            db_path,
-            launch_session=launch_session,
-            client_factory=make_client_factory(
-                settings_reader=settings_reader,
-                secret_store=self.secret_store,
-            ),
-            registry_factory=make_registry_factory(
-                com_broker=self.com_broker,
-                conversations_reader=conversations_reader,
-            ),
-            scheduler_factory=lambda: self.scheduler,
-            hooks_factory=make_hooks_factory(self.com_broker),
-            dialog_runner=dialog_runner,
-            secret_store=self.secret_store,
-        )
-        cell["service"] = service
-        self.service = service
-
+        code = EXIT_ERROR
+        stage = "Windows native picker 初始化（请检查 pywin32 与主线程 STA apartment）"
         try:
-            return self._serve(launch_session)
+            dialog_runner = self._dialog_runner
+            if dialog_runner is None:
+                from .windows_picker import WindowsDialogRunner
+
+                self._picker_runtime = WindowsDialogRunner()
+                dialog_runner = self._picker_runtime
+
+            stage = "工作台服务装配（请检查数据目录权限与运行依赖）"
+            launch_session = new_id()
+            self.com_broker = ComExtractionBroker()
+            self.scheduler = DesktopRequestScheduler(max_concurrent=3)
+            self.secret_store = DpapiSecretStore(self.data_dir)
+            # 工厂闭包只在 open 完成后的首次 run 取用 service。
+            cell: dict = {}
+
+            def conversations_reader() -> Any:
+                return cell["service"].conversations
+
+            def settings_reader() -> Any:
+                return cell["service"].settings
+
+            self.service = WorkbenchService.open(
+                db_path,
+                launch_session=launch_session,
+                client_factory=make_client_factory(
+                    settings_reader=settings_reader,
+                    secret_store=self.secret_store,
+                ),
+                registry_factory=make_registry_factory(
+                    com_broker=self.com_broker,
+                    conversations_reader=conversations_reader,
+                ),
+                scheduler_factory=lambda: self.scheduler,
+                hooks_factory=make_hooks_factory(self.com_broker),
+                dialog_runner=dialog_runner,
+                secret_store=self.secret_store,
+            )
+            cell["service"] = self.service
+            stage = "本地 HTTP 服务启动/运行（请检查 desktop-web 依赖与回环网络）"
+            code = self._serve(launch_session)
+        except KeyboardInterrupt:
+            code = EXIT_OK
+        except Exception as error:
+            self._fail("{}失败：{}".format(stage, error))
         finally:
             self._teardown()
+        return EXIT_ERROR if self._cleanup_failed else code
 
     def _serve(self, launch_session: str) -> int:
         """socket/uvicorn/浏览器/picker loop；返回退出码。"""
@@ -255,6 +256,7 @@ class WorkbenchLauncher:
 
         assert self.service is not None
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket = sock  # app/config/server/thread 任一装配失败仍由 teardown 关闭。
         try:
             sock.bind(("127.0.0.1", 0))
             sock.listen(128)
@@ -324,18 +326,22 @@ class WorkbenchLauncher:
         return self._picker_loop()
 
     def _picker_loop(self) -> int:
-        """主线程 picker/Tk 事件循环；退出条件：engine 关闭或 HTTP 请求退出。"""
+        """owner thread 服务 picker 队列；原生模态对话框自行处理 Windows 消息。"""
 
         assert self.service is not None and self.server is not None
-        root = self._root
-        update = root.update if root is not None else None
         try:
             while (
                 not self.service.engine.closed and not self.server.should_exit
             ):
                 self.service.serve_picker_one(timeout_seconds=PICKER_POLL_SECONDS)
-                if callable(update):
-                    update()
+                if (
+                    not self.service.engine.closed
+                    and not self.server.should_exit
+                    and self.server_thread is not None
+                    and not self.server_thread.is_alive()
+                ):
+                    self._fail("HTTP 服务线程意外退出；请检查运行依赖后重新启动。")
+                    return EXIT_ERROR
         except KeyboardInterrupt:
             pass  # Ctrl+C：走 _teardown 的统一退出顺序
         return EXIT_OK
@@ -345,37 +351,49 @@ class WorkbenchLauncher:
     def _teardown(self) -> None:
         """§6.4 逐层关闭：engine/审批/picker → HTTP → scheduler → broker → store。"""
 
-        if self.service is not None and not self.service.engine.closed:
-            self.service.shutdown(wait_timeout=ENGINE_SHUTDOWN_WAIT_SECONDS)
-        if self.server is not None:
-            self.server.should_exit = True
-        thread = self.server_thread
-        if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
-        ):
-            thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
-        if self.scheduler is not None:
+        def cleanup(name: str, action: Callable[[], Any]) -> None:
             try:
-                self.scheduler.close(wait=True)
-            except Exception:
-                pass
-        if self.com_broker is not None:
-            try:
-                self.com_broker.close(wait=False, cancel_pending=True)
-            except Exception:
-                pass
+                action()
+            except Exception as error:
+                self._cleanup_failed = True
+                self._fail("关闭 {} 失败；请检查残留进程后重启：{}".format(name, error))
+
         if self.service is not None:
-            try:
-                self.service.close()
-            except Exception:
-                pass
-        if self._root is not None:
-            try:
-                self._root.destroy()
-            except Exception:
-                pass
+            cleanup("service", lambda: self.service.shutdown(
+                wait_timeout=ENGINE_SHUTDOWN_WAIT_SECONDS
+            ))
+            # shutdown 中单个组件失败不能阻止等待 picker/事件流的调用方退出。
+            cleanup("picker queue", self.service.picker.close)
+            cleanup("event streams", self.service._hub.close_all)
+        if self.server is not None:
+            cleanup("HTTP stop", lambda: setattr(self.server, "should_exit", True))
+        thread = self.server_thread
+        if thread is not None and thread is not threading.current_thread():
+            def join_http() -> None:
+                if not thread.is_alive():
+                    return
+                thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
+                if thread.is_alive():
+                    self.server.force_exit = True
+                    thread.join(timeout=SERVER_STOP_TIMEOUT_SECONDS)
+                if thread.is_alive():
+                    raise RuntimeError("HTTP 线程未退出")
+
+            cleanup("HTTP thread", join_http)
+        if self._socket is not None:
+            cleanup("HTTP socket", self._socket.close)
+        if self.scheduler is not None:
+            cleanup("scheduler", lambda: self.scheduler.close(wait=True))
+        if self.com_broker is not None:
+            cleanup("COM broker", lambda: self.com_broker.close(
+                wait=True, cancel_pending=True
+            ))
+        if self.service is not None:
+            cleanup("service store", self.service.close)
+            # close 可能在 shutdown 失败后未到达 store.close。
+            cleanup("store", self.service._store.close)
+        if self._picker_runtime is not None:
+            cleanup("Windows picker STA", self._picker_runtime.close)
 
     def _fail(self, message: str) -> None:
         print("LV Agent 工作台启动失败：{}".format(message), file=self._stderr)

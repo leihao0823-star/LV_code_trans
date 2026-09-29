@@ -4,14 +4,14 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PanelLeft, PanelRight, Settings as SettingsIcon } from "lucide-react";
+import { PanelLeft, PanelRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { PaneSeparator } from "../components/PaneSeparator";
 import { ApprovalsPanel } from "../features/approvals/ApprovalsPanel";
 import { ArtifactsPanel } from "../features/artifacts/ArtifactsPanel";
-import { SettingsDialog } from "../features/settings/SettingsDialog";
-import { Sidebar } from "../features/sidebar/Sidebar";
+import { SettingsPage } from "../features/settings/SettingsPage";
+import { Sidebar, SidebarFooter } from "../features/sidebar/Sidebar";
 import { useRunsStore } from "../stores/runs";
 import { useSessionStore } from "../stores/session";
 import { useUiStore } from "../stores/ui";
@@ -54,8 +54,14 @@ function Workbench(): JSX.Element {
   const toggleRightPane = useUiStore((state) => state.toggleRightPane);
   const setRightPaneWidth = useUiStore((state) => state.setRightPaneWidth);
   const selectedConversationId = useUiStore((state) => state.selectedConversationId);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const page = useUiStore((state) => state.page);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const showRightPane = page === "workspace" && rightPaneOpen;
+  const onNavigate = () => {
+    if (window.matchMedia("(max-width: 880px)").matches) {
+      setSidebarOpen(false);
+    }
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -105,20 +111,36 @@ function Workbench(): JSX.Element {
   return (
     <div
       className="wb-app"
-      data-right-pane={rightPaneOpen ? "open" : "closed"}
+      data-page={page}
+      data-right-pane={showRightPane ? "open" : "closed"}
       data-sidebar={sidebarOpen ? "open" : "closed"}
       style={{ "--wb-right-width": `${rightPaneWidth}px` } as React.CSSProperties}
     >
       {sidebarOpen ? (
-        <Sidebar onClose={() => { setSidebarOpen(false); }} />
+        <Sidebar onClose={() => { setSidebarOpen(false); }} onNavigate={onNavigate} />
       ) : (
-        <div className="wb-sidebar-collapsed">
+        <aside className="wb-sidebar-collapsed" aria-label="侧栏导航">
           <Button variant="ghost" aria-label="展开侧栏" onClick={() => { setSidebarOpen(true); }}>
             <PanelLeft size={16} aria-hidden />
           </Button>
-        </div>
+          <SidebarFooter compact />
+        </aside>
       )}
 
+      {/* 保持输入草稿、防抖保存和 run stream 挂载，页面切换不重建会话。 */}
+      <div className="wb-workspace" hidden={page !== "workspace"}>
+        {!showRightPane && (
+          <div className="wb-workspace-actions">
+            <Button
+              variant="ghost"
+              aria-label="展开详情面板"
+              aria-expanded={false}
+              onClick={() => { toggleRightPane(true); }}
+            >
+              <PanelRight size={16} aria-hidden />
+            </Button>
+          </div>
+        )}
       {selectedConversationId === null ? (
         <div className="wb-main wb-main-empty">
           <header className="wb-main-header">
@@ -131,8 +153,10 @@ function Workbench(): JSX.Element {
       ) : (
         <ConversationView conversationId={selectedConversationId} />
       )}
+      </div>
+      {page === "settings" && <SettingsPage />}
 
-      {rightPaneOpen && (
+      {showRightPane && (
         <PaneSeparator
           width={rightPaneWidth}
           min={280}
@@ -143,7 +167,7 @@ function Workbench(): JSX.Element {
         />
       )}
 
-      {rightPaneOpen && (
+      {showRightPane && (
         <aside className="wb-right-pane" aria-label="详情面板">
           <div className="wb-right-pane-head">
             <h2>详情</h2>
@@ -165,29 +189,6 @@ function Workbench(): JSX.Element {
           </div>
         </aside>
       )}
-
-      <div className="wb-floating-actions">
-        <Button
-          variant="ghost"
-          aria-label="打开设置"
-          onClick={() => { setSettingsOpen(true); }}
-        >
-          <SettingsIcon size={16} aria-hidden />
-        </Button>
-        <Button
-          variant="ghost"
-          aria-label={rightPaneOpen ? "收起详情面板" : "展开详情面板"}
-          aria-expanded={rightPaneOpen}
-          onClick={() => { toggleRightPane(); }}
-        >
-          <PanelRight size={16} aria-hidden />
-        </Button>
-      </div>
-
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => { setSettingsOpen(false); }}
-      />
     </div>
   );
 }

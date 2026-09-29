@@ -8,8 +8,9 @@
 !.yarn/releases
 !.yarn/versions
 
-# testing and builds
+# testing and builds (retain legacy cache ignores during migration)
 /coverage
+*.tsbuildinfo
 /.next/
 /.vinext/
 /out/

@@ -15,6 +15,8 @@ import type {
   ArtifactRevealResponse,
   ArtifactsListResponse,
   CapabilitiesResponse,
+  ChatSettingsUpdateRequest,
+  SettingsScope,
   ConversationCreateRequest,
   ConversationDeleteResponse,
   ConversationDetailDto,
@@ -360,7 +362,7 @@ export const api = {
 
   // -- settings ---------------------------------------------------------------------------
 
-  getSettings(scope: string, signal?: AbortSignal): Promise<SettingsSnapshotDto> {
+  getSettings(scope: SettingsScope, signal?: AbortSignal): Promise<SettingsSnapshotDto> {
     return request<SettingsSnapshotDto>(
       "/settings/".concat(enc(scope)),
       { signal },
@@ -368,8 +370,8 @@ export const api = {
   },
 
   updateSettings(
-    scope: string,
-    payload: SettingsUpdateRequest,
+    scope: SettingsScope,
+    payload: SettingsUpdateRequest | ChatSettingsUpdateRequest,
     signal?: AbortSignal,
   ): Promise<SettingsSnapshotDto> {
     return request<SettingsSnapshotDto>("/settings/".concat(enc(scope)), {
@@ -380,7 +382,7 @@ export const api = {
   },
 
   setSettingsSecret(
-    scope: string,
+    scope: SettingsScope,
     payload: SecretWriteRequest,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -391,8 +393,9 @@ export const api = {
     });
   },
 
-  clearSettingsSecret(scope: string, signal?: AbortSignal): Promise<void> {
-    return request<void>("/settings/".concat(enc(scope), "/secret"), {
+  clearSettingsSecret(scope: SettingsScope, signal?: AbortSignal, expectedRevision?: number): Promise<void> {
+    const suffix = expectedRevision === undefined ? "" : "?expected_revision=".concat(String(expectedRevision));
+    return request<void>("/settings/".concat(enc(scope), "/secret", suffix), {
       method: "DELETE",
       signal,
     });

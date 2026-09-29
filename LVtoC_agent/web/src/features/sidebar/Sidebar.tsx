@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MessageSquarePlus, PanelLeftClose, Trash2 } from "lucide-react";
+import { MessageSquarePlus, PanelLeftClose, Settings, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../../components/Button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -17,10 +17,13 @@ import type { JSX } from "react";
 
 interface SidebarProps {
   onClose?: () => void;
+  onNavigate?: () => void;
 }
 
-export function Sidebar({ onClose }: SidebarProps): JSX.Element {
+export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   const queryClient = useQueryClient();
+  const page = useUiStore((state) => state.page);
+  const setPage = useUiStore((state) => state.setPage);
   const selectedId = useUiStore((state) => state.selectedConversationId);
   const selectConversation = useUiStore((state) => state.selectConversation);
   const [pendingDelete, setPendingDelete] = useState<ConversationSummaryDto | null>(null);
@@ -34,6 +37,8 @@ export function Sidebar({ onClose }: SidebarProps): JSX.Element {
     mutationFn: () => api.createConversation({}),
     onSuccess: (created) => {
       selectConversation(created.id);
+      setPage("workspace");
+      onNavigate?.();
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
@@ -78,9 +83,11 @@ export function Sidebar({ onClose }: SidebarProps): JSX.Element {
           <SidebarItem
             key={item.id}
             item={item}
-            selected={item.id === selectedId}
+            selected={page === "workspace" && item.id === selectedId}
             onSelect={() => {
               selectConversation(item.id);
+              setPage("workspace");
+              onNavigate?.();
             }}
             onDelete={() => {
               setPendingDelete(item);
@@ -91,6 +98,7 @@ export function Sidebar({ onClose }: SidebarProps): JSX.Element {
           <p className="wb-hint">还没有会话，点击“新对话”开始。</p>
         )}
       </nav>
+      <SidebarFooter onNavigate={onNavigate} />
       <ConfirmDialog
         open={pendingDelete !== null}
         title="删除会话"
@@ -111,6 +119,32 @@ export function Sidebar({ onClose }: SidebarProps): JSX.Element {
         }}
       />
     </aside>
+  );
+}
+
+export function SidebarFooter({ compact = false, onNavigate }: {
+  compact?: boolean;
+  onNavigate?: (() => void) | undefined;
+}): JSX.Element {
+  const page = useUiStore((state) => state.page);
+  const setPage = useUiStore((state) => state.setPage);
+  return (
+    <nav className="wb-sidebar-footer" aria-label="全局导航">
+      <Button
+        variant="ghost"
+        className="wb-button wb-button-ghost wb-settings-link"
+        aria-label="设置"
+        title={compact ? "设置" : undefined}
+        aria-current={page === "settings" ? "page" : undefined}
+        onClick={() => {
+          setPage("settings");
+          onNavigate?.();
+        }}
+      >
+        <Settings size={18} aria-hidden />
+        {!compact && <span>设置</span>}
+      </Button>
+    </nav>
   );
 }
 

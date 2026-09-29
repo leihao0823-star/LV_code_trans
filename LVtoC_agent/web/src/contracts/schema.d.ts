@@ -469,6 +469,30 @@ export interface components {
                 [key: string]: boolean;
             };
         };
+        /** ChatFields */
+        ChatFields: {
+            /** Base Url */
+            base_url: string;
+            /** Model */
+            model: string;
+            /**
+             * Protocol
+             * @enum {string}
+             */
+            protocol: "openai" | "anthropic";
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "GLM" | "GPT" | "DeepSeek";
+            /**
+             * Reasoning Effort
+             * @enum {string}
+             */
+            reasoning_effort: "off" | "low" | "medium" | "high" | "xhigh";
+            /** Thinking Enabled */
+            thinking_enabled: boolean;
+        };
         /** ConversationCreateRequest */
         ConversationCreateRequest: {
             /**
@@ -492,6 +516,17 @@ export interface components {
             expected_revision: number;
             /** Title */
             title: string;
+        };
+        /** ConversionFields */
+        ConversionFields: {
+            /** Base Url */
+            base_url?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Protocol */
+            protocol?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** DraftUpdateRequest */
         DraftUpdateRequest: {
@@ -552,6 +587,24 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** ModelOption */
+        ModelOption: {
+            /** Display Name */
+            display_name: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "GLM" | "GPT" | "DeepSeek";
+            /** Supported Efforts */
+            supported_efforts: ("off" | "low" | "medium" | "high" | "xhigh")[];
+            /** Supports Thinking */
+            supports_thinking: boolean;
+            /** Supports Tools */
+            supports_tools: boolean;
+            /** Wire Id */
+            wire_id: string;
+        };
         /** PickerRequestModel */
         PickerRequestModel: {
             /** Conversation Id */
@@ -572,6 +625,20 @@ export interface components {
             /** Vi Permission Mode */
             vi_permission_mode?: string | null;
         };
+        /** ProviderOption */
+        ProviderOption: {
+            /** Base Url */
+            base_url: string;
+            /** Default Model */
+            default_model: string;
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "GLM" | "GPT" | "DeepSeek";
+            /** Protocols */
+            protocols: ("openai" | "anthropic")[];
+        };
         /** RunCreateRequest */
         RunCreateRequest: {
             /** Action */
@@ -587,8 +654,58 @@ export interface components {
         };
         /** SecretWriteRequest */
         SecretWriteRequest: {
+            /** Expected Revision */
+            expected_revision: number;
             /** Value */
             value: string;
+        };
+        /** SettingsCapabilities */
+        SettingsCapabilities: {
+            /** Secret Write */
+            secret_write: boolean;
+        };
+        /** SettingsCatalog */
+        SettingsCatalog: {
+            /** Models */
+            models: components["schemas"]["ModelOption"][];
+            /** Protocols */
+            protocols: ("openai" | "anthropic")[];
+            /** Providers */
+            providers: components["schemas"]["ProviderOption"][];
+            /** Reasoning Efforts */
+            reasoning_efforts: ("off" | "low" | "medium" | "high" | "xhigh")[];
+        };
+        /** SettingsProvenance */
+        SettingsProvenance: {
+            /** Field */
+            field: string;
+            /** Name */
+            name: string;
+            /** Set */
+            set: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "default" | "db" | "env";
+        };
+        /** SettingsSnapshotResponse */
+        SettingsSnapshotResponse: {
+            capabilities: components["schemas"]["SettingsCapabilities"];
+            catalog: components["schemas"]["SettingsCatalog"] | null;
+            /** Fields */
+            fields: components["schemas"]["ChatFields"] | components["schemas"]["ConversionFields"];
+            /** Has Secret */
+            has_secret: boolean;
+            /** Provenance */
+            provenance: components["schemas"]["SettingsProvenance"][];
+            /** Revision */
+            revision: number;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "chat" | "conversion";
         };
         /** SettingsUpdateRequest */
         SettingsUpdateRequest: {
@@ -1532,9 +1649,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SettingsSnapshotResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1569,9 +1684,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SettingsSnapshotResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1620,7 +1733,9 @@ export interface operations {
     };
     clear_secret_api_v1_settings__scope__secret_delete: {
         parameters: {
-            query?: never;
+            query: {
+                expected_revision: number;
+            };
             header?: never;
             path: {
                 scope: string;
