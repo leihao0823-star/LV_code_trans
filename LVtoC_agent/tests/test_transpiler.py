@@ -2913,6 +2913,188 @@ def test_resolve_callee_paths_keeps_unresolvable_names(poly_tree):
     ]
 
 
+# ===== lv_trans.bridge.client.probe_reentrancy (fake COM) =====
+
+_COM_FORBIDDEN_NAMES = ("Run", "Abort", "Save", "SetControlValue", "SaveForPrevious")
+
+
+class _FakeComVI:
+    """Metadata-only stand-in for a LabVIEW VI COM object.
+
+    Property reads come from a dict; configured failures raise like the real
+    dynamic dispatch would. Any write to a public attribute is a violation:
+    the probe is read-only by contract.
+    """
+
+    def __init__(self, properties=None, failures=None):
+        object.__setattr__(self, "_properties", dict(properties or {}))
+        object.__setattr__(self, "_failures", dict(failures or {}))
+        object.__setattr__(self, "_public_writes", [])
+
+    def __getattr__(self, name):
+        if name in _COM_FORBIDDEN_NAMES:
+            raise AssertionError("read-only probe must not touch {}".format(name))
+        failures = object.__getattribute__(self, "_failures")
+        if name in failures:
+            raise failures[name]
+        properties = object.__getattribute__(self, "_properties")
+        if name in properties:
+            return properties[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        if not name.startswith("_"):
+            object.__getattribute__(self, "_public_writes").append((name, value))
+        object.__setattr__(self, name, value)
+
+
+def _fake_com_layer(monkeypatch, com_vis, app_properties=None):
+    """Patch module-level COM entry points so probe_reentrancy needs no LabVIEW."""
+
+    import types
+
+    import lv_trans.bridge.client as client_module
+
+    class _FakeApplication:
+        def __getattr__(self, name):
+            if name == "GetVIReference":
+                return lambda path: com_vis[str(path)]
+            props = app_properties or {}
+            if name in props:
+                return props[name]
+            raise AttributeError(name)
+
+    fake_win32com = types.SimpleNamespace(
+        dynamic=types.SimpleNamespace(Dispatch=lambda obj: obj)
+    )
+    application = _FakeApplication()
+    monkeypatch.setattr(client_module, "_dispatch_labview_application", lambda: application)
+    monkeypatch.setattr(client_module, "_win32com_client", lambda: fake_win32com)
+    return client_module
+
+
+def _count_com_init_pairs(monkeypatch):
+    """Track CoInitialize/CoUninitialize so probes prove STA pairing."""
+
+    pythoncom = pytest.importorskip("pythoncom")
+    calls = []
+    monkeypatch.setattr(pythoncom, "CoInitialize", lambda: calls.append("init"))
+    monkeypatch.setattr(pythoncom, "CoUninitialize", lambda: calls.append("uninit"))
+    return calls
+
+
+def _probe_client():
+    return ViAdvisorClient()
+
+
+def test_probe_reentrancy_reads_full_metadata(monkeypatch, tmp_path):
+    """All properties present: raw flags stay raw, tuples become str lists."""
+
+    vi_path = str(tmp_path / "demo.vi")
+    com_vi = _FakeComVI(
+        properties={
+            "Name": "demo.lvlib:demo.vi",
+            "VIType": 1,
+            "ExecState": 1,
+            "IsReentrant": False,  # 旧样本陷阱：非重入 VI 也存 ReentrancyType=1
+            "ReentrancyType": 1,
+            "Callees": ("lib:a.vi", "lib:b.vi"),
+            "_CalleesPaths": (str(tmp_path / "a.vi"), str(tmp_path / "b.vi")),
+        }
+    )
+    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+    com_calls = _count_com_init_pairs(monkeypatch)
+
+    info = _probe_client().probe_reentrancy(vi_path)
+
+    assert info["path"] == vi_path
+    assert info["qualified_name"] == "demo.lvlib:demo.vi"
+    assert info["vi_type"] == 1
+    assert info["exec_state"] == 1
+    assert info["is_reentrant"] is False
+    assert info["reentrancy_type"] == 1
+    assert info["callees"] == ["lib:a.vi", "lib:b.vi"]
+    assert info["callee_paths"] == [str(tmp_path / "a.vi"), str(tmp_path / "b.vi")]
+    assert info["callee_paths_error"] is None
+    assert info["property_errors"] == {}
+    assert info["probe_error"] is None
+    assert com_calls == ["init", "uninit"]
+    assert com_vi._public_writes == []
+
+
+def test_probe_reentrancy_survives_per_property_failures(monkeypatch, tmp_path):
+    """A failing _CalleesPaths stays distinguishable from an empty list."""
+
+    vi_path = str(tmp_path / "packed.vi")
+    com_vi = _FakeComVI(
+        properties={
+            "Name": "packed.lvlibp:packed.vi",
+            "VIType": 1,
+            "IsReentrant": 1,  # COM 布尔也可能以 0/1 整数返回
+            "ReentrancyType": 1,
+            "Callees": (),
+        },
+        failures={
+            "_CalleesPaths": RuntimeError("LabVIEW: (Hex 0x3F4) Cannot load block diagram."),
+            "ExecState": AttributeError("ExecState"),
+        },
+    )
+    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+
+    info = _probe_client().probe_reentrancy(vi_path)
+
+    assert info["is_reentrant"] is True  # 整数 1 归一为布尔
+    assert info["callee_paths"] is None  # 读失败 ≠ 空列表
+    assert "0x3F4" in info["callee_paths_error"]
+    assert "ExecState" in info["property_errors"]
+    assert info["exec_state"] is None
+    assert info["callees"] == []
+    assert info["probe_error"] is None
+
+
+def test_probe_reentrancy_keeps_unknown_flag_values_unclassified(monkeypatch, tmp_path):
+    """IsReentrant=2 / 缺失不能被悄悄折算成任一模式。"""
+
+    vi_path = str(tmp_path / "weird.vi")
+    com_vi = _FakeComVI(properties={"VIType": 1, "IsReentrant": 2, "ReentrancyType": 0})
+    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+
+    info = _probe_client().probe_reentrancy(vi_path)
+
+    assert info["is_reentrant"] is None
+    assert info["reentrancy_type"] == 0
+    assert info["qualified_name"] is None  # Name 读取失败 → None + 记录
+
+    missing = _FakeComVI(properties={"VIType": 1, "ReentrancyType": 1})
+    _fake_com_layer(monkeypatch, {vi_path: missing})
+    info2 = _probe_client().probe_reentrancy(vi_path)
+    assert info2["is_reentrant"] is None
+
+
+def test_probe_reentrancy_forbidden_members_never_touched(monkeypatch, tmp_path):
+    """读探测不得触发 Run/Save/Abort/SetControlValue 或任何属性写。"""
+
+    vi_path = str(tmp_path / "guard.vi")
+    com_vi = _FakeComVI(properties={"VIType": 1, "IsReentrant": False, "ReentrancyType": 1})
+    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+
+    info = _probe_client().probe_reentrancy(vi_path)
+
+    assert info["probe_error"] is None
+    assert com_vi._public_writes == []
+
+
+def test_probe_application_info_is_guarded(monkeypatch):
+    client_module = _fake_com_layer(monkeypatch, {}, app_properties={"Version": "20.0.1f1"})
+
+    info = _probe_client().probe_application_info()
+
+    assert info["labview_version"] == "20.0.1f1"
+    assert "ApplicationDirectory" in info["property_errors"]
+    assert info["application_directory"] is None
+    assert client_module is not None
+
+
 # ===== tests/test_python_gen_structures.py =====
 
 def _generate(pseudo: str, name: str = "Demo") -> str:

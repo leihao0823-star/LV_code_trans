@@ -1402,6 +1402,120 @@ class ViAdvisorClient:
             cancel_event=self._cancel_event,
         )
 
+    def probe_reentrancy(self, vi_path: str | Path) -> dict:
+        """Read-only reentrancy metadata probe for one VI.
+
+        Same shape as ``probe_vi_type``: its own COM STA, metadata reads
+        only — no Run/Abort/Save, no dialog guard, no restart handling.
+        Every property is read behind its own guard so a failed read stays
+        distinguishable from an empty list (``callees=None`` vs ``[]``);
+        raw values are preserved instead of being coerced to defaults.
+        """
+
+        vi_path = str(Path(vi_path).resolve())
+
+        def _body() -> dict:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            try:
+                lv = _dispatch_labview_application()
+                vi = _win32com_client().dynamic.Dispatch(lv.GetVIReference(vi_path))
+                errors: dict[str, str] = {}
+
+                def _read(name: str) -> Any:
+                    try:
+                        return getattr(vi, name)
+                    except Exception as exc:  # noqa: BLE001 - probe is advisory
+                        errors[name] = str(exc)
+                        return None
+
+                def _as_int(value: Any) -> int | None:
+                    if value is None or isinstance(value, bool):
+                        return None
+                    try:
+                        return int(value)
+                    except (TypeError, ValueError):
+                        return None
+
+                raw_flag = _read("IsReentrant")
+                is_reentrant: bool | None = None
+                if isinstance(raw_flag, bool):
+                    is_reentrant = raw_flag
+                elif isinstance(raw_flag, int) and not isinstance(raw_flag, bool) and raw_flag in (0, 1):
+                    is_reentrant = bool(raw_flag)
+
+                names = _read("Callees")
+                paths = _read("_CalleesPaths")
+
+                return {
+                    "path": vi_path,
+                    "qualified_name": _read("Name") if "Name" not in errors else None,
+                    "vi_type": _as_int(_read("VIType")),
+                    "exec_state": _as_int(_read("ExecState")),
+                    "is_reentrant": is_reentrant,
+                    "reentrancy_type": _as_int(_read("ReentrancyType")),
+                    "callees": None if names is None else [str(item) for item in names],
+                    "callee_paths": None if paths is None else [str(item) for item in paths],
+                    "callee_paths_error": errors.get("_CalleesPaths"),
+                    "property_errors": errors,
+                    "probe_error": None,
+                }
+            finally:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+        return call_with_timeout(
+            _body,
+            _vi_type_probe_timeout_seconds(),
+            label="LabVIEW COM reentrancy probe",
+            cancel_event=self._cancel_event,
+        )
+
+    def probe_application_info(self) -> dict:
+        """Guarded LabVIEW.Application runtime info for report headers.
+
+        Optional metadata: a failure only nulls the field and records the
+        error string; it never fails an audit run.
+        """
+
+        def _body() -> dict:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            try:
+                lv = _dispatch_labview_application()
+                errors: dict[str, str] = {}
+
+                def _read(name: str) -> Any:
+                    try:
+                        return getattr(lv, name)
+                    except Exception as exc:  # noqa: BLE001 - probe is advisory
+                        errors[name] = str(exc)
+                        return None
+
+                version = _read("Version")
+                app_dir = _read("ApplicationDirectory")
+                return {
+                    "labview_version": None if version is None else str(version),
+                    "application_directory": None if app_dir is None else str(app_dir),
+                    "property_errors": errors,
+                }
+            finally:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+        return call_with_timeout(
+            _body,
+            _vi_type_probe_timeout_seconds(),
+            label="LabVIEW COM application info probe",
+            cancel_event=self._cancel_event,
+        )
+
     def polymorphic_instances(self, vi_path: str | Path) -> list[str]:
         """Instance VI paths of a polymorphic VI, indexed by ``selection=N``.
 

@@ -1,0 +1,242 @@
+<title>VI 可重入审计设计</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f2f6fa;--paper:#ffffff;--ink:#172a3c;--muted:#506478;--accent:#1e5a85;--line:#cbd9e4;--warn:#795017;--wash:#e8f1f8;--code:#edf2f6;--display:"Microsoft YaHei UI","PingFang SC",sans-serif;--body:"Segoe UI","Microsoft YaHei",sans-serif;--mono:Consolas,"Cascadia Code",monospace;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121e29;--paper:#192a38;--ink:#e0ebf4;--muted:#adc1d2;--accent:#9bccec;--line:#3c5367;--warn:#efd098;--wash:#223e52;--code:#223442;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121e29;--paper:#192a38;--ink:#e0ebf4;--muted:#adc1d2;--accent:#9bccec;--line:#3c5367;--warn:#efd098;--wash:#223e52;--code:#223442;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;padding-inline:16px;padding-block:28px;background:var(--bg);color:var(--ink);font:16px/1.85 var(--body)}main{max-width:1100px;margin-inline:auto;background:var(--paper);padding:clamp(20px,4vw,54px)}header{display:grid;gap:12px;padding-bottom:24px;border-bottom:2px solid var(--accent)}h1,h2,h3{font-family:var(--display);line-height:1.4;text-wrap:balance}h1{font-size:clamp(27px,4vw,38px);margin:0}h2{font-size:24px;margin:42px 0 16px}h3{font-size:18px;margin:26px 0 10px}p{margin:10px 0;max-width:86ch}a{color:var(--accent);overflow-wrap:anywhere}a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.meta{color:var(--muted);font-size:14px}.scope{background:var(--wash);padding:16px 20px}.warning{color:var(--warn)}nav{display:flex;flex-wrap:wrap;gap:8px 20px;padding-block:20px;border-bottom:1px solid var(--line)}.table{max-width:100%;overflow-x:auto;margin-block:16px}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{border:1px solid var(--line);padding:10px 12px;vertical-align:top;text-align:left}th{background:var(--wash);font-weight:600}code{font:0.9em var(--mono);background:var(--code);padding:2px 4px;overflow-wrap:anywhere}pre{background:var(--code);padding:18px;overflow-x:auto;font:13px/1.75 var(--mono);max-width:100%}pre code{padding:0}li{margin-block:6px}footer{margin-top:42px;border-top:1px solid var(--line);padding-top:18px;font-size:14px;color:var(--muted)}.label{font:13px var(--mono);color:var(--accent);letter-spacing:.05em}
+@media(max-width:600px){body{padding-block:16px}main{padding:20px 16px}h2{font-size:21px}th,td{padding:8px}}
+@media print{:root{--bg:#fff;--paper:#fff;--ink:#000;--muted:#333;--accent:#174b70;--line:#bbb;--warn:#333;--wash:#eef3f7;--code:#f4f4f4}body{font-size:10pt;padding:0}main{max-width:none;padding:0}nav{display:none}h2,h3{break-after:avoid}tr,.scope{break-inside:avoid}a{text-decoration:none}.table{overflow:visible}pre{white-space:pre-wrap;overflow-wrap:anywhere}}
+</style>
+<main>
+<header>
+<div class="label">DESIGN BASELINE · v0.1 · 2026-09-21</div>
+<h1>VI 可重入审计工具设计说明</h1>
+<div class="meta">Windows · LabVIEW 2020 · 纯 COM 元数据 · 只读扫描 · Excel + JSON</div>
+<p>本文件定义待开发工具的功能边界、数据契约和报告含义；不是已实现功能说明，也不是 VI 自动修改指南。</p>
+<div class="scope"><strong>2026-09-21 首轮实施已交付：</strong>纯 COM 元数据审计、Excel/JSON 报告、CLI/图形入口与 x86 onedir exe 已实现；离线测试 38 例全绿，x64 与 exe 两轮实机只读冒烟通过。Shared Clone 真实样本、干净环境冒烟与 x64 构建仍待验证，详见配套文档 8.1 实施记录：<a href="可重入审计工具开发交接.html">开发交接与验收清单</a>。</div>
+</header>
+<nav aria-label="文档目录"><a href="#scope">目标与边界</a><a href="#rules">COM 判定</a><a href="#graph">扫描语义</a><a href="#architecture">架构</a><a href="#excel">Excel 契约</a><a href="#runtime">运行与交付</a><a href="#evidence">已有证据</a><a href="#limits">风险与后续</a></nav>
+
+<section id="scope">
+<h2>1. 目标与版本边界</h2>
+<p>针对 DLL 多实例共享状态排查，提供“选择目录或单个 VI → 枚举静态依赖 → 读取当前执行重入模式 → 导出 Excel”的桌面小工具。Excel 必须包含 <strong>VI 名称、VI 绝对路径</strong>，便于工程人员定位和人工评估。</p>
+<div class="table"><table><thead><tr><th>本版包含</th><th>本版不包含</th></tr></thead><tbody>
+<tr><td>文件夹递归扫描、单 VI 调用链扫描；tkinter 选择器及 CLI。</td><td>自动发现 DLL 导出根、解析构建规范、证明现有 DLL 与源码版本一致。</td></tr>
+<tr><td>通过 COM 读取 IsReentrant、ReentrancyType、VIType、ExecState 及依赖路径。</td><td>伪代码提取、程序框图解析、未初始化移位寄存器 / Feedback / FGV 状态识别。</td></tr>
+<tr><td>未设 Preallocated 的候选清单、人工确认清单、全清单；Excel + JSON。</td><td>自动将 VI 改为可重入、保存 VI、重编译 DLL、运行被扫 VI。</td></tr>
+<tr><td>后续交付 PyInstaller onedir exe，先验收 x86 构建。</td><td>VIRobotics、VI2Python、VIPM、安装包集成、SERIAL 或 mock_lock 调用。</td></tr>
+</tbody></table></div>
+<h3>1.1 报告不是“必须修改”结论</h3>
+<p><code>needs_preallocated</code> 保留为既定工作表标识，业务含义统一为 <strong>“未设 Preallocated 的待评估候选”</strong>。其入选条件不包含状态检测，不代表修改已获批准，也不保证修改可行。</p>
+<p><strong>2026-09-21 晚新增“需要可重入”判定（上下文筛选）：</strong>仅当候选 VI 的传递上游（调用链）或传递下游（被调链）中存在可重入 VI（Shared Clone / Preallocated Clone）时才进入输出；上下游均无可重入 VI 的候选自动筛除（如 Circuit_demo_x64 的 test.vi 链），完整清单保留在 JSON <code>filtered_no_reentrant_context</code> 以便追溯。链上存在模式未确认节点（MODE_UNKNOWN / 未扫描）时保守保留并在备注注明。该判定基于静态调用图，看不到并行循环与动态调用。</p>
+<p class="warning">不能承诺“改为 Preallocated 没有功能影响”。原本故意共享的功能全局变量、资源封装、初始化或同步行为可能依赖现有语义；克隆也不会自动隔离全局变量、外部 DLL、硬件句柄等共享资源。</p>
+<h3>1.2 对前期讨论的澄清</h3>
+<ul>
+<li>无需 VIRobotics 工具包，不等于没有 Python 第三方依赖：运行仍需 pywin32 和 openpyxl，exe 打包后由发行目录携带。</li>
+<li>去掉状态检测后，不能输出“已证明需要 Preallocated”的结论；候选清单仅在已扫描、可分类范围内成立，不保证覆盖未知依赖。</li>
+<li>目录模式把目录内全部 VI 作为根，不以某一个 DLL 入口的可达性排除其他目录内 VI。</li>
+<li><code>LV_TRANS_LABVIEW_BITNESS</code> 是位宽约束，不是跨位宽桥接器；x86 exe 不能仅靠改环境变量变成 x64 exe。</li>
+</ul>
+</section>
+
+<section id="rules">
+<h2>2. COM 数据来源与判定规则</h2>
+<p>数据通道为 <code>LabVIEW.Application → GetVIReference(absolute_path) → VirtualInstrument 属性读取</code>。不调用 <code>get_labview_vi_content.vi</code>，不需要从伪代码中寻找 Execution Reentrancy 设置。</p>
+<h3>2.1 重入模式</h3>
+<div class="table"><table><thead><tr><th>IsReentrant</th><th>ReentrancyType</th><th>规范化模式</th><th>候选判定</th></tr></thead><tbody>
+<tr><td>false</td><td>任意值或该字段读取失败</td><td>NON_REENTRANT</td><td>普通执行 VI 入候选；保留原始读取错误。</td></tr>
+<tr><td>true</td><td>0</td><td>SHARED_CLONE</td><td>普通执行 VI 入候选。</td></tr>
+<tr><td>true</td><td>1</td><td>PREALLOCATED_CLONE</td><td>不入修改候选；不阻断后代遍历。</td></tr>
+<tr><td>读取失败 / 非预期值</td><td>任意</td><td>UNKNOWN</td><td>进入人工确认。</td></tr>
+<tr><td>true</td><td>未知 / 读取失败</td><td>UNKNOWN</td><td>进入人工确认，不能默认成 Preallocated。</td></tr>
+</tbody></table></div>
+<p><strong>已有样本中的陷阱：</strong>之前检查的 14 个源码 VI 的 ReentrancyType 均为 1，但其中 12 个 IsReentrant 为 false。必须组合判断；这只是样本观察，不能写成“所有非重入 VI 恒为 1”。Shared Clone 的真实样本仍应在实施验收时补测。</p>
+<h3>2.2 探针字段</h3>
+<div class="table"><table><thead><tr><th>字段</th><th>类型</th><th>含义与失败处理</th></tr></thead><tbody>
+<tr><td>path / qualified_name</td><td>string / string|null</td><td>规范化绝对路径和 LabVIEW 名称；Name 失败时以文件名展示，不伪造库限定名称。</td></tr>
+<tr><td>vi_type / exec_state</td><td>int|null</td><td>区分普通、控件、全局、多态对象；记录执行状态。eBad 不自动等于元数据不可读。</td></tr>
+<tr><td>is_reentrant / reentrancy_type</td><td>bool|null / int|null</td><td>保留 COM 原值，不用默认 false、0 或 1 掩盖属性失败。</td></tr>
+<tr><td>callees / callee_paths</td><td>string[]</td><td>分别记录名称和解析路径；不能假设两个数组按索引严格配对。</td></tr>
+<tr><td>property_errors / callee_paths_error</td><td>object / string|null</td><td>逐属性错误。路径列表不可读与成功读取为空必须可区分。</td></tr>
+<tr><td>probe_error</td><td>object|null</td><td>无法获得 VI 引用时记录阶段、消息及可用 HRESULT；不伪造模式。</td></tr>
+</tbody></table></div>
+<p>使用 <code>_CalleesPaths</code> 的已验证行为限于现有 LabVIEW 2020 环境。该成员带下划线，适配其他版本前必须确认可访问性；失败时不得仅按 callee 名称猜测磁盘路径。</p>
+</section>
+
+<section id="graph">
+<h2>3. 扫描范围与调用图语义</h2>
+<h3>3.1 两种输入</h3>
+<ul>
+<li><strong>目录：</strong>递归发现扩展名大小写不敏感的 <code>.vi</code> 文件，按规范化路径稳定排序，全部作为根。空目录应提示“未发现 VI”，不能输出暗示合规的空成功报告。</li>
+<li><strong>单 VI：</strong>该 VI 是唯一根，遍历它的已解析依赖。v1 文件选择器只接收实体 VI 文件；直接选择整个 <code>.lvlibp</code> 不是本版入口。</li>
+<li><strong>目录外源码：</strong>若由根依赖到达，默认继续读取，并标记 <code>in_root_scope=false</code>。该标记描述是否位于用户输入范围内，不描述是否可达。</li>
+</ul>
+<h3>3.2 遍历规则</h3>
+<ol>
+<li>使用 BFS 队列；路径标准化、Windows 大小写不敏感去重；保存原始展示路径。</li>
+<li>记录每条已解析边、直接父节点及第一条到达根的见证路径；多根来源可由最终图计算，不通过把同一个 VI 多次入队实现。</li>
+<li>控件 <code>.ctl/.ctt</code> 不作为执行 VI 候选。标准库和显式跳过目录只记录边界，不展开；根 VI 豁免“位置跳过”，但不豁免类型检查。<strong>（2026-09-28 实施修复）</strong>豁免同样覆盖目录模式的入口发现与探测开关：目标目录自身位于安装根内（如 <code>vi.lib\addons\StarSim FPGA</code>）时，目录内 VI 就是审计对象、照常探测，不再被外部根整体跳过（此前误报“目录内未找到可审计的 .vi 文件”）；<code>--no-probe-external</code> 只关闭目标范围外依赖的探测，不影响显式入口。外部根过滤仍作用于目标目录<em>内部包含</em>的安装子树（如整盘扫描不把 NI 库当入口）。</li>
+<li>默认跳过已识别 LabVIEW 安装根内的依赖，可通过重复的 <code>--extra-skip-dir</code> 增加目录。采用路径边界比较，不用裸字符串 startswith 误跳相似目录；跳过策略写入报告。<strong>依赖 VI 默认扫描（2026-09-22）</strong>：安装目录下的可达依赖默认只读探测（界面复选框默认勾选，<code>--no-probe-external</code> 关闭），分两类处理——<strong>自装工具包位置</strong>（<code>vi.lib\addons</code>、<code>user.lib</code>，如 StarSim）正常参与判定、可进修改候选；<strong>NI 核心库</strong>（vi.lib 本体、instr.lib 等自带库）同样探测其可重入模式作为上下游判定<strong>触发源</strong>（2026-09-22 pro_compare 修复：调用可重入 <code>A x Vector.vi</code> 的 VI 必须能被触发进候选），但标记 <code>core_lib=true</code>，自身<strong>永不进候选表</strong>（NI 库不可自行修改）。显式 <code>--extra-skip-dir</code> 始终生效。</li>
+<li>可解析的目录外自有源码继续扫描。不要把“目录外”一概视为第三方库。</li>
+<li>每个 VI 即使已经 Preallocated，仍继续遍历后代。</li>
+<li><code>--max-vis=1000</code> 默认限制实际 VI 元数据探针次数；超出后记录未扫描路径及原因，结果为 PARTIAL，不静默截断。</li>
+</ol>
+<h3>3.3 特殊对象与不完整边界</h3>
+<div class="table"><table><thead><tr><th>情形</th><th>处理</th><th>报告含义</th></tr></thead><tbody>
+<tr><td>lvlibp 内部 VI</td><td>保留容器内部绝对虚拟路径，尝试元数据探针；不以普通文件 exists() 将其预先否定，不尝试解包或读取框图。</td><td>已读模式照常记录；opaque=true。未设 Preallocated 时为“需回对应源码修改并重新打包”的候选；即使模式已 Preallocated，内部不完整性仍需人工确认。</td></tr>
+<tr><td>多态 VI</td><td>复用已有多态标识和实例解析能力；优先使用已解析实例路径。仅能获取部分实例时记录不完整。<strong>外壳自身模式常读出 UNKNOWN（COM 对外壳返回的 IsReentrant/ReentrancyType 无执行语义），按预期处理：不计入上下文筛选的不确定性，也不作为 MODE_UNKNOWN 复核条目/数据缺口</strong>（2026-09-22 Debug_plot_warefrom 误保留修复）。</td><td>多态外壳不列为普通 VI 修改候选；具体实例独立判定。未能展开时进入人工确认。</td></tr>
+<tr><td>Global VI / 其他非普通执行类型</td><td>记录 VIType，不因 IsReentrant=false 就推荐设 Preallocated。</td><td>全局共享状态不能靠普通 clone 设置解决；进入人工确认或明确类型排除。</td></tr>
+<tr><td>某属性失败，其他属性成功</td><td>保留已读字段和模式；继续处理已解析依赖。</td><td>模式已知可入候选，同时可因依赖不完整进入人工确认；两表不是互斥集合。</td></tr>
+<tr><td>名字存在但路径缺失 / 两列表不一致</td><td>保留 resolved edges 和 unresolved dependencies；不生成猜测路径。</td><td>依赖不完整，PARTIAL。</td></tr>
+<tr><td>COM 超时 / 失联</td><td>保留已完成结果并停止后续 COM 调用；不强杀、重启、Abort LabVIEW。</td><td>PARTIAL；未处理节点标记停止原因，不能显示“扫描通过”。</td></tr>
+<tr><td>NI 核心库 VI（vi.lib 本体、instr.lib 等自带库；默认探测开启时）</td><td><code>core_lib=true</code>：只读探测模式与依赖，照常展开下游；不进候选表。未设预分配（NON_REENTRANT/SHARED）且<strong>传递上游存在可重入 VI</strong> 的以 EXTERNAL_LIB_REENTRANT_CONTEXT 进 manual_review（备注触发 VI）供参考；其余仅记录于 all_vis/JSON。</td><td>核心库的可重入模式是上下游判定的有效触发源（pro_compare → A x Vector 场景），链路穿过核心库 VI 时下游仍然可见。核心库自身不可自行修改，进候选表只有噪音。该留痕是披露边界而非探测失败，不降级 PARTIAL。</td></tr>
+<tr><td>按策略跳过标准库（--no-probe-external 关闭探测时；显式 --extra-skip-dir 始终）</td><td>作为显式范围排除记录；其中<strong>传递上游存在已探测可重入 VI</strong> 的依赖以 EXTERNAL_LIB_REENTRANT_CONTEXT 进 manual_review（备注触发 VI），其余静默排除。</td><td>不保证库内部状态隔离。预期范围排除本身不等于探针失败，不降级 PARTIAL。注意：关闭探测时被跳过依赖的模式未知，链路穿过它的上下游触发可能漏判——需要完整判定时保持默认开启。</td></tr>
+</tbody></table></div>
+<p>COM 返回的是<strong>观察到的静态依赖图</strong>，可能包含非执行依赖，也无法保证覆盖动态调用。<code>Callees=[]</code> 不是“无状态”证明；对 lvlibp 更不是“没有下游”证明。</p>
+<h3>3.4 分类公式</h3>
+<pre><code>candidate(v) = observed_reachable(v)
+               AND ordinary_execution_vi(v)
+               AND mode(v) IN {NON_REENTRANT, SHARED_CLONE}
+               AND NOT policy_excluded(v)
+               AND NOT core_lib(v)          // NI 核心库可作触发源，但不可自行修改
+               AND reentrant_context(v)     // 传递上下游存在可重入 VI，否则筛除留痕
+
+manual_review(v) = mode_unknown(v) OR probe_failed(v)
+                   OR opaque_or_unresolved(v)
+                   OR unsupported_execution_type(v)
+                   OR not_scanned_due_to_limit_or_stop(v)
+                   OR (external_lib_skipped(v) AND upstream_reentrant(v))
+                   OR (core_lib(v) AND mode(v) IN {NON_REENTRANT, SHARED_CLONE}
+                       AND upstream_reentrant(v))</code></pre>
+<p>lvlibp 内可确认是普通执行 VI 的成员允许以“源码侧修改”候选呈现。非普通类型不套用上述普通执行 VI 规则。循环由 visited/worklist 终止，无需本版实现状态反向传播或 SCC 分析。</p>
+</section>
+
+<section id="architecture">
+<h2>4. 架构与只读边界</h2>
+<pre><code>tkinter / argparse
+       │ target + output + scope policy
+       ▼
+输入检查 ── 位宽检查 ── 根发现
+       │
+       ▼
+collect · BFS ───────────────► probe_reentrancy
+       │                         │ 自有 COM STA
+       │                         ▼
+       │                  LabVIEW.GetVIReference
+       │                  只读 VI 属性
+       ▼
+ViAuditInfo + observed edges + unresolved/skipped
+       │
+       ▼
+analyze · 模式分类 / 候选 / 人工确认 / 状态
+       │
+       ▼
+write_reports ──────────────► .xlsx + .json</code></pre>
+<p>核心计算和报告模块支持 FakeClient 注入，可完全脱离 LabVIEW 做单元测试。客户端构造、生命周期和导入依赖需复用仓库现有接口，并确保审计路径不触发工具 VI 校验、运行或自动恢复。</p>
+<h3>4.1 禁止的操作</h3>
+<p>目标 VI 路径中不得出现属性赋值、<code>Run</code>、<code>Abort</code>、<code>Save</code>、<code>SetControlValue</code>，不得修改注册表激活信息、自动关闭用户前面板、强杀或重启 LabVIEW。只释放由本工具持有的引用，不退出用户的 LabVIEW 会话。</p>
+<p>“只读”保证的是工具不执行上述写入与运行操作，不承诺加载 VI 完全没有副作用：LabVIEW 可能加载依赖、产生内存编译状态或弹出缺依赖窗口。遇到阻塞应报告并停止，不以强制 UI 操作掩盖问题。</p>
+<h3>4.2 结果状态</h3>
+<ul>
+<li><strong>OK：</strong>本次配置范围内的静态元数据扫描完成，无待处理的不确定项。可以存在候选 VI；OK 不表示 DLL 并发安全。</li>
+<li><strong>PARTIAL：</strong>已有结果可用，但存在无法读取、opaque、未解析、达到上限、停止或其他需要人工确认的情况。</li>
+<li><strong>致命启动 / 导出失败：</strong>明确报错，不生成看似完成的工作簿。已有 JSON 或部分文件需标注其状态与绝对路径。</li>
+</ul>
+</section>
+
+<section id="excel">
+<h2>5. Excel 与 JSON 报告契约</h2>
+<p>目录模式和单 VI 模式输出同一格式。每次运行使用独立输出子目录，避免覆盖之前的报告。文件名为 <code>reentrancy_audit.xlsx</code> 和 <code>reentrancy_audit.json</code>。</p>
+<h3>5.1 三个固定工作表</h3>
+<div class="table"><table><thead><tr><th>Sheet</th><th>列顺序</th><th>定位</th></tr></thead><tbody>
+<tr><td>needs_preallocated</td><td>序号、VI名称、绝对路径、直连调用者数、调用链(主vi→本VI)、备注（含上下游可重入触发关联）</td><td>未设 Preallocated 且上下游（传递）存在可重入 VI 的候选。判定基于静态调用图，不保证修改后无功能影响；备注含“保守保留”字样者为链上有未确认模式节点、保守保留（2026-09-22 删“必须修改为可重入”“LabVIEW限定名”两列——判定信息保留在备注，限定名等原始值见 all_vis 表与 JSON；同日“示例见证链(入口→本VI)”列更名“调用链(主vi→本VI)”，三表一致）。</td></tr>
+<tr><td>manual_review</td><td>VI名称、绝对路径、当前模式、原因码、原因详情、下一步建议</td><td>无法判断模式或依赖范围；允许与候选表重叠，允许记录已 Preallocated 但内部不透明的 VI。</td></tr>
+<tr><td>all_vis</td><td>VI名称、绝对路径、限定名称、当前模式、VIType、ExecState、IsReentrant原值、ReentrancyType原值、是否根、是否输入范围内、不透明边界、跳过原因、探针错误、调用者、依赖路径、备注</td><td>所有发现的 VI 记录，包含未探测 / 跳过记录并明确标记；不得把未探测写成探测成功。</td></tr>
+</tbody></table></div>
+<p>公共说明行必须含扫描目标、状态、时间和候选语义。建议第 1 行为说明，第 2 行为统计，第 3 行为列标题，第 4 行起为数据；冻结到 C4，使前两列和表头在滚动时可见，筛选范围从第 3 行开始。三个表即使没有数据也保留表头。</p>
+<p><strong>名称规范：</strong>“VI名称”为叶子文件名，例如 circuit_example.vi；“限定名称”单独保留 LabVIEW 库限定名字。没有名称读数时可由路径取叶子名，但不得丢失绝对路径。</p>
+<h3>5.2 导出可靠性</h3>
+<ul>
+<li>使用 openpyxl 写 .xlsx，目标机不要求安装 Microsoft Excel；用 Excel 或兼容工具查看。</li>
+<li>所有源自路径、名称、错误文本的单元格强制按文本写入，避免以 <code>=</code> 开头的 VI 名称被解释为公式；保留 JSON 原文。</li>
+<li>长依赖列表在 Excel 中可截断并明确注明，JSON 保留完整内容；处理 Excel 单元格长度限制和 XML 非法控制字符。</li>
+<li>使用临时文件完成写入后重命名；文件被 Excel 占用、无写权限等情况明确报错，不覆盖既有有效结果。</li>
+<li>工作表行数和 JSON 计数一致；候选与人工确认可能重叠，总数不可直接相加。</li>
+</ul>
+<h3>5.3 JSON 基线</h3>
+<pre><code>schema_version: "0.2-reentrancy-audit-metadata"
+audit_kind: "CURRENT_MODE_INVENTORY"
+status: "OK" | "PARTIAL"
+state_detection: "NOT_PERFORMED"
+source_modified_by_tool: false
+target, target_kind, started_at, finished_at
+runtime: {process_bitness, requested_labview_bitness,
+          observed_labview_version, observed_application_directory}
+scope: {roots, skip_dirs, max_vis, dependency_model,
+        call_graph_complete: false}
+decision_rule, limitations
+summary: {discovered, probed, candidates, manual_review,
+          preallocated, skipped, failed, unscanned}
+vis: [ViAuditInfo ...]
+edges: [{caller_path, callee_path, source} ...]
+unresolved_dependencies: [...]
+unscanned_paths: [...]</code></pre>
+<p>运行环境读取不到的字段为 null 并附错误，不能填猜测值。<code>call_graph_complete=false</code> 表示本工具不作“完整执行调用图”证明，与“本次静态枚举完成”的 OK 状态不矛盾。</p>
+</section>
+
+<section id="runtime">
+<h2>6. 运行方式与交付规格</h2>
+<h3>6.1 用户操作</h3>
+<p>无 target 时启动 tkinter 主窗口（2026-09-21 晚重构，替代早期的“目录选择器取消后再弹文件选择器”两段式流程）：窗口内“选择文件夹…”/“选择 VI 文件…”指定目标，可改报告输出目录与 --max-vis（输出栏默认留空 = exe 所在目录，界面只以“留空 = 默认 ...\目录名”缩写提示，不铺满长路径）；“开始扫描”后在同窗口滚动日志 + 进度条展示过程，扫描中关闭窗口需二次确认（避免误关静默丢失）。完成后主窗口常驻“报告”区，显示 Excel 绝对路径并提供“打开 Excel”“打开报告目录”一键定位，防止报告藏在 %LOCALAPPDATA% 深处找不到。exe 以 --noconsole 纯窗口模式交付（无误关黑色控制台杀掉扫描的风险；带参数的 CLI 调用仍可执行，只是无控制台回显，结果看报告目录与退出码）。CLI 正常打印，不阻塞等待键盘输入。</p>
+<div class="table"><table><thead><tr><th>参数</th><th>约定</th></tr></thead><tbody>
+<tr><td>target</td><td>可选位置参数；文件夹或单个 VI。</td></tr>
+<tr><td>-o / --output</td><td>报告父目录，每次生成唯一 audit_时间戳_短标识 子目录。</td></tr>
+<tr><td>--max-vis</td><td>正整数，默认 1000；限制 VI COM 探针次数。</td></tr>
+<tr><td>--extra-skip-dir</td><td>可重复；明确追加需要排除的依赖目录。</td></tr>
+<tr><td>--help</td><td>不连接 LabVIEW即可输出用法。</td></tr>
+</tbody></table></div>
+<p>退出码：<strong>0</strong> 表示报告完成且状态 OK；<strong>1</strong> 表示 PARTIAL、运行错误或用户取消；<strong>2</strong> 保留给 argparse 参数错误。是否有候选不单独造成非零退出码。</p>
+<p>源码运行的默认报告目录为项目已忽略的 <code>output/reentrancy_audit/</code>。exe 默认输出为 <strong>exe 相对路径</strong>（2026-09-21 晚调整）：audit_ 时间戳子文件夹直接生成在 exe 所在目录，用户无需指定相对路径名称；若 exe 放在不可写位置（如 Program Files），需在界面或 -o 指定输出目录。不依赖启动工作目录。</p>
+<h3>6.2 位宽与环境</h3>
+<div class="table"><table><thead><tr><th>目标</th><th>运行条件</th><th>当前保证</th></tr></thead><tbody>
+<tr><td>LabVIEW 2020 x86</td><td>32 位 Python 或 x86 exe，位宽配置为 32。</td><td>项目默认路径；工具完整端到端待开发验收。</td></tr>
+<tr><td>LabVIEW 2020 x64</td><td>64 位 Python 或另行构建的 x64 exe，位宽配置为 64。</td><td>已有一次 x64 元数据读取证据；不代表 x86 exe 可直接连接 x64。</td></tr>
+<tr><td>只有 LabVIEW Runtime</td><td>不作为本版支持环境。</td><td>需带可用 COM 自动化的 LabVIEW 开发环境及目标 VI 所需依赖。</td></tr>
+</tbody></table></div>
+<p>跨位宽 DLL、packed library 或插件依赖可能使 VI 无法正常加载。目录名含 x64 不能直接决定工具位宽，也不能承诺所有 x64 工程在 x86 中可完整读取。启动先验证进程位宽与配置一致，再记录实际 LabVIEW 实例信息；匹配失败应快速停止。</p>
+<h3>6.3 exe 内容</h3>
+<pre><code>ReentrancyAudit/
+  ReentrancyAudit.exe
+  _internal/             # Python、pywin32、openpyxl、tkinter 等依赖
+  README.txt</code></pre>
+<p>这是 onedir 目录交付，不是“只有一个 exe 文件”。无 tools/、package/、mock/ 携带；不内嵌 LabVIEW、第三方 VI 包或许可证。分发前必须完成无源码目录、无 VIRobotics 的干净环境冒烟。x64 构建为单独的后续验收项，不作为当前 x86 发行物的隐含能力。</p>
+</section>
+
+<section id="evidence">
+<h2>7. 已有实测证据与不可推导项</h2>
+<p>以下内容来自此前的只读元数据探查记录，不是待开发工具的运行结果。工作区证据位置：<code>LVtoC_agent/output/reentrancy_audit/circuit_demo_x64_metadata.json</code> 及同名 .csv；生成目录被 Git 忽略，交接到新机器时不保证存在。</p>
+<div class="table"><table><thead><tr><th>对象 / 范围</th><th>之前观察到的事实</th><th>不能据此推导</th></tr></thead><tbody>
+<tr><td>Circuit_demo_x64 目录内 14 个实体源码 VI</td><td>12 个 NON_REENTRANT、2 个 PREALLOCATED_CLONE；状态检测未进行。</td><td>不能写成“12 个都必须改”或“已经扫描完所有传递依赖”。</td></tr>
+<tr><td>circuit_example_top.vi → circuit_example.vi</td><td>均为 NON_REENTRANT，观察到静态依赖。</td><td>候选而非状态隔离证明。</td></tr>
+<tr><td>LC_CORE_VI_wrapper.vi（packed 成员）</td><td>模式读数为 PREALLOCATED_CLONE，依赖列表为空；框图曾报 0x3F4。</td><td>内部调用 / 状态未知；纯 COM 版不再尝试读框图，但边界仍不透明。</td></tr>
+<tr><td>Trans_SyS.vi</td><td>记录到目录外源码引用。</td><td>之前未遍历，不能预先填写新工具的下游计数或模式结论。</td></tr>
+<tr><td>add.vi</td><td>ExecState=0（eBad），但元数据读取成功。</td><td>不能将 eBad 自动判成探针失败，也不能推断可以安全运行。</td></tr>
+<tr><td>clone_compare.vi / pro_compare.vi</td><td>PREALLOCATED_CLONE。</td><td>不能推断后代已 Preallocated 或外部资源已隔离。</td></tr>
+</tbody></table></div>
+<p>目录模式中上述 14 个源码 VI 都是根；若读数未变化且为普通执行 VI，12 个非重入源码 VI 都应成为候选，不能只输出 DLL 入口链中的两个。单入口模式以实际可达结果为准，且 packed 和目录外依赖使全量结果仍需实测。</p>
+</section>
+
+<section id="limits">
+<h2>8. 风险、人工处理与后续版本</h2>
+<ul>
+<li><strong>误用名单：</strong>报告需要始终显示“候选，不是必须修改”。人工确认业务状态归属和调用约束后，再决定是否改动。</li>
+<li><strong>动态调用与外部共享：</strong>仅 COM 静态依赖不可证明完整性；全局变量、队列、DVR、硬件和外部 DLL 的状态隔离不在本版判定能力内。</li>
+<li><strong>DLL 实例语义：</strong>Preallocated clone 不应等同于“每个外部 DLL 调用者 / handle 一份独立状态”，必须结合调用模型验证。</li>
+<li><strong>自动修改暂缓：</strong>用户已选择本版只出报告。后续如增加 COM 写入，应先在授权副本验证属性可写性、保存与恢复行为，再设计逐项选择、备份、复读和审计日志。本文不确认当前写入 API 已可用。</li>
+<li><strong>状态收窄另立版本：</strong>若需回答“哪些 VI 真正需要实例隔离”，应另行设计 LabVIEW Scripting 或经验证的状态提取；不把引擎或许可证机制悄悄加回 v1。</li>
+</ul>
+</section>
+<footer>设计基线 v0.2 · 当前阶段：首轮实施已交付（2026-09-21） · 配套 <a href="可重入审计工具开发交接.html">开发交接与验收清单</a>（含 8.1 实施记录与未解决问题）。</footer>
+</main>
