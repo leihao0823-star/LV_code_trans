@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Literal, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictStr, conint, constr
 
 from ..models import DB_SCHEMA_VERSION, EVENT_SCHEMA_VERSION
 
@@ -55,20 +55,70 @@ class ConversationRenameRequest(_Strict):
     expected_revision: int = Field(ge=0)
 
 
+class ActiveRunSummaryResponse(_Strict):
+    request_id: str
+    status: str
+    phase: str
+    last_sequence: int
+
+
+class ConversationSummaryResponse(_Strict):
+    id: str
+    title: str
+    created_at: str
+    updated_at: str
+    revision: int
+    deleted: bool = False
+    active_run: Optional[ActiveRunSummaryResponse] = None
+    has_pending_approval: bool = False
+
+
+class QuotedMessageResponse(_Strict):
+    source_message_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    truncated: bool
+
+
+class ConversationDetailResponse(ConversationSummaryResponse):
+    draft_quote: Optional[QuotedMessageResponse] = None
+    draft_text: str
+    agent_mode: Literal["auto", "plan", "edit", "manual"]
+    vi_permission_mode: Literal["ask", "auto", "full"]
+
+
 class ConversationListResponse(_Strict):
-    items: List[Dict[str, Any]]
+    items: List[ConversationSummaryResponse]
     next_cursor: Optional[str] = None
 
 
+class MessageResponse(_Strict):
+    id: str
+    conversation_id: str
+    ordinal: int
+    request_id: str
+    role: str
+    kind: str
+    payload_version: int
+    # Versioned legacy messages/tool_memory have deliberately extensible bodies.
+    payload: Dict[str, Any]
+
+
+class MessageListResponse(_Strict):
+    items: List[MessageResponse]
+    next_after_ordinal: Optional[int] = None
+    next_before_ordinal: Optional[int] = None
+
+
 class DraftUpdateRequest(_Strict):
+    quote_message_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
     text: str = Field(default="", max_length=512 * 1024)
     expected_revision: int = Field(ge=0)
 
 
 class PolicyUpdateRequest(_Strict):
-    agent_mode: Optional[str] = None
-    vi_permission_mode: Optional[str] = None
-    conversion_target: Optional[str] = None
+    agent_mode: Optional[Literal["auto", "plan", "edit", "manual"]] = None
+    vi_permission_mode: Optional[Literal["ask", "auto", "full"]] = None
     expected_revision: int = Field(ge=0)
 
 
@@ -92,16 +142,94 @@ class GrantRedeemRequest(_Strict):
 
 
 class RunCreateRequest(_Strict):
+    quote_message_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=1024 * 1024)
     action: Optional[str] = None
     target: Optional[str] = None
     attachment_grant_ids: List[str] = Field(default_factory=list)
+    skill_ids: List[str] = Field(default_factory=list)
     idempotency_key: Optional[str] = Field(default=None, max_length=128)
+
+
+class RunToolResponse(_Strict):
+    tool_call_id: str
+    tool_name: str
+    status: str
+    phase: Optional[str] = None
+    ok: Optional[bool] = None
+    error: Optional[str] = None
+
+
+class RunProjectionResponse(_Strict):
+    status: str = "preparing"
+    phase: str = ""
+    error: str = ""
+    text: str = ""
+    reasoning: str = ""
+    tools: List[RunToolResponse] = Field(default_factory=list)
+    pending_approval: Optional[str] = None
+    attachments: List[str] = Field(default_factory=list)
+    artifact_ids: List[str] = Field(default_factory=list)
+    cancel_requested: bool = False
+    force_cancel_requested: bool = False
+    terminal: bool = False
+    last_sequence: int = 0
+
+
+class RunRecordResponse(_Strict):
+    request_id: str
+    conversation_id: str
+    status: str
+    phase: str
+    idempotency_key: str
+    request_digest: str
+    config_summary: Dict[str, Any]
+    last_sequence: int
+    projection: RunProjectionResponse
+    created_at: str
+    updated_at: str
+    terminal_at: Optional[str] = None
+
+
+class RunSubmissionResponse(RunRecordResponse):
+    # Older/incomplete accepted runs can lack a persisted user row. Never fake
+    # that row from submitted text, config, or authorization state.
+    user_message: Optional[MessageResponse] = None
+
+
+class RunResponse(RunRecordResponse):
+    high_water: int
 
 
 class ForceCancelRequest(_Strict):
     challenge_id: str = Field(min_length=1)
     confirmed: bool = False
+
+
+# -- artifacts ------------------------------------------------------------------------
+
+
+class ArtifactResponse(_Strict):
+    artifact_id: str
+    request_id: str
+    target: str
+    kind: str
+    display_name: str
+    revision: int
+    updated_at: str
+
+
+class ArtifactListResponse(_Strict):
+    items: List[ArtifactResponse]
+
+
+class ArtifactPreviewResponse(_Strict):
+    artifact_id: str
+    display_name: str
+    text: str
+    truncated: bool
+    size_bytes: int
+    revision: int
 
 
 # -- approvals ------------------------------------------------------------------------
@@ -122,15 +250,28 @@ class SettingsUpdateRequest(_Strict):
     fields: Dict[str, Any]
 
 
+class AgentSettingsPatch(_Strict):
+    supplemental_prompt: Optional[constr(strict=True, max_length=8192)] = None
+    enabled_skill_ids: Optional[List[StrictStr]] = None
+    max_agent_rounds: Optional[conint(strict=True, ge=1, le=24)] = None
+    max_tool_calls: Optional[conint(strict=True, ge=1, le=128)] = None
+    context_budget_chars: Optional[conint(strict=True, ge=16000, le=120000)] = None
+
+
+class AgentSettingsUpdateRequest(_Strict):
+    expected_revision: int = Field(ge=0)
+    fields: AgentSettingsPatch
+
+
 class SecretWriteRequest(_Strict):
     value: str = Field(min_length=1, max_length=8192)
     expected_revision: int = Field(ge=0)
 
 
-SettingsScope = Literal["chat", "conversion"]
+SettingsScope = Literal["chat", "agent", "conversion"]
 ChatProvider = Literal["GLM", "GPT", "DeepSeek"]
 ChatProtocol = Literal["openai", "anthropic"]
-ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh"]
+ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
 
 class ChatFields(_Strict):
@@ -140,6 +281,29 @@ class ChatFields(_Strict):
     protocol: ChatProtocol
     reasoning_effort: ReasoningEffort
     thinking_enabled: bool
+
+
+class AgentFields(_Strict):
+    supplemental_prompt: str
+    enabled_skill_ids: List[str]
+    max_agent_rounds: int
+    max_tool_calls: int
+    context_budget_chars: int
+
+
+class SkillMetadataResponse(_Strict):
+    id: str
+    title: str
+    description: str
+    version: str
+    digest: str
+    allowed_tools: List[str]
+    phases: List[str]
+    fragment_budget: int
+
+
+class SkillCatalogResponse(_Strict):
+    skills: List[SkillMetadataResponse]
 
 
 class ConversionFields(_Strict):
@@ -174,6 +338,14 @@ class ModelOption(_Strict):
     supported_efforts: List[ReasoningEffort]
     supports_thinking: bool
     supports_tools: bool
+    capabilities_known: bool = True
+
+
+class ModelDiscoveryResponse(_Strict):
+    models: List[ModelOption]
+    source: Literal["remote", "catalog"]
+    notice: str
+    revision: int
 
 
 class SettingsCatalog(_Strict):
@@ -186,7 +358,7 @@ class SettingsCatalog(_Strict):
 class SettingsSnapshotResponse(_Strict):
     scope: SettingsScope
     revision: int
-    fields: Union[ChatFields, ConversionFields]
+    fields: Union[ChatFields, AgentFields, ConversionFields]
     catalog: Optional[SettingsCatalog]
     capabilities: SettingsCapabilities
     provenance: List[SettingsProvenance]

@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 from ..bridge.client import OperationCanceledError, ViAdvisorClient, ViAdvisorError
 from ..bridge.labview_bitness import labview_com_bitness_problem
-from ..common.exceptions import ComDisconnectedError, ComTimeoutError
+from ..common.exceptions import ComDisconnectedError, ComTimeoutError, ExtractError
 from ..common.polymorphic import instance_names, resolve_names_to_paths
 
 SCHEMA_VERSION = "0.2-reentrancy-audit-metadata"
@@ -389,6 +389,7 @@ def collect(
     external_roots: Sequence[str | Path] | None = None,
     probe_external: bool = False,
     on_progress: Callable[[str, int, int, str], None] | None = None,
+    session_error: BaseException | None = None,
 ) -> AuditGraph:
     """BFS-probe reachable VIs; per-VI failures are recorded, session failures stop.
 
@@ -440,6 +441,12 @@ def collect(
         seen.add(node.norm)
         queue.append(node.path)
 
+    if session_error is not None:
+        graph.stopped_reason = f"会话级 COM 失败，停止后续扫描: {type(session_error).__name__}: {session_error}"
+        for node in graph.nodes.values():
+            node.skip_reason = SkipReason.NOT_SCANNED_STOPPED
+        return graph
+
     scanned = 0
     while queue:
         current = queue.pop(0)
@@ -489,7 +496,11 @@ def collect(
                 pass
         try:
             info = client.probe_reentrancy(node.path)
-        except SESSION_ERRORS as exc:
+        except Exception as exc:  # per-VI data gaps differ from invalid bindings
+            if not (isinstance(exc, SESSION_ERRORS) or isinstance(exc, ExtractError) and not exc.session_valid):
+                node.probe_error = f"{type(exc).__name__}: {exc}"
+                node.notes.append("COM 探测失败；下游依赖不可知")
+                continue
             node.probe_error = f"{type(exc).__name__}: {exc}"
             graph.stopped_reason = f"会话级 COM 失败，停止后续扫描: {type(exc).__name__}: {exc}"
             node.skip_reason = SkipReason.NOT_SCANNED_STOPPED
@@ -500,10 +511,6 @@ def collect(
                     remaining.skip_reason = SkipReason.NOT_SCANNED_STOPPED
             queue.clear()
             break
-        except Exception as exc:  # noqa: BLE001 - 单 VI 失败记录后继续
-            node.probe_error = f"{type(exc).__name__}: {exc}"
-            node.notes.append("COM 探测失败；下游依赖不可知")
-            continue
 
         node.qualified_name = info.get("qualified_name")
         node.vi_type = info.get("vi_type")
@@ -1053,10 +1060,15 @@ def run_audit(
     client = (client_factory or ViAdvisorClient)()
     try:
         labview_info: dict[str, Any] | None = None
+        session_error = None
         try:
             labview_info = client.probe_application_info()
-        except Exception:  # noqa: BLE001 - 报告头元数据可选
-            labview_info = None
+        except Exception as exc:
+            if isinstance(exc, SESSION_ERRORS) or isinstance(exc, ExtractError) and not exc.session_valid:
+                session_error = exc
+                labview_info = {"labview_version": None, "application_directory": None,
+                                "binding_error": exc.to_dict() if isinstance(exc, ExtractError) else str(exc)}
+            # Optional header properties are data gaps, not binding failures.
         if on_progress is not None:
             try:
                 on_progress("start", 0, len(roots), f"审计入口 {len(roots)} 个")
@@ -1070,6 +1082,7 @@ def run_audit(
             scope_dirs=scope_dirs,
             probe_external=probe_external,
             on_progress=on_progress,
+            session_error=session_error,
         )
     finally:
         try:

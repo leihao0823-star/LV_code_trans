@@ -3,21 +3,20 @@
 import os
 from pathlib import Path
 
-# Repo-local copy: LV_code_trans/tools/vi_advisor/... (same VIs as NI AI Agent bundle).
-_REPO_TOOLS_ROOT = Path(__file__).resolve().parents[3] / "tools"
+# Parent of vi_advisor in the 64-bit NI AI Agent bundle.
 _NI_TOOLS_ROOT = Path(
-    r"C:\Program Files (x86)\National Instruments\LabVIEW 2020\examples\VIRobotics\AI Agent\tools",
+    r"C:\Program Files\National Instruments\LabVIEW 2020\examples\VIRobotics\AI Agent\tools",
 )
 
 
 def _resolve_tools_root() -> Path:
-    """Prefer repo tools/, then LV_TOOLS_ROOT env, then NI install path."""
+    """Use LV_TOOLS_ROOT or the NI install path, without a repo fallback.
+
+    ViAdvisorClient's explicit tools_root overrides this default mapping.
+    """
     env = os.environ.get("LV_TOOLS_ROOT")
     if env:
         return Path(env)
-    marker = _REPO_TOOLS_ROOT / "vi_advisor" / "get_labview_vi_content" / "get_labview_vi_content.vi"
-    if marker.exists():
-        return _REPO_TOOLS_ROOT
     return _NI_TOOLS_ROOT
 
 

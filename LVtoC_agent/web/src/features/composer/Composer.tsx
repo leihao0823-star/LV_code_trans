@@ -1,39 +1,18 @@
-/**
- * 输入区（§9.2/§9.3）：草稿防抖 PATCH + 409 冲突保留本地输入；
- * IME 组合中的 Enter 不发送、Shift+Enter 换行；busy 只锁当前会话；
- * 取消/强停（challenge 确认）区分；picker 附件（grant_id）。
- */
-
-import { useMutation } from "@tanstack/react-query";
-import { Paperclip, Send, Square, FolderOpen, File } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type CompositionEvent,
-  type KeyboardEvent,
-} from "react";
+/** Input presentation; the memory controller owns draft PATCH and run submission lifetimes. */
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, ArrowUp, Square, SquareSlash, FolderOpen, File, BookOpen, SlidersHorizontal, Zap, WandSparkles } from "lucide-react";
+import { Popover } from "../../components/Popover";
+import { SkillControls } from "./SkillControls";
+import { ModeControls } from "./ModeControls";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CompositionEvent, type KeyboardEvent, type JSX } from "react";
 import { Button } from "../../components/Button";
+import { ModelControls } from "./ModelControls";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import type {
-  ConversationDetailDto,
-  ForceChallengeResponse,
-  PickerResult,
-} from "../../contracts/api";
+import type { ConversationDetailDto, ForceChallengeResponse } from "../../contracts/api";
 import { api } from "../../transport/client";
-import { ApiError } from "../../transport/http";
 import { errorMessage } from "../../transport/errors";
-import { useRunsStore } from "../../stores/runs";
-import type { JSX } from "react";
-
-const DEBOUNCE_MS = 500;
-const ATTACHMENT_PURPOSE = "composer-attachment";
-const TARGET_PURPOSE = "conversion-target";
-const ACTIONS: Array<{ value: string; label: string }> = [
-  { value: "chat", label: "聊天" },
-  { value: "convert", label: "转换" },
-];
+import { composerController, useComposerStore } from "./ComposerController";
+import { MessageQuote } from "../transcript/MessageQuote";
 
 interface ComposerProps {
   conversation: ConversationDetailDto;
@@ -42,353 +21,239 @@ interface ComposerProps {
   cancelRequested: boolean;
   onRevision: (revision: number) => void;
 }
-
-interface AttachmentChip {
-  grant_id: string;
-  kind: string;
-  display_name: string;
+interface LocalChallenge {
+  response: ForceChallengeResponse;
+  conversationId: string;
+  requestId: string;
+  token: symbol;
+  expiresAt: number;
 }
-
-export function Composer({
-  conversation,
-  activeRequestId,
-  busy,
-  cancelRequested,
-  onRevision,
-}: ComposerProps): JSX.Element {
-  const [text, setText] = useState(conversation.draft_text);
-  const [conflict, setConflict] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentChip[]>([]);
-  const [action, setAction] = useState("chat");
-  const [targetGrant, setTargetGrant] = useState<AttachmentChip | null>(null);
-  const [forceChallenge, setForceChallenge] = useState<ForceChallengeResponse | null>(null);
-  const [forceBusy, setForceBusy] = useState(false);
-  const composingRef = useRef(false);
-  // 服务端已保存的基线（revision + 已存文本）：决定是否值得 PATCH 与
-  // expected_revision。会话切换时整体重置（见下）。
-  const [baseline, setBaseline] = useState({
-    revision: conversation.revision,
-    text: conversation.draft_text,
-  });
-
-  // 会话切换：重置本地草稿与基线。外部 refetch 的草稿/revision 变化不在
-  // 这里应用——否则会覆盖正在输入的本地文本；外部冲突经 409 提示。
-  // 渲染期对照 conversation.id（props 调整模式，避免 effect 内同步 setState）。
-  const [appliedConversationId, setAppliedConversationId] = useState(conversation.id);
-  if (conversation.id !== appliedConversationId) {
-    setAppliedConversationId(conversation.id);
-    setText(conversation.draft_text);
-    setBaseline({ revision: conversation.revision, text: conversation.draft_text });
-    setConflict(false);
-    setAttachments([]);
-    setTargetGrant(null);
+export function Composer({ conversation, activeRequestId, busy, cancelRequested, onRevision }: ComposerProps): JSX.Element {
+  const id = conversation.id;
+  const client = useQueryClient();
+  const entry = useComposerStore((state) => state.entries[id]);
+  const text = entry?.text ?? conversation.draft_text;
+  const attachments = entry?.attachments ?? [];
+  const pending = entry?.submission?.status === "submitting" || entry?.submission?.status === "uncertain";
+  const [modelBusy, setModelBusy] = useState(false);
+  const [policyBusy, setPolicyBusy] = useState(false);
+  const settingsPending = useIsMutating({ mutationKey: ["settings-save", "chat"] }) > 0;
+  const policyPending = useIsMutating({ mutationKey: ["policy-save", id] }) > 0;
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const attachmentAnchor = useRef<HTMLButtonElement>(null);
+  const actionAnchor = useRef<HTMLButtonElement>(null);
+  const modelAnchor = useRef<HTMLButtonElement>(null);
+  const modeAnchor = useRef<HTMLButtonElement>(null);
+  const skillAnchor = useRef<HTMLButtonElement>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [actionSearch, setActionSearch] = useState("");
+  const skills = useQuery({ queryKey: ["skills"], queryFn: ({ signal }) => api.listSkills(signal) });
+  const capabilities = useQuery({ queryKey: ["capabilities"], queryFn: ({ signal }) => api.capabilities(signal), retry: false });
+  const forceAvailable = capabilities.isSuccess && capabilities.data.features.force_cancel === true;
+  const skillIds = entry?.skillIds ?? [];
+  const skillTitle = (skillId: string) => skills.data?.skills.find((skill) => skill.id === skillId)?.title ?? skillId;
+  const [challenge, setChallenge] = useState<LocalChallenge | null>(null);
+  const [scope, setScope] = useState({ id, requestId: activeRequestId, token: Symbol() });
+  if (scope.id !== id || scope.requestId !== activeRequestId) {
+    setScope({ id, requestId: activeRequestId, token: Symbol() });
   }
+  const [forceBusyToken, setForceBusyToken] = useState<symbol | null>(null);
+  const forceBusy = forceBusyToken === scope.token;
+  const [forceFailure, setForceFailure] = useState<{ token: symbol; message: string } | null>(null);
+  const forceError = forceFailure?.token === scope.token ? forceFailure.message : "";
+  const composingRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const mountRef = useRef<symbol | null>(null);
+  const identityRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    identityRef.current = scope.token;
+    return () => { identityRef.current = null; };
+  }, [scope.token]);
 
-  // 防抖保存草稿：只 PATCH 真实变化；409 保留本地输入并提示冲突
   useEffect(() => {
-    if (text === baseline.text) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void api
-        .updateDraft(conversation.id, {
-          text,
-          expected_revision: baseline.revision,
-        })
-        .then((response) => {
-          setBaseline({ revision: response.revision, text });
-          onRevision(response.revision);
-          setConflict(false);
-        })
-        .catch((error: unknown) => {
-          if (error instanceof ApiError && error.status === 409) {
-            setConflict(true); // 本地输入保留，由用户决定覆盖或重取
-            return;
-          }
-          // 网络等失败：不打扰输入，下次变更再试
-        });
-    }, DEBOUNCE_MS);
+    composerController.hydrate(conversation);
+  }, [conversation]);
+  useEffect(() => {
+    const token = composerController.mount(id);
+    mountRef.current = token;
+    const save = (): void => { void composerController.flush(id); };
+    window.addEventListener("pagehide", save);
     return () => {
-      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", save);
+      mountRef.current = null;
+      composingRef.current = false;
+      composerController.leave(id, token);
     };
-  }, [text, baseline, conversation.id, onRevision]);
+  }, [id]);
+  const quoteFocus = entry?.quoteFocusRequest ?? 0;
+  const focusedQuote = useRef({ id, request: quoteFocus });
+  useEffect(() => {
+    if (focusedQuote.current.id === id && quoteFocus > focusedQuote.current.request) inputRef.current?.focus();
+    focusedQuote.current = { id, request: quoteFocus };
+  }, [id, quoteFocus]);
+  const baselineRevision = entry?.baseline.revision;
+  useEffect(() => {
+    if (baselineRevision !== undefined) onRevision(Math.max(baselineRevision, conversation.revision));
+  }, [baselineRevision, conversation.revision, id, onRevision]);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const resize = () => {
+      const computed = window.getComputedStyle(input);
+      const bound = Number.parseFloat(computed.maxHeight) || 240;
+      const minimum = Number.parseFloat(computed.minHeight) || 64;
+      input.style.height = "auto";
+      input.style.height = `${Math.min(bound, Math.max(minimum, input.scrollHeight))}px`;
+      input.style.overflowY = input.scrollHeight > bound ? "auto" : "hidden";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    window.visualViewport?.addEventListener("resize", resize);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    if (input.parentElement) observer?.observe(input.parentElement);
+    return () => { window.removeEventListener("resize", resize); window.visualViewport?.removeEventListener("resize", resize); observer?.disconnect(); };
+  }, [text, id]);
+  useEffect(() => {
+    if (!challenge) return;
+    const timer = window.setTimeout(() => { setChallenge(null); }, Math.max(0, challenge.expiresAt - Date.now()));
+    return () => { window.clearTimeout(timer); };
+  }, [challenge]);
 
-  const send = useMutation({
-    mutationFn: (message: string) =>
-      api.createRun(conversation.id, {
-        message,
-        action: action === "chat" ? null : action,
-        target: targetGrant === null ? null : targetGrant.grant_id,
-        attachment_grant_ids: attachments.map((item) => item.grant_id),
-        idempotency_key: null,
-      }),
-  });
-
-  const beginTail = useRunsStore((state) => state.beginTail);
   const cancel = useMutation({
-    mutationFn: () => {
-      if (activeRequestId === null) {
-        throw new Error("没有进行中的请求");
-      }
-      return api.cancelRun(conversation.id, activeRequestId);
-    },
+    mutationFn: ({ conversationId, requestId }: { conversationId: string; requestId: string }) =>
+      api.cancelRun(conversationId, requestId),
   });
-
-  const pickFile = useMutation({
-    mutationFn: (kind: "file" | "folder") =>
-      api.requestPicker({
-        kind,
-        purpose: kind === "folder" && action === "convert" ? TARGET_PURPOSE : ATTACHMENT_PURPOSE,
-        conversation_id: conversation.id,
-      }),
-  });
-
-  const onCompositionStart = useCallback(() => {
-    composingRef.current = true;
-  }, []);
-
+  const submit = useCallback(() => {
+    if (busy || modelBusy || policyBusy || settingsPending || policyPending || pending || entry?.picking) return;
+    void composerController.submit(id, () => {
+      void client.invalidateQueries({ queryKey: ["messages", id] });
+    });
+  }, [busy, modelBusy, policyBusy, settingsPending, policyPending, pending, entry?.picking, id, client]);
   const onCompositionEnd = useCallback((event: CompositionEvent<HTMLTextAreaElement>) => {
     composingRef.current = false;
-    setText(event.currentTarget.value);
-  }, []);
-
-  const submit = useCallback(() => {
-    const message = text.trim();
-    if (message === "" || busy || send.isPending) {
-      return;
-    }
-    send.mutate(message, {
-      onSuccess: (run) => {
-        beginTail(conversation.id, run.request_id, undefined);
-        setText("");
-        setAttachments([]);
-        setTargetGrant(null);
-        // 清空服务端草稿（best effort，冲突时下次输入覆盖）
-        void api
-          .updateDraft(conversation.id, {
-            text: "",
-            expected_revision: baseline.revision,
-          })
-          .then((response) => {
-            setBaseline({ revision: response.revision, text: "" });
-            onRevision(response.revision);
-          })
-          .catch(() => undefined);
-      },
-    });
-  }, [text, busy, send, conversation.id, beginTail, onRevision, baseline.revision]);
-
-  const onKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key !== "Enter") {
-        return;
-      }
-      if (event.shiftKey) {
-        return; // Shift+Enter 换行：交给默认行为
-      }
-      if (event.nativeEvent.isComposing || composingRef.current) {
-        return; // IME 组合中的 Enter 是候选确认，不发送
-      }
-      event.preventDefault();
-      submit();
-    },
-    [submit],
-  );
-
-  const onPicked = useCallback(
-    (result: PickerResult, kind: string) => {
-      const chip: AttachmentChip = {
-        grant_id: result.grant_id,
-        kind: result.kind,
-        display_name: result.display_name,
-      };
-      if (kind === "folder" && action === "convert") {
-        setTargetGrant(chip);
-        return;
-      }
-      setAttachments((current) => [...current, chip]);
-    },
-    [action],
-  );
-
+    composerController.edit(id, event.currentTarget.value);
+  }, [id]);
+  const onKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || composingRef.current || event.keyCode === 229) return;
+    event.preventDefault();
+    submit();
+  }, [submit]);
   const onForceChallenge = useCallback(() => {
-    if (activeRequestId === null) {
-      return;
-    }
-    void api
-      .forceChallenge(conversation.id, activeRequestId)
-      .then(setForceChallenge)
-      .catch(() => undefined);
-  }, [conversation.id, activeRequestId]);
-
+    const token = scope.token;
+    if (!forceAvailable || !activeRequestId || !mountRef.current || !cancelRequested) return;
+    const requestId = activeRequestId;
+    setForceFailure(null);
+    void api.forceChallenge(id, requestId).then((response) => {
+      if (identityRef.current === token) {
+        const issued = Date.parse(response.issued_at);
+        const expiresAt = Math.min(Date.now() + 60_000, Number.isFinite(issued) ? issued + 60_000 : Date.now() + 60_000);
+        if (expiresAt > Date.now()) setChallenge({ response, conversationId: id, requestId, token, expiresAt });
+      }
+    }).catch((error: unknown) => {
+      if (identityRef.current === token) setForceFailure({ token, message: errorMessage(error) });
+    });
+  }, [id, activeRequestId, cancelRequested, scope.token, forceAvailable, setChallenge]);
+  const currentChallenge = forceAvailable && challenge && challenge.conversationId === id && challenge.requestId === activeRequestId &&
+    challenge.token === scope.token ? challenge : null;
   const onForceConfirm = useCallback(() => {
-    if (forceChallenge === null || activeRequestId === null) {
-      return;
-    }
-    setForceBusy(true);
-    void api
-      .forceCancel(conversation.id, activeRequestId, {
-        challenge_id: forceChallenge.challenge_id,
-        confirmed: true,
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        setForceBusy(false);
-        setForceChallenge(null);
+    if (!forceAvailable || !currentChallenge || forceBusy || currentChallenge.expiresAt <= Date.now() || identityRef.current !== currentChallenge.token) return;
+    const captured = currentChallenge;
+    setForceBusyToken(captured.token);
+    setChallenge(null); // Consume once; never keep a challenge across runs or retries.
+    void api.forceCancel(captured.conversationId, captured.requestId, { challenge_id: captured.response.challenge_id, confirmed: true })
+      .catch((error: unknown) => {
+        if (identityRef.current === captured.token) setForceFailure({ token: captured.token, message: errorMessage(error) });
+      }).finally(() => {
+        if (identityRef.current === captured.token) setForceBusyToken(null);
       });
-  }, [forceChallenge, conversation.id, activeRequestId]);
+  }, [currentChallenge, forceBusy, forceAvailable, setChallenge]);
+  const quickActions = [
+    { title: "添加附件", Icon: Plus, target: "attachment", disabled: busy || pending || !!entry?.picking },
+    { title: "选择本轮技能", Icon: WandSparkles, target: "skill", disabled: false },
+    { title: "模型与推理强度", Icon: SlidersHorizontal, target: "model", disabled: settingsPending },
+    { title: "执行模式", Icon: Zap, target: "mode", disabled: policyPending },
+  ];
 
   return (
-    <div className="wb-composer" data-busy={busy}>
-      {(busy || conflict || pickFile.isError || send.isError) && (
-        <div className="wb-composer-notices">
-          {conflict && (
-            <p className="wb-error-text" role="status">
-              草稿已在其他窗口更新；本地输入已保留，继续编辑将以本窗口为准。
-            </p>
-          )}
-          {busy && !cancelRequested && (
-            <p className="wb-hint">本会话有请求进行中，完成后可继续发送。</p>
-          )}
-          {busy && cancelRequested && (
-            <p className="wb-hint">正在等待取消生效…</p>
-          )}
-          {send.isError && (
-            <p className="wb-error-text" role="alert">发送失败：{errorMessage(send.error)}</p>
-          )}
-          {pickFile.isError && (
-            <p className="wb-error-text" role="alert">选择文件失败：{errorMessage(pickFile.error)}</p>
-          )}
-        </div>
-      )}
-
-      <div className="wb-composer-chips" aria-label="附件">
-        {attachments.map((chip) => (
-          <span key={chip.grant_id} className="wb-chip">
-            {chip.kind === "folder" ? <FolderOpen size={12} aria-hidden /> : <File size={12} aria-hidden />}
-            {chip.display_name}
-            <button
-              type="button"
-              aria-label={"移除附件 ".concat(chip.display_name)}
-              onClick={() => {
-                setAttachments((current) => current.filter((c) => c.grant_id !== chip.grant_id));
-              }}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        {targetGrant !== null && (
-          <span className="wb-chip" data-role="target">
-            目标：{targetGrant.display_name}
-            <button
-              type="button"
-              aria-label="移除转换目标"
-              onClick={() => {
-                setTargetGrant(null);
-              }}
-            >
-              ×
-            </button>
-          </span>
-        )}
-      </div>
-
+    <div className="wb-composer" data-busy={busy || pending}>
+      {(entry?.conflict || entry?.saveError || busy || entry?.submission?.status === "uncertain" || entry?.submission?.status === "failed" || entry?.pickerError || forceError) && <div className="wb-composer-notices">
+        {entry?.conflict && <div role="status">
+          <p className="wb-error-text">草稿已在其他窗口更新；本地输入已保留。刷新后请选择重新应用或放弃，继续编辑不会覆盖远端草稿。</p>
+          <Button variant="ghost" onClick={() => { void composerController.refreshConflict(id); }}>刷新远端草稿</Button>
+          {entry.remote && <>
+            <p className="wb-hint">远端草稿：{entry.remote.draft_text || "（空）"}</p>
+            {entry.remote.draft_quote && <MessageQuote quote={entry.remote.draft_quote} />}
+            <Button variant="secondary" onClick={() => { composerController.resolveConflict(id, "reapply"); }}>重新应用本地草稿</Button>
+            <Button variant="ghost" onClick={() => { composerController.resolveConflict(id, "discard"); }}>放弃本地草稿</Button>
+          </>}
+        </div>}
+        {entry?.saveError && <p className="wb-error-text" role="status">草稿未保存：{entry.saveError}
+          {!entry.conflict && <Button variant="ghost" onClick={() => { void composerController.flush(id); }}>重试保存</Button>}
+        </p>}
+        {busy && <p className="wb-hint">{cancelRequested ? "正在等待取消生效…" : "本会话有请求进行中，仍可编辑下一条消息。"}</p>}
+        {busy && !forceAvailable && <p className="wb-hint" role="status">
+          {capabilities.isPending ? "正在确认安全强停能力…" : capabilities.isError ? "无法确认安全强停能力；请使用普通取消。" : "当前客户端不支持安全进程强停；请使用普通取消。"}
+        </p>}
+        {entry?.submission?.status === "uncertain" && <p className="wb-error-text" role="status">
+          发送结果尚未确认，本地输入已保留；为避免重复执行，不会自动重新发送。
+          <Button variant="ghost" onClick={() => { void composerController.reconcile(id); }}>检查发送结果</Button>
+        </p>}
+        {entry?.submission?.status === "failed" && <p className="wb-error-text" role="alert">发送失败：{entry.submission.error}；如有附件，请重新选择后发送。</p>}
+        {entry?.pickerError && <p className="wb-error-text" role="alert">选择文件失败：{entry.pickerError}</p>}
+        {forceError && <p className="wb-error-text" role="alert">停止失败：{forceError}</p>}
+      </div>}
+      {(attachments.length > 0 || skillIds.length > 0) && <div className="wb-composer-chips" aria-label="附件与技能">
+        {attachments.map((chip) => <span key={chip.grant_id} className="wb-chip">
+          {chip.kind === "folder" ? <FolderOpen size={12} aria-hidden /> : <File size={12} aria-hidden />}{chip.display_name}
+          <button type="button" aria-label={`移除附件 ${chip.display_name}`} onClick={() => { composerController.removeAttachment(id, chip.grant_id); }}>×</button>
+        </span>)}
+        {skillIds.map((skillId) => <span key={skillId} className="wb-chip wb-skill-chip"><BookOpen size={12} aria-hidden />{skillTitle(skillId)}
+          <button type="button" aria-label={`移除技能 ${skillTitle(skillId)}`} onClick={() => composerController.setSkills(id, skillIds.filter((value) => value !== skillId))}>×</button>
+        </span>)}
+      </div>}
+      {entry?.quote && <MessageQuote quote={entry.quote} onRemove={() => composerController.setQuote(id, null)} />}
+      <textarea ref={inputRef} className="wb-composer-input" value={text}
+        placeholder={busy || pending ? "仍可编辑下一条消息…" : "输入消息；Enter 发送，Shift+Enter 换行"}
+        aria-label="消息输入" onChange={(event) => { composerController.edit(id, event.target.value); }}
+        onKeyDown={onKeyDown} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={onCompositionEnd} rows={2} />
       <div className="wb-composer-toolbar">
-        <label className="wb-composer-action">
-          动作
-          <select
-            value={action}
-            onChange={(event) => {
-              setAction(event.target.value);
-            }}
-            disabled={busy}
-          >
-            {ACTIONS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          variant="ghost"
-          disabled={busy || pickFile.isPending}
-          busy={pickFile.isPending && pickFile.variables === "file"}
-          onClick={() => {
-            pickFile.mutate("file", { onSuccess: (r) => onPicked(r, "file") });
-          }}
-          aria-label="添加文件附件"
-        >
-          <Paperclip size={14} aria-hidden />
-          文件
-        </Button>
-        <Button
-          variant="ghost"
-          disabled={busy || pickFile.isPending}
-          busy={pickFile.isPending && pickFile.variables === "folder"}
-          onClick={() => {
-            pickFile.mutate("folder", { onSuccess: (r) => onPicked(r, "folder") });
-          }}
-          aria-label="选择文件夹"
-        >
-          <FolderOpen size={14} aria-hidden />
-          文件夹
-        </Button>
-        <span className="wb-composer-spacer" />
-        {busy ? (
-          <>
-            <Button variant="secondary" onClick={() => {
-              cancel.mutate();
-            }} busy={cancel.isPending}>
-              <Square size={14} aria-hidden />
-              取消
-            </Button>
-            <Button variant="danger" onClick={onForceChallenge} disabled={!cancelRequested}>
-              强制停止
-            </Button>
-          </>
-        ) : (
-          <Button variant="primary" onClick={submit} busy={send.isPending} disabled={text.trim() === ""}>
-            <Send size={14} aria-hidden />
-            发送
+        <div className="wb-composer-tools">
+          <button type="button" className="wb-composer-summary wb-composer-add" ref={attachmentAnchor} aria-label="添加附件" aria-haspopup="dialog" aria-expanded={attachmentsOpen}
+            disabled={busy || pending || !!entry?.picking} onClick={() => setAttachmentsOpen(true)}><Plus size={16} aria-hidden /><span>附件</span></button>
+          <button type="button" className="wb-composer-summary wb-composer-icon" ref={actionAnchor} aria-label="快捷操作" title="快捷操作" aria-haspopup="dialog" aria-expanded={actionsOpen}
+            onClick={() => { setActionSearch(""); setActionsOpen(true); }}><SquareSlash size={16} aria-hidden /></button>
+          <SkillControls conversationId={id} triggerRef={skillAnchor} />
+          <ModelControls busy={busy || pending} onBusy={setModelBusy} triggerRef={modelAnchor} />
+        </div>
+        <div className="wb-composer-send">
+        <ModeControls key={id} conversation={conversation} busy={busy || pending} onBusy={setPolicyBusy} triggerRef={modeAnchor} />
+        {busy ? <>
+          <Button variant="secondary" onClick={() => { if (activeRequestId) cancel.mutate({ conversationId: id, requestId: activeRequestId }); }} busy={cancel.isPending}>
+            <Square size={14} aria-hidden />取消
           </Button>
-        )}
+          <Button variant="danger" onClick={onForceChallenge} disabled={!forceAvailable || !cancelRequested || forceBusy}>强制停止</Button>
+        </> : <Button variant="primary" className="wb-composer-submit" aria-label="发送" title="发送消息" onClick={submit} busy={entry?.submission?.status === "submitting"}
+          disabled={!text.trim() || modelBusy || policyBusy || settingsPending || policyPending || !!entry?.picking || pending}><ArrowUp size={18} aria-hidden /></Button>}
+        </div>
       </div>
-
-      <textarea
-        className="wb-composer-input"
-        value={text}
-        placeholder={busy ? "等待当前请求结束（草稿仍可编辑）…" : "输入消息；Enter 发送，Shift+Enter 换行"}
-        aria-label="消息输入"
-        aria-disabled={busy || undefined}
-        onChange={(event) => {
-          setText(event.target.value);
-        }}
-        onKeyDown={onKeyDown}
-        onCompositionStart={onCompositionStart}
-        onCompositionEnd={onCompositionEnd}
-        rows={4}
-      />
-
-      <ConfirmDialog
-        open={forceChallenge !== null}
-        title="强制停止运行"
-        body={
-          forceChallenge === null
-            ? ""
-            : "以下进行中的工作将被立即中断且无法恢复：".concat(
-                forceChallenge.impact.join("；"),
-              )
-        }
-        confirmLabel="强制停止"
-        danger
-        busy={forceBusy}
-        onConfirm={onForceConfirm}
-        onCancel={() => {
-          setForceChallenge(null);
-        }}
-      />
+      <Popover open={actionsOpen} anchor={actionAnchor} title="快捷操作" onClose={() => setActionsOpen(false)} width={300} className="wb-composer-popover">
+        <label className="wb-popup-search">搜索操作<input type="search" value={actionSearch} onChange={(event) => setActionSearch(event.target.value)} placeholder="筛选操作…" /></label>
+        <div className="wb-quick-actions">{quickActions.filter((action) => action.title.includes(actionSearch)).map(({ title, Icon, target, disabled }) =>
+          <Button key={title} variant="ghost" disabled={disabled} onClick={() => {
+            setActionsOpen(false);
+            const trigger = target === "attachment" ? attachmentAnchor : target === "skill" ? skillAnchor : target === "model" ? modelAnchor : modeAnchor;
+            trigger.current?.click();
+          }}><Icon size={16} aria-hidden />{title}</Button>)}</div>
+        {quickActions.every((action) => !action.title.includes(actionSearch)) && <p role="status" className="wb-hint">没有匹配的操作。</p>}
+      </Popover>
+      <Popover open={attachmentsOpen} anchor={attachmentAnchor} title="添加本地 VI 附件" onClose={() => setAttachmentsOpen(false)} width={300} className="wb-composer-popover">
+        <p className="wb-hint">通过原生选择器授权，不上传文件或输入任意路径。</p>
+        <Button variant="ghost" disabled={busy || pending || !!entry?.picking} onClick={() => { setAttachmentsOpen(false); if (mountRef.current) void composerController.pick(id, mountRef.current, "file"); }} aria-label="添加文件附件"><File size={16} aria-hidden />选择 VI 文件</Button>
+        <Button variant="ghost" disabled={busy || pending || !!entry?.picking} onClick={() => { setAttachmentsOpen(false); if (mountRef.current) void composerController.pick(id, mountRef.current, "folder"); }} aria-label="选择文件夹"><FolderOpen size={16} aria-hidden />选择 VI 文件夹</Button>
+      </Popover>
+      <ConfirmDialog open={currentChallenge !== null} title="强制停止运行"
+        body={currentChallenge ? `以下进行中的工作将被立即中断且无法恢复：${currentChallenge.response.impact.join("；")}` : ""}
+        confirmLabel="强制停止" danger busy={forceBusy} onConfirm={onForceConfirm} onCancel={() => { setChallenge(null); }} />
     </div>
   );
 }

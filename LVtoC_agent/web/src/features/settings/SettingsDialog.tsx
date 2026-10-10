@@ -340,7 +340,7 @@ function typedValue(
   key: string,
   edited: string,
 ): unknown {
-  const original = snapshot.fields[key];
+  const original = Object.entries(snapshot.fields).find(([field]) => field === key)?.[1];
   if (typeof original === "number" && edited.trim() !== "" && !Number.isNaN(Number(edited))) {
     return Number(edited);
   }

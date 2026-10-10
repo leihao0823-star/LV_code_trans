@@ -114,7 +114,8 @@ def chat_catalog() -> Dict[str, Any]:
         "models": [{"display_name": model.display_name, "wire_id": model.wire_id,
                     "provider": canonical_provider(model.provider.value),
                     "supported_efforts": [effort.value for effort in model.supported_efforts],
-                    "supports_thinking": model.supports_thinking, "supports_tools": model.supports_tools}
+                    "supports_thinking": model.supports_thinking, "supports_tools": model.supports_tools,
+                    "capabilities_known": True}
                    for model in KNOWN_MODELS.values()],
         "protocols": list(PROTOCOLS), "reasoning_efforts": list(EFFORTS),
     }

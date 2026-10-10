@@ -7,11 +7,14 @@
  * boot 并重新置入 nonce fragment。
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../../src/app/App";
 import { bearerInMemory, useSessionStore } from "../../src/stores/session";
 import { TOKEN } from "./msw";
+import { composerController, useComposerStore } from "../../src/features/composer/ComposerController";
+import { useRunsStore } from "../../src/stores/runs";
+import { useUiStore } from "../../src/stores/ui";
 
 const NONCE = "nonce-0123456789abcdef";
 
@@ -57,6 +60,24 @@ describe("bootstrap 认证流", () => {
       expect(key).not.toContain(TOKEN);
       expect(value).not.toContain(TOKEN);
     }
+  });
+
+  it("认证失效清除 bearer、运行、临时附件草稿和阅读位置", async () => {
+    window.location.hash = "#bootstrap=".concat(NONCE);
+    render(<App />);
+    await screen.findByText("会话一");
+    act(() => {
+      composerController.hydrate({ id: "auth-draft", title: "临时", deleted: false, revision: 0, created_at: "", updated_at: "", draft_text: "不应残留", agent_mode: "auto", vi_permission_mode: "ask", has_pending_approval: false });
+      useRunsStore.getState().beginTail("auth-draft", "auth-run");
+      useUiStore.getState().rememberTranscript("auth-draft", 42, false);
+      useSessionStore.getState().lock("凭证已失效");
+    });
+    await screen.findByText("凭证已失效");
+    expect(bearerInMemory()).toBeNull();
+    expect(useRunsStore.getState().tails).toEqual({});
+    expect(useComposerStore.getState().entries).toEqual({});
+    expect(useUiStore.getState().transcriptViews).toEqual({});
+    expect(screen.queryByText("会话一")).not.toBeInTheDocument();
   });
 
   it("token 不渲染进 DOM", async () => {

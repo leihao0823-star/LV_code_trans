@@ -2,6 +2,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -31,7 +32,7 @@ def store(tmp_path):
 
 
 def test_open_creates_schema_v1_with_all_tables(store):
-    assert store.schema_versions() == [1]
+    assert store.schema_versions() == [1, 2]
 
     def _tables(connection):
         rows = connection.execute(
@@ -50,15 +51,56 @@ def test_reopen_is_idempotent(tmp_path):
     first.close()
     second = WorkbenchStore(db_path)
     try:
-        assert second.schema_versions() == [1]
+        assert second.schema_versions() == [1, 2]
         rows = second.execute(
             lambda connection: connection.execute(
                 "SELECT COUNT(*) FROM schema_migrations"
             ).fetchone()[0]
         )
-        assert rows == 1
+        assert rows == 2
     finally:
         second.close()
+
+
+def test_existing_v1_database_upgrades_without_rewriting_checksum(tmp_path):
+    from lv_trans.workbench.store import MIGRATIONS
+    path = tmp_path / "v1.db"
+    connection = sqlite3.connect(str(path))
+    version, statements, checksum = MIGRATIONS[0]
+    connection.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT NOT NULL)")
+    for statement in statements:
+        connection.execute(statement)
+    connection.execute("INSERT INTO schema_migrations VALUES(?,?,?)", (version, "original", checksum))
+    connection.execute("INSERT INTO conversations(id,title,created_at,updated_at,revision) VALUES('legacy','v1','now','now',1)")
+    connection.execute("INSERT INTO conversation_state(conversation_id,draft_json,attachment_refs_json,vi_permission_mode,approved_vi_paths_json,approved_vi_folders_json,legacy_extras_json) VALUES('legacy','{}','[]','ask','[]','[]','{}')")
+    connection.commit()
+    connection.close()
+    upgraded = WorkbenchStore(path)
+    try:
+        assert upgraded.schema_versions() == [1, 2]
+        assert upgraded.execute(lambda conn: conn.execute("SELECT checksum,applied_at FROM schema_migrations WHERE version=1").fetchone()) == (checksum, "original")
+        assert upgraded.execute(lambda conn: conn.execute("SELECT agent_mode FROM conversation_state WHERE conversation_id='legacy'").fetchone()[0]) == "auto"
+        assert upgraded.execute(lambda conn: conn.execute("SELECT count(*) FROM run_acceptances").fetchone()[0]) == 0
+    finally:
+        upgraded.close()
+
+
+def test_v2_migration_failure_rolls_back_entire_append(tmp_path, monkeypatch):
+    from lv_trans.workbench import store as module
+    path = tmp_path / "rollback.db"
+    monkeypatch.setattr(module, "MIGRATIONS", module.MIGRATIONS[:1])
+    first = WorkbenchStore(path)
+    first.close()
+    broken = (2, ("ALTER TABLE conversation_state ADD COLUMN agent_mode TEXT DEFAULT 'auto'", "NOT VALID SQL"), "broken")
+    monkeypatch.setattr(module, "MIGRATIONS", module.MIGRATIONS + (broken,))
+    with pytest.raises(sqlite3.OperationalError):
+        WorkbenchStore(path)
+    connection = sqlite3.connect(str(path))
+    try:
+        assert [row[0] for row in connection.execute("SELECT version FROM schema_migrations")] == [1]
+        assert "agent_mode" not in {row[1] for row in connection.execute("PRAGMA table_info(conversation_state)")}
+    finally:
+        connection.close()
 
 
 def test_pragmas_are_enforced(store):
@@ -216,5 +258,16 @@ def test_lock_is_released_when_owner_process_dies(tmp_path):
         process.kill()
         process.wait(timeout=30)
     survivor = SingleInstanceLock(lock_path)
-    assert survivor.acquire() is True  # 进程死亡后 OS 自动释放
-    survivor.release()
+    # Windows may signal the process handle before asynchronous file-object
+    # cleanup releases its byte lock. Wait only for the real OS lock: no PID
+    # takeover, lock-file deletion or weakening of the live-owner assertion.
+    deadline = time.monotonic() + 2.0
+    acquired = survivor.acquire()
+    while not acquired and time.monotonic() < deadline:
+        time.sleep(0.01)
+        acquired = survivor.acquire()
+    try:
+        assert acquired is True  # 进程死亡后 OS 必须在有界时间内自动释放
+    finally:
+        survivor.release()
+        process.stdout.close()

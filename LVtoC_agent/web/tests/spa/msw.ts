@@ -6,7 +6,7 @@
 
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import type { SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
+import type { AgentSettingsSnapshotDto, ChatSettingsSnapshotDto, SkillsResponse, SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
 
 export const API = "/api/v1";
 
@@ -40,31 +40,56 @@ export const SETTINGS_CATALOG: SettingsCatalogDto = {
     { name: "GPT", base_url: "https://b.example/v1", default_model: "b-chat", protocols: ["openai"] },
   ],
   models: [
-    { display_name: "A Reasoner", wire_id: "a-reasoner", provider: "GLM", supported_efforts: ["low", "high"], supports_thinking: true, supports_tools: true },
-    { display_name: "A Basic", wire_id: "a-basic", provider: "GLM", supported_efforts: [], supports_thinking: false, supports_tools: true },
-    { display_name: "B Chat", wire_id: "b-chat", provider: "GPT", supported_efforts: ["off"], supports_thinking: false, supports_tools: true },
+    { display_name: "A Reasoner", wire_id: "a-reasoner", provider: "GLM", supported_efforts: ["low", "high"], supports_thinking: true, supports_tools: true, capabilities_known: true },
+    { display_name: "A Basic", wire_id: "a-basic", provider: "GLM", supported_efforts: [], supports_thinking: false, supports_tools: true, capabilities_known: true },
+    { display_name: "B Chat", wire_id: "b-chat", provider: "GPT", supported_efforts: ["off"], supports_thinking: false, supports_tools: true, capabilities_known: true },
   ],
-  protocols: ["openai", "anthropic"], reasoning_efforts: ["off", "low", "medium", "high", "xhigh"],
+  protocols: ["openai", "anthropic"], reasoning_efforts: ["off", "low", "medium", "high", "xhigh", "max"],
 };
 
-export function chatSnapshot(): SettingsSnapshotDto {
+export function chatSnapshot(): ChatSettingsSnapshotDto {
   return { scope: "chat", revision: 0, fields: { provider: "GLM", model: "a-reasoner", base_url: "https://a.example/v1", protocol: "openai", reasoning_effort: "high", thinking_enabled: true },
     catalog: SETTINGS_CATALOG, capabilities: { secret_write: true }, provenance: [{ field: "model", source: "default", name: "", set: true }], has_secret: false };
 }
 
+export const SKILLS: SkillsResponse = { skills: [
+  { id: "vi-inspection", title: "VI 检查", description: "读取已授权 VI 的结构与接口。", version: "1", digest: "inspection-v1", phases: ["main"], allowed_tools: ["inspect_vi", "read_vi_section"], fragment_budget: 2000 },
+  { id: "analysis-plan", title: "分析规划", description: "制定只读分析步骤。", version: "1", digest: "plan-v1", phases: ["main"], allowed_tools: ["inspect_vi"], fragment_budget: 2000 },
+  { id: "python-conversion", title: "Python 转换", description: "要求本轮明确 Python 目标。", version: "1", digest: "python-v1", phases: ["main"], allowed_tools: ["convert_vi"], fragment_budget: 2000 },
+  { id: "c-conversion", title: "C 转换", description: "要求本轮明确 C 目标；生成不等于编译或行为等价。", version: "1", digest: "c-v1", phases: ["main"], allowed_tools: ["convert_vi"], fragment_budget: 2000 },
+  { id: "result-review", title: "结果核查", description: "区分生成、语法与行为验证。", version: "1", digest: "review-v1", phases: ["main"], allowed_tools: [], fragment_budget: 2000 },
+] };
+export function agentSnapshot(): AgentSettingsSnapshotDto {
+  return { scope: "agent", revision: 0, fields: { supplemental_prompt: "", enabled_skill_ids: SKILLS.skills.map((skill) => skill.id), max_agent_rounds: 24, max_tool_calls: 128, context_budget_chars: 96000 },
+    catalog: null, capabilities: { secret_write: false }, provenance: [], has_secret: false };
+}
+
 export function settingsHandlers(): ReturnType<typeof http.get>[] {
   let chat = chatSnapshot();
+  let agent = agentSnapshot();
   const identities = new Set<string>();
   const identity = (): string => `${String(chat.fields["provider"])}:${new URL(String(chat.fields["base_url"])).origin}`;
   const current = (): SettingsSnapshotDto => ({ ...chat, has_secret: identities.has(identity()) });
   const conflict = (): Response => HttpResponse.json({ error: { code: "stale_revision", message: "设置已被修改", retryable: false, request_id: null } }, { status: 409 });
   return [
     http.get(`${API}/settings/chat`, () => HttpResponse.json(current())),
+    http.get(`${API}/agent/skills`, () => HttpResponse.json(SKILLS)),
+    http.get(`${API}/settings/agent`, () => HttpResponse.json(agent)),
+    http.patch(`${API}/settings/agent`, async ({ request }) => {
+      const body = await request.json() as SettingsUpdateRequest;
+      if (body.expected_revision !== agent.revision) return conflict();
+      agent = { ...agent, revision: agent.revision + 1, fields: { ...agent.fields, ...body.fields } as AgentSettingsSnapshotDto["fields"] };
+      return HttpResponse.json(agent);
+    }),
+    http.get(`${API}/settings/chat/models`, () => HttpResponse.json({
+      models: SETTINGS_CATALOG.models.filter((m) => m.provider === chat.fields["provider"]),
+      source: "remote", notice: "", revision: chat.revision,
+    })),
     http.get(`${API}/settings/conversion`, () => HttpResponse.json({ scope: "conversion", revision: 0, fields: {}, catalog: null, capabilities: { secret_write: false }, provenance: [{ field: "model", source: "env", name: "LV_TRANS_AI_MODEL", set: true }], has_secret: false } satisfies SettingsSnapshotDto)),
     http.patch(`${API}/settings/chat`, async ({ request }) => {
       const body = await request.json() as SettingsUpdateRequest;
       if (body.expected_revision !== chat.revision) return conflict();
-      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, ...body.fields } as SettingsSnapshotDto["fields"] };
+      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, ...body.fields } as ChatSettingsSnapshotDto["fields"] };
       return HttpResponse.json(current());
     }),
     http.put(`${API}/settings/chat/secret`, async ({ request }) => {
@@ -136,6 +161,7 @@ export const handlers = [
         revision: 0,
         deleted: false,
         draft_text: "",
+        agent_mode: "auto",
         vi_permission_mode: "ask",
       },
       { status: 201 },
@@ -151,6 +177,7 @@ export const handlers = [
       revision: 3,
       deleted: false,
       draft_text: "",
+      agent_mode: "auto",
       vi_permission_mode: "ask",
     }),
   ),

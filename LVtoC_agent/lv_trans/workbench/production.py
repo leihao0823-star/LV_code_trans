@@ -29,11 +29,7 @@ from ..desktop_secrets import protect_secret, unprotect_secret
 from ..desktop_tools import DesktopToolRegistry
 from .execution import CancelHooks, ToolExecutionContext
 from .model_settings import canonical_fields
-
-# UI 显式动作 → registry Agent 模式：convert = 本轮显式转换（edit 语义，
-# 需本轮明确要求）；未指定动作维持默认 AUTO（与旧链默认一致）。
-_EXPLICIT_ACTION_MODES = {"convert": "edit"}
-
+from .tool_results import adapt_tool_result
 
 class DpapiSecretStore:
     """chat scope 凭据的 DPAPI 适配器；blob 只存工作台数据目录。
@@ -130,6 +126,14 @@ class DpapiSecretStore:
         self.save(scope, "")
 
 
+# Execution-only values: these are captured once but never exposed as settings
+# DTO fields or persisted wholesale in the run summary.
+MODEL_EXECUTION_FIELDS = (
+    "timeout_seconds", "max_retries", "temperature", "max_output_tokens",
+    "max_output_chars", "max_input_chars", "show_thinking", "system_prompt",
+)
+
+
 def build_model_settings(
     chat_fields: Dict[str, Any], api_key: str
 ) -> ModelSettings:
@@ -144,6 +148,9 @@ def build_model_settings(
     settings.reasoning_effort = fields["reasoning_effort"]
     settings.thinking_enabled = fields["thinking_enabled"]
     settings.api_key = str(api_key or "")
+    for field in MODEL_EXECUTION_FIELDS:
+        if field in chat_fields:
+            setattr(settings, field, chat_fields[field])
     return settings
 
 
@@ -155,11 +162,14 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         *,
         com_broker: Any,
         conversations: Any,
+        output_root: Optional[Path] = None,
     ) -> None:
         self._wb_conversations = conversations
         self._wb_execution: Optional[ToolExecutionContext] = None
+        self._wb_output_root = ""
         super().__init__(
             com_broker=com_broker,
+            output_root=output_root,
             approval_callback=self._bridge_approval,
         )
 
@@ -167,21 +177,30 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         """引擎在 submit 内调用：策略随 run 冻结（§3 规则 3）。"""
 
         self._wb_execution = execution
-        state = self._wb_conversations.get_state(
-            execution.context.conversation_id
-        )
-        if state is not None:
-            self.set_permission_mode(state.vi_permission_mode)
-            self.set_user_approved_paths(
-                [str(value) for value in state.approved_vi_paths],
-                [str(value) for value in state.approved_vi_folders],
-            )
-        action = str((execution.config_summary or {}).get("action") or "")
-        mode = _EXPLICIT_ACTION_MODES.get(action.strip().lower())
-        if mode:
-            self.action_policy = DesktopActionPolicy(mode)
+        # Freeze the backend-owned policy root, never a result/argument path.
+        self._wb_output_root = str(self.output_root.resolve())
+        configuration = execution.run_configuration
+        if configuration is None:
+            from .errors import WorkbenchError, WorkbenchErrorCode
+            raise WorkbenchError(WorkbenchErrorCode.internal, "运行配置快照缺失")
+        self.set_permission_mode(configuration.vi_permission_mode)
+        self.set_user_approved_paths(list(configuration.approved_paths),
+                                     list(configuration.approved_folders))
+        self.action_policy = DesktopActionPolicy(configuration.agent_mode)
         # 转换目标文件夹授权经 apply_grants_to_policy 已并入会话 approved
         # folders；语言目标（python/c）与旧链一致由消息文本推断。
+
+    def _execute_authorized(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        # Public execute and Runtime both dispatch through the sole authorized
+        # adapter, retaining resource/approval/COM gates without recursive dispatch.
+        result = super()._execute_authorized(name, arguments)
+        execution = self._wb_execution
+        if execution is not None and callable(execution.publish_tool_result):
+            execution.publish_tool_result(adapt_tool_result(
+                name, result, output_root=self._wb_output_root,
+                target=self._allowed_conversion_target or "",
+            ))
+        return result
 
     def _bridge_approval(self, request: Any) -> bool:
         execution = self._wb_execution
@@ -229,13 +248,13 @@ def make_client_factory(
     *,
     settings_reader: Callable[[], Any],
     secret_store: Any,
-) -> Callable[[], CompatibleChatClient]:
-    """client 工厂：每次 run 重读 chat 设置（变更即时生效，无需重启）。"""
+) -> Callable[[Any], CompatibleChatClient]:
+    """Only consume the accepted snapshot; never re-read a worker's settings."""
 
-    def factory() -> CompatibleChatClient:
-        snapshot, api_key = settings_reader().runtime_chat()
+    def factory(configuration) -> CompatibleChatClient:
         return CompatibleChatClient(
-            build_model_settings(dict(snapshot.fields), api_key)
+            build_model_settings(dict(configuration.chat_fields), configuration.api_key),
+            run_configuration=configuration,
         )
 
     return factory
@@ -247,7 +266,8 @@ def make_hooks_factory(com_broker: Any) -> Callable[[Any], CancelHooks]:
     def hooks_factory(stop_event: Any) -> CancelHooks:
         return CancelHooks(
             request=lambda: bool(com_broker.request_cancel(stop_event)),
-            force=lambda: bool(com_broker.force_cancel(stop_event)),
+            # No COM-to-PID mapping: a challenge cannot authorize image-wide kill.
+            force=None,
         )
 
     return hooks_factory

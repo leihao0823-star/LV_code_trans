@@ -9,6 +9,7 @@ from pathlib import Path
 from ..ast.models import ControlNode, OpKind, OpNode, VI_AST
 from ..compat.advisor_cycle import parse_advisor_graph_cycle
 from ..common.polymorphic import resolve_selection
+from ..ir.type_codec import panel_call_type, type_to_dict
 
 _SUBVI_RE = re.compile(
     r"vibridge\.subvi\(\s*(?P<base>BASE_PATH\s*\+\s*)?r?[\"'](?P<path>[^\"']+)[\"']",
@@ -22,7 +23,7 @@ _POLY_SUBVI_RE = re.compile(
 _BASE_PATH_RE = re.compile(r"#BASE_PATH:\s*([^\r\n]+)", re.I)
 _CONNECT_PANE_RE = re.compile(r"VI\.connectorPane\.connectControls\(\[([^\]]+)\]\)", re.I | re.S)
 _CTL_NAME_RE = re.compile(
-    r"(ctl_\w+)\s*=\s*panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
+    r"(ctl_\w+)\s*=\s*panel\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|WaveformData|TimeStamp|Array|Control)\(",
     re.I,
 )
 _IS_IND_RE = re.compile(r"is_indicator\s*=\s*(True|False)", re.I)
@@ -235,12 +236,26 @@ class PseudocodeParser:
         elif ".addArrayControl(" in line or ".addArray(" in line:
             ctl_type = "Array"
         dtype_m = _DTYPE_RE.search(line)
+        metadata = {}
+        try:
+            statement = py_ast.parse(line.strip()).body[0]
+            if isinstance(statement, py_ast.Assign) and isinstance(statement.value, py_ast.Call):
+                metadata["type_details"] = type_to_dict(panel_call_type(statement.value))
+                for keyword in statement.value.keywords:
+                    if keyword.arg == "data":
+                        try:
+                            metadata["default"] = py_ast.literal_eval(keyword.value)
+                        except (ValueError, TypeError):
+                            pass
+        except (SyntaxError, ValueError):
+            pass
         ctl = ControlNode(
             ctl_name=m.group(1),
             is_indicator=ind.group(1).lower() == "true",
             label=lab.group(1),
             control_type=ctl_type,
             dtype=dtype_m.group(1) if dtype_m else "",
+            attrs=metadata,
         )
         (ast.output_controls if ctl.is_indicator else ast.input_controls).append(ctl)
         return True

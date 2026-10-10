@@ -14,11 +14,7 @@ from .client import (
     ViAdvisorError,
 )
 from .extract_guard import check_after_extract, check_before_extract
-from ..common.exceptions import (
-    ComDisconnectedError,
-    ComTimeoutError,
-    ExtractErrorCode,
-)
+from ..common.exceptions import ExtractError
 
 
 class TargetLanguage(str, Enum):
@@ -46,6 +42,7 @@ class ConversionResult:
     subvi_info: str = ""
     errors: list[str] = field(default_factory=list)
     error_codes: list[str] = field(default_factory=list)  # stable ExtractError codes
+    diagnostics: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -74,6 +71,7 @@ class LvTransAgent:
         if not pre.ok and pre.error is not None:
             result.errors.append(pre.error.message)
             result.error_codes.append(pre.error.code.value)
+            result.diagnostics.append(pre.error.to_dict())
             return result
 
         try:
@@ -81,9 +79,10 @@ class LvTransAgent:
         except OperationCanceledError:
             result.errors.append("用户已停止 VI 解析")
             return result
-        except ComDisconnectedError as exc:
+        except ExtractError as exc:
             result.errors.append(f"LabVIEW connection failed: {exc}")
             result.error_codes.append(exc.code.value)
+            result.diagnostics.append(exc.to_dict())
             return result
         except Exception as exc:
             result.errors.append(f"LabVIEW connection failed: {exc}")
@@ -97,12 +96,17 @@ class LvTransAgent:
         except BlockingDialogError as exc:
             result.errors.append(str(exc))
             return result
-        except ComTimeoutError as exc:
-            # Still try get_vi_content — connector pane may hang while diagram extracts.
+        except ExtractError as exc:
             result.errors.append(str(exc))
             result.error_codes.append(exc.code.value)
+            result.diagnostics.append(exc.to_dict())
+            # Only an explicitly recoverable interface failure in a healthy
+            # session may degrade to diagram extraction.
+            if not exc.recoverable or not exc.session_valid or not getattr(self.client, "session_valid", True):
+                return result
         except Exception as exc:
             result.errors.append(f"get_subvi_info failed: {exc}")
+            return result
 
         if self.client.cancel_requested:
             result.errors.append("用户已停止 VI 解析")
@@ -115,10 +119,11 @@ class LvTransAgent:
         except BlockingDialogError as exc:
             result.errors.append(str(exc))
             return result
-        except ComTimeoutError as exc:
+        except ExtractError as exc:
             result.errors.append(str(exc))
-            if ExtractErrorCode.COM_TIMEOUT.value not in result.error_codes:
+            if exc.code.value not in result.error_codes:
                 result.error_codes.append(exc.code.value)
+            result.diagnostics.append(exc.to_dict())
             result.pseudo_code = ""
             return result
         except ViAdvisorError as exc:
@@ -131,6 +136,7 @@ class LvTransAgent:
             if post.error.message not in result.errors:
                 result.errors.append(post.error.message)
             result.error_codes.append(post.error.code.value)
+            result.diagnostics.append(post.error.to_dict())
             result.pseudo_code = ""
         return result
 
@@ -161,6 +167,7 @@ class LvTransAgent:
         payload = make_extraction_record(task.vi_path, result.pseudo_code, result.subvi_info,
             producer=source, source_identity=identity) if identity is not None else {"vi_path": str(task.vi_path.resolve())}
         payload.update(extraction_source=source, pseudo=result.pseudo_code,
-            subvi_info=result.subvi_info, errors=result.errors, error_codes=result.error_codes)
+            subvi_info=result.subvi_info, errors=result.errors, error_codes=result.error_codes,
+            diagnostics=result.diagnostics)
         atomic_write_text(record_path, json.dumps(payload, ensure_ascii=False, indent=2))
         return record_path, result

@@ -61,7 +61,8 @@ export function PaneSeparator({
       tabIndex={0}
       className="wb-pane-separator"
       onKeyDown={onKeyDown}
-      onMouseDown={(event) => {
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
         onResizeStart?.(event.clientX);
       }}
     />

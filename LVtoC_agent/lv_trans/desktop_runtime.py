@@ -33,6 +33,7 @@ def desktop_runtime_problem() -> str:
         "当前启动 LV Agent 的 Python 缺少桌面运行依赖：{}\n\n"
         "当前解释器：{}\n\n"
         "请关闭窗口并执行：\n"
-        '"{}" -m pip install -r requirements.txt\n\n'
-        "也可以直接双击 run_lv_agent.bat；它会自动选择依赖完整的 Python。"
+        '"{}" -B -m pip install -r requirements.txt\n\n'
+        "也可以直接双击 run_lv_agent.bat；它会按 LV_TRANS_LABVIEW_BITNESS "
+        "选择位数匹配且依赖完整的 Python（默认 64 位）。"
     ).format("、".join(missing), sys.executable, sys.executable)

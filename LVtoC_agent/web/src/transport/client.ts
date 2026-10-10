@@ -7,6 +7,9 @@
  */
 
 import type {
+  AgentSettingsUpdateRequest,
+  AgentSettingsSnapshotDto,
+  SkillsResponse,
   ApprovalDecisionRequest,
   ApprovalDecisionResponse,
   ApprovalsListResponse,
@@ -39,13 +42,14 @@ import type {
   RunCancelResponse,
   RunCreateRequest,
   RunDetailDto,
-  RunRecordDto,
+  RunSubmissionDto,
   SecretWriteRequest,
   SettingsSnapshotDto,
   SettingsUpdateRequest,
   ShutdownRequest,
   ShutdownResponse,
 } from "../contracts/api";
+import { isAgentSettings } from "../contracts/api";
 import { request } from "./http";
 
 const enc = encodeURIComponent;
@@ -126,11 +130,13 @@ export const api = {
 
   listMessages(
     conversationId: string,
-    query: { after_ordinal?: number; limit?: number } = {},
+    query: { after_ordinal?: number; before_ordinal?: number; latest?: boolean; limit?: number } = {},
     signal?: AbortSignal,
   ): Promise<MessagesResponse> {
     const params = new URLSearchParams();
-    if (query.after_ordinal !== undefined && query.after_ordinal > 0) {
+    if (query.latest) params.set("latest", "true");
+    if (query.before_ordinal !== undefined) params.set("before_ordinal", String(query.before_ordinal));
+    if (query.after_ordinal !== undefined) {
       params.set("after_ordinal", String(query.after_ordinal));
     }
     if (query.limit !== undefined) {
@@ -195,10 +201,21 @@ export const api = {
     conversationId: string,
     payload: RunCreateRequest,
     signal?: AbortSignal,
-  ): Promise<RunRecordDto> {
-    return request<RunRecordDto>(
+  ): Promise<RunSubmissionDto> {
+    return request<RunSubmissionDto>(
       "/conversations/".concat(enc(conversationId), "/runs"),
       { method: "POST", body: payload, signal },
+    );
+  },
+
+  findRunByIdempotency(
+    conversationId: string,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<RunSubmissionDto | null> {
+    return request<RunSubmissionDto | null>(
+      "/conversations/".concat(enc(conversationId), "/runs/by-idempotency-key?idempotency_key=", enc(key)),
+      { signal },
     );
   },
 
@@ -360,7 +377,30 @@ export const api = {
     );
   },
 
+  listSkills(signal?: AbortSignal): Promise<SkillsResponse> {
+    return request<SkillsResponse>("/agent/skills", { signal });
+  },
+
+  async getAgentSettings(signal?: AbortSignal): Promise<AgentSettingsSnapshotDto> {
+    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", { signal });
+    if (!isAgentSettings(snapshot)) throw new Error("Agent 配置响应格式不符");
+    return snapshot;
+  },
+
+  async updateAgentSettings(payload: AgentSettingsUpdateRequest): Promise<AgentSettingsSnapshotDto> {
+    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", { method: "PATCH", body: payload });
+    if (!isAgentSettings(snapshot)) throw new Error("Agent 配置响应格式不符");
+    return snapshot;
+  },
+
   // -- settings ---------------------------------------------------------------------------
+
+  discoverModels(revision: number, signal?: AbortSignal): Promise<{
+    models: NonNullable<SettingsSnapshotDto["catalog"]>["models"];
+    source: "remote" | "catalog"; notice: string; revision: number;
+  }> {
+    return request("/settings/chat/models?expected_revision=".concat(String(revision)), { signal });
+  },
 
   getSettings(scope: SettingsScope, signal?: AbortSignal): Promise<SettingsSnapshotDto> {
     return request<SettingsSnapshotDto>(

@@ -78,22 +78,14 @@ class SubVIParseAgent:
                 json.dumps(module_to_dict(module), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-            interface = {
-                "description": iface.description,
-                "interface_hash": iface.interface_hash,
-                "terminals": [
-                    {
-                        "name": terminal.name,
-                        "direction": terminal.direction.value,
-                        "type": terminal.lv_type.kind.value,
-                        "required": terminal.required,
-                        "default": terminal.default,
-                    }
-                    for terminal in iface.terminals
-                ],
-            }
+            if iface.declaration_status == "failed":
+                raise ValueError("; ".join(iface.diagnostics))
+            interface = {**iface.to_dict(), "interface_hash": iface.interface_hash}
             signature_delta = {
                 "path": str(vi_path),
+                "declaration_status": iface.declaration_status,
+                "output_slots": dict(iface.output_slots),
+                "signature_schema": 2,
                 "params": [
                     terminal
                     for terminal in interface["terminals"]

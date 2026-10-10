@@ -1,6 +1,6 @@
 /**
- * 审批面板（§9.2 右栏）：当前会话活跃 run 的待审批列表。
- * 数据经轮询 GET approvals（SSE 事件驱动刷新在 transcript 内完成）。
+ * 审批面板：所选轮次的待审批列表；与正文共享查询，runtime 驱动失效。
+ * 持久投影的 pending 标记不保证后端重启后仍存在内存审批。
  */
 
 import { useQuery } from "@tanstack/react-query";
@@ -20,7 +20,7 @@ export function ApprovalsPanel({
   hasPending,
 }: ApprovalsPanelProps): JSX.Element {
   const approvals = useQuery({
-    queryKey: ["approvals-panel", requestId],
+    queryKey: ["approvals", requestId],
     enabled: conversationId !== null && requestId !== null && hasPending,
     refetchInterval: 2000,
     queryFn: ({ signal }) => {
@@ -36,9 +36,9 @@ export function ApprovalsPanel({
     <section className="wb-panel" aria-label="待审批">
       <h3 className="wb-panel-title">审批</h3>
       {!hasPending && <p className="wb-hint">当前没有待审批的操作。</p>}
-      {hasPending && items.length === 0 && (
-        <p className="wb-hint">加载审批详情…</p>
-      )}
+      {hasPending && approvals.isPending && <p className="wb-hint" role="status">加载审批详情…</p>}
+      {hasPending && approvals.isError && <p role="alert">审批详情加载失败。<button type="button" onClick={() => { void approvals.refetch(); }}>重试</button></p>}
+      {hasPending && approvals.isSuccess && items.length === 0 && <p className="wb-hint">此审批已失效或已处理；不能仅凭历史标记继续授权。</p>}
       {items.map((approval) => (
         <ApprovalCard key={approval.approval_id} approval={approval} />
       ))}

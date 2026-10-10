@@ -128,6 +128,7 @@ class RecursiveParseCoordinator:
         visited: set[str] = set()
         task_to_node_key: dict[str, str] = {}
         parsed_results = []
+        extraction_diagnostics_by_path = {}
         task_count = 0
         progress_count = 0
 
@@ -185,6 +186,7 @@ class RecursiveParseCoordinator:
                     pseudo_by_path,
                     subvi_by_path,
                     request.extract_fn,
+                    extraction_diagnostics_by_path,
                 )
                 task_count += 1
                 task_id = "{:02d}-{}-{:03d}".format(
@@ -208,6 +210,7 @@ class RecursiveParseCoordinator:
                     parent.resolved_children.append(str(pending.path))
 
                 node.extraction_status = "failed" if extraction_error else "succeeded"
+                node.extraction_diagnostics = extraction_diagnostics_by_path.get(path_key, [])
                 try:
                     stat = pending.path.stat()
                     node.source_fingerprint = {
@@ -222,8 +225,20 @@ class RecursiveParseCoordinator:
                     node.diagnostics.append("extraction record unavailable: {}".format(exc))
 
                 if extraction_error:
-                    node.status = AgentStatus.SKIPPED.value
-                    node.skipped_reason = "missing_extraction"
+                    session_unhealthy = any(
+                        row.get("code") == "LV_SESSION_UNHEALTHY"
+                        for row in node.extraction_diagnostics
+                        if isinstance(row, dict)
+                    )
+                    if session_unhealthy:
+                        node.status = AgentStatus.SKIPPED.value
+                        node.skipped_reason = "session_unhealthy"
+                    elif node.extraction_diagnostics:
+                        node.status = AgentStatus.FAILED.value
+                        node.skipped_reason = "extraction_failed"
+                    else:
+                        node.status = AgentStatus.SKIPPED.value
+                        node.skipped_reason = "missing_extraction"
                     node.diagnostics.append(extraction_error)
                     continue
 
@@ -308,10 +323,13 @@ class RecursiveParseCoordinator:
         pseudo_by_path: dict[str, str],
         subvi_by_path: dict[str, str],
         extract_fn: ExtractFn | None,
+        diagnostics_by_path: dict | None = None,
     ) -> tuple[str, str, str]:
         path_key = _path_key(path)
         pseudo = pseudo_by_path.get(path_key)
         subvi_info = subvi_by_path.get(path_key)
+        if pseudo is not None and not pseudo.strip():
+            return "", "", "cached extraction contains no pseudo code for {}".format(path)
         if pseudo is not None and subvi_info is not None:
             return pseudo, subvi_info, ""
         if extract_fn is None:
@@ -320,11 +338,13 @@ class RecursiveParseCoordinator:
             artifact = extract_fn(path)
         except Exception as exc:
             return "", "", "extraction failed for {}: {}".format(path, exc)
+        if diagnostics_by_path is not None and artifact is not None:
+            diagnostics_by_path[path_key] = list(getattr(artifact, "diagnostics", []) or [])
         if artifact is None or not bool(getattr(artifact, "ok", True)):
             return "", "", "extraction failed for {}".format(path)
         pseudo = str(getattr(artifact, "pseudo_code", "") or "")
         subvi_info = str(getattr(artifact, "subvi_info", "") or "")
-        if not pseudo:
+        if not pseudo.strip():
             return "", "", "extraction contains no pseudo code for {}".format(path)
         pseudo_by_path[path_key] = pseudo
         subvi_by_path[path_key] = subvi_info
@@ -394,7 +414,11 @@ class RecursiveParseCoordinator:
         tree.total = len(tree.nodes_by_path)
         tree.succeeded = aggregate.succeeded
         tree.degraded = aggregate.degraded
-        tree.failed = aggregate.failed
+        tree.failed = sum(
+            1
+            for node in tree.nodes_by_path.values()
+            if node.status == AgentStatus.FAILED.value
+        )
         tree.skipped = sum(
             1
             for node in tree.nodes_by_path.values()

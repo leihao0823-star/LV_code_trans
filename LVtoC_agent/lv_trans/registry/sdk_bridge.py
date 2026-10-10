@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from ..ir.serialize import module_from_dict, module_to_dict
 from ..sdk import SDKLibrary
 from .registry import ConversionRegistry
 
@@ -45,6 +47,17 @@ def sync_sdk_from_registry(sdk: SDKLibrary, registry: ConversionRegistry) -> Non
             continue
         try:
             code = Path(rec.source_file).read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+            data = json.loads(Path(rec.ir_file).read_text(encoding="utf-8")) if rec.ir_file else {}
+            contract = module_to_dict(module_from_dict(data)) if data.get("vi_path") else {}
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        sdk.add_converted_vi(rec.vi_path, sdk.converted_functions[key], code)
+        restored = dict(sdk.converted_functions[key])
+        restored.update(contract)
+        if contract:
+            # Verified IR owns interface facts, including a legitimate empty ABI.
+            restored.pop("params", None)
+            restored.pop("returns", None)
+        restored.update(metadata)
+        contract = restored
+        contract["target_abis"] = {"python": "scalar-or-ordered-tuple-v1"}
+        sdk.add_converted_vi(rec.vi_path, contract, code)

@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/agent/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Skills */
+        get: operations["get_skills_api_v1_agent_skills_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{approval_id}/decision": {
         parameters: {
             query?: never;
@@ -188,6 +205,23 @@ export interface paths {
         put?: never;
         /** Create Run */
         post: operations["create_run_api_v1_conversations__conversation_id__runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}/runs/by-idempotency-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run By Idempotency Key */
+        get: operations["get_run_by_idempotency_key_api_v1_conversations__conversation_id__runs_by_idempotency_key_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -398,6 +432,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Agent Settings */
+        patch: operations["update_agent_settings_api_v1_settings_agent_patch"];
+        trace?: never;
+    };
+    "/api/v1/settings/chat/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Models */
+        get: operations["get_models_api_v1_settings_chat_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/{scope}": {
         parameters: {
             query?: never;
@@ -438,6 +506,49 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActiveRunSummaryResponse */
+        ActiveRunSummaryResponse: {
+            /** Last Sequence */
+            last_sequence: number;
+            /** Phase */
+            phase: string;
+            /** Request Id */
+            request_id: string;
+            /** Status */
+            status: string;
+        };
+        /** AgentFields */
+        AgentFields: {
+            /** Context Budget Chars */
+            context_budget_chars: number;
+            /** Enabled Skill Ids */
+            enabled_skill_ids: string[];
+            /** Max Agent Rounds */
+            max_agent_rounds: number;
+            /** Max Tool Calls */
+            max_tool_calls: number;
+            /** Supplemental Prompt */
+            supplemental_prompt: string;
+        };
+        /** AgentSettingsPatch */
+        AgentSettingsPatch: {
+            /** Context Budget Chars */
+            context_budget_chars?: number | null;
+            /** Enabled Skill Ids */
+            enabled_skill_ids?: string[] | null;
+            /** Max Agent Rounds */
+            max_agent_rounds?: number | null;
+            /** Max Tool Calls */
+            max_tool_calls?: number | null;
+            /** Supplemental Prompt */
+            supplemental_prompt?: string | null;
+        };
+        /** AgentSettingsUpdateRequest */
+        AgentSettingsUpdateRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            fields: components["schemas"]["AgentSettingsPatch"];
+        };
         /** ApprovalDecisionRequest */
         ApprovalDecisionRequest: {
             /** Conversation Id */
@@ -446,6 +557,43 @@ export interface components {
             decision: string;
             /** Request Id */
             request_id: string;
+        };
+        /** ArtifactListResponse */
+        ArtifactListResponse: {
+            /** Items */
+            items: components["schemas"]["ArtifactResponse"][];
+        };
+        /** ArtifactPreviewResponse */
+        ArtifactPreviewResponse: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Revision */
+            revision: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Text */
+            text: string;
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** ArtifactResponse */
+        ArtifactResponse: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Kind */
+            kind: string;
+            /** Request Id */
+            request_id: string;
+            /** Revision */
+            revision: number;
+            /** Target */
+            target: string;
+            /** Updated At */
+            updated_at: string;
         };
         /** CapabilitiesResponse */
         CapabilitiesResponse: {
@@ -456,7 +604,7 @@ export interface components {
             api_schema_version: number;
             /**
              * Db Schema Version
-             * @default 1
+             * @default 2
              */
             db_schema_version: number;
             /**
@@ -489,7 +637,7 @@ export interface components {
              * Reasoning Effort
              * @enum {string}
              */
-            reasoning_effort: "off" | "low" | "medium" | "high" | "xhigh";
+            reasoning_effort: "off" | "low" | "medium" | "high" | "xhigh" | "max";
             /** Thinking Enabled */
             thinking_enabled: boolean;
         };
@@ -501,12 +649,47 @@ export interface components {
              */
             title: string;
         };
+        /** ConversationDetailResponse */
+        ConversationDetailResponse: {
+            active_run?: components["schemas"]["ActiveRunSummaryResponse"] | null;
+            /**
+             * Agent Mode
+             * @enum {string}
+             */
+            agent_mode: "auto" | "plan" | "edit" | "manual";
+            /** Created At */
+            created_at: string;
+            /**
+             * Deleted
+             * @default false
+             */
+            deleted: boolean;
+            draft_quote?: components["schemas"]["QuotedMessageResponse"] | null;
+            /** Draft Text */
+            draft_text: string;
+            /**
+             * Has Pending Approval
+             * @default false
+             */
+            has_pending_approval: boolean;
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: number;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /**
+             * Vi Permission Mode
+             * @enum {string}
+             */
+            vi_permission_mode: "ask" | "auto" | "full";
+        };
         /** ConversationListResponse */
         ConversationListResponse: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["ConversationSummaryResponse"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -516,6 +699,30 @@ export interface components {
             expected_revision: number;
             /** Title */
             title: string;
+        };
+        /** ConversationSummaryResponse */
+        ConversationSummaryResponse: {
+            active_run?: components["schemas"]["ActiveRunSummaryResponse"] | null;
+            /** Created At */
+            created_at: string;
+            /**
+             * Deleted
+             * @default false
+             */
+            deleted: boolean;
+            /**
+             * Has Pending Approval
+             * @default false
+             */
+            has_pending_approval: boolean;
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: number;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
         };
         /** ConversionFields */
         ConversionFields: {
@@ -532,6 +739,8 @@ export interface components {
         DraftUpdateRequest: {
             /** Expected Revision */
             expected_revision: number;
+            /** Quote Message Id */
+            quote_message_id?: string | null;
             /**
              * Text
              * @default
@@ -552,7 +761,7 @@ export interface components {
             api_schema_version: number;
             /**
              * Db Schema Version
-             * @default 1
+             * @default 2
              */
             db_schema_version: number;
             /**
@@ -587,8 +796,57 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** MessageListResponse */
+        MessageListResponse: {
+            /** Items */
+            items: components["schemas"]["MessageResponse"][];
+            /** Next After Ordinal */
+            next_after_ordinal?: number | null;
+            /** Next Before Ordinal */
+            next_before_ordinal?: number | null;
+        };
+        /** MessageResponse */
+        MessageResponse: {
+            /** Conversation Id */
+            conversation_id: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Payload Version */
+            payload_version: number;
+            /** Request Id */
+            request_id: string;
+            /** Role */
+            role: string;
+        };
+        /** ModelDiscoveryResponse */
+        ModelDiscoveryResponse: {
+            /** Models */
+            models: components["schemas"]["ModelOption"][];
+            /** Notice */
+            notice: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "remote" | "catalog";
+        };
         /** ModelOption */
         ModelOption: {
+            /**
+             * Capabilities Known
+             * @default true
+             */
+            capabilities_known: boolean;
             /** Display Name */
             display_name: string;
             /**
@@ -597,7 +855,7 @@ export interface components {
              */
             provider: "GLM" | "GPT" | "DeepSeek";
             /** Supported Efforts */
-            supported_efforts: ("off" | "low" | "medium" | "high" | "xhigh")[];
+            supported_efforts: ("off" | "low" | "medium" | "high" | "xhigh" | "max")[];
             /** Supports Thinking */
             supports_thinking: boolean;
             /** Supports Tools */
@@ -617,13 +875,11 @@ export interface components {
         /** PolicyUpdateRequest */
         PolicyUpdateRequest: {
             /** Agent Mode */
-            agent_mode?: string | null;
-            /** Conversion Target */
-            conversion_target?: string | null;
+            agent_mode?: ("auto" | "plan" | "edit" | "manual") | null;
             /** Expected Revision */
             expected_revision: number;
             /** Vi Permission Mode */
-            vi_permission_mode?: string | null;
+            vi_permission_mode?: ("ask" | "auto" | "full") | null;
         };
         /** ProviderOption */
         ProviderOption: {
@@ -639,6 +895,20 @@ export interface components {
             /** Protocols */
             protocols: ("openai" | "anthropic")[];
         };
+        /** QuotedMessageResponse */
+        QuotedMessageResponse: {
+            /** Content */
+            content: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Source Message Id */
+            source_message_id: string;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** RunCreateRequest */
         RunCreateRequest: {
             /** Action */
@@ -649,8 +919,142 @@ export interface components {
             idempotency_key?: string | null;
             /** Message */
             message: string;
+            /** Quote Message Id */
+            quote_message_id?: string | null;
+            /** Skill Ids */
+            skill_ids?: string[];
             /** Target */
             target?: string | null;
+        };
+        /** RunProjectionResponse */
+        RunProjectionResponse: {
+            /** Artifact Ids */
+            artifact_ids?: string[];
+            /** Attachments */
+            attachments?: string[];
+            /**
+             * Cancel Requested
+             * @default false
+             */
+            cancel_requested: boolean;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * Force Cancel Requested
+             * @default false
+             */
+            force_cancel_requested: boolean;
+            /**
+             * Last Sequence
+             * @default 0
+             */
+            last_sequence: number;
+            /** Pending Approval */
+            pending_approval?: string | null;
+            /**
+             * Phase
+             * @default
+             */
+            phase: string;
+            /**
+             * Reasoning
+             * @default
+             */
+            reasoning: string;
+            /**
+             * Status
+             * @default preparing
+             */
+            status: string;
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal: boolean;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Tools */
+            tools?: components["schemas"]["RunToolResponse"][];
+        };
+        /** RunResponse */
+        RunResponse: {
+            /** Config Summary */
+            config_summary: {
+                [key: string]: unknown;
+            };
+            /** Conversation Id */
+            conversation_id: string;
+            /** Created At */
+            created_at: string;
+            /** High Water */
+            high_water: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Last Sequence */
+            last_sequence: number;
+            /** Phase */
+            phase: string;
+            projection: components["schemas"]["RunProjectionResponse"];
+            /** Request Digest */
+            request_digest: string;
+            /** Request Id */
+            request_id: string;
+            /** Status */
+            status: string;
+            /** Terminal At */
+            terminal_at?: string | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** RunSubmissionResponse */
+        RunSubmissionResponse: {
+            /** Config Summary */
+            config_summary: {
+                [key: string]: unknown;
+            };
+            /** Conversation Id */
+            conversation_id: string;
+            /** Created At */
+            created_at: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Last Sequence */
+            last_sequence: number;
+            /** Phase */
+            phase: string;
+            projection: components["schemas"]["RunProjectionResponse"];
+            /** Request Digest */
+            request_digest: string;
+            /** Request Id */
+            request_id: string;
+            /** Status */
+            status: string;
+            /** Terminal At */
+            terminal_at?: string | null;
+            /** Updated At */
+            updated_at: string;
+            user_message?: components["schemas"]["MessageResponse"] | null;
+        };
+        /** RunToolResponse */
+        RunToolResponse: {
+            /** Error */
+            error?: string | null;
+            /** Ok */
+            ok?: boolean | null;
+            /** Phase */
+            phase?: string | null;
+            /** Status */
+            status: string;
+            /** Tool Call Id */
+            tool_call_id: string;
+            /** Tool Name */
+            tool_name: string;
         };
         /** SecretWriteRequest */
         SecretWriteRequest: {
@@ -673,7 +1077,7 @@ export interface components {
             /** Providers */
             providers: components["schemas"]["ProviderOption"][];
             /** Reasoning Efforts */
-            reasoning_efforts: ("off" | "low" | "medium" | "high" | "xhigh")[];
+            reasoning_efforts: ("off" | "low" | "medium" | "high" | "xhigh" | "max")[];
         };
         /** SettingsProvenance */
         SettingsProvenance: {
@@ -694,7 +1098,7 @@ export interface components {
             capabilities: components["schemas"]["SettingsCapabilities"];
             catalog: components["schemas"]["SettingsCatalog"] | null;
             /** Fields */
-            fields: components["schemas"]["ChatFields"] | components["schemas"]["ConversionFields"];
+            fields: components["schemas"]["ChatFields"] | components["schemas"]["AgentFields"] | components["schemas"]["ConversionFields"];
             /** Has Secret */
             has_secret: boolean;
             /** Provenance */
@@ -705,7 +1109,7 @@ export interface components {
              * Scope
              * @enum {string}
              */
-            scope: "chat" | "conversion";
+            scope: "chat" | "agent" | "conversion";
         };
         /** SettingsUpdateRequest */
         SettingsUpdateRequest: {
@@ -723,6 +1127,30 @@ export interface components {
              * @default 10
              */
             wait_timeout_seconds: number;
+        };
+        /** SkillCatalogResponse */
+        SkillCatalogResponse: {
+            /** Skills */
+            skills: components["schemas"]["SkillMetadataResponse"][];
+        };
+        /** SkillMetadataResponse */
+        SkillMetadataResponse: {
+            /** Allowed Tools */
+            allowed_tools: string[];
+            /** Description */
+            description: string;
+            /** Digest */
+            digest: string;
+            /** Fragment Budget */
+            fragment_budget: number;
+            /** Id */
+            id: string;
+            /** Phases */
+            phases: string[];
+            /** Title */
+            title: string;
+            /** Version */
+            version: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -742,6 +1170,26 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_skills_api_v1_agent_skills_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillCatalogResponse"];
+                };
+            };
+        };
+    };
     decide_api_v1_approvals__approval_id__decision_post: {
         parameters: {
             query?: never;
@@ -799,9 +1247,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ArtifactResponse"];
                 };
             };
             /** @description Validation Error */
@@ -835,9 +1281,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ArtifactPreviewResponse"];
                 };
             };
             /** @description Validation Error */
@@ -958,9 +1402,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ConversationSummaryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -991,9 +1433,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ConversationDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1063,9 +1503,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ConversationSummaryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1119,7 +1557,9 @@ export interface operations {
     list_messages_api_v1_conversations__conversation_id__messages_get: {
         parameters: {
             query?: {
-                after_ordinal?: number;
+                after_ordinal?: number | null;
+                before_ordinal?: number | null;
+                latest?: boolean;
                 limit?: number;
             };
             header?: never;
@@ -1136,9 +1576,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MessageListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1210,9 +1648,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RunSubmissionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_by_idempotency_key_api_v1_conversations__conversation_id__runs_by_idempotency_key_get: {
+        parameters: {
+            query: {
+                idempotency_key: string;
+            };
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunSubmissionResponse"] | null;
                 };
             };
             /** @description Validation Error */
@@ -1244,9 +1713,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["RunResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1312,9 +1779,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ArtifactListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1619,6 +2084,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExchangeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_agent_settings_api_v1_settings_agent_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsSnapshotResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_models_api_v1_settings_chat_models_get: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelDiscoveryResponse"];
                 };
             };
             /** @description Validation Error */

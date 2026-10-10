@@ -773,7 +773,7 @@ def run_json_migration(
                 "INSERT INTO conversation_state (conversation_id, revision,"
                 " draft_json, attachment_refs_json, vi_permission_mode,"
                 " approved_vi_paths_json, approved_vi_folders_json,"
-                " legacy_extras_json) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
+                " legacy_extras_json, agent_mode) VALUES (?, 1, ?, ?, ?, ?, ?, ?, 'auto')",
                 (
                     converted.conversation_id,
                     _dump(

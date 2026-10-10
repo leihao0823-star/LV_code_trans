@@ -11,6 +11,9 @@ SSE、切换会话或关闭浏览器都不构成取消，取消只能来自显�
 from __future__ import annotations
 
 import threading
+import inspect
+from collections.abc import Mapping
+from pathlib import Path
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -30,6 +33,7 @@ from .models import (
     utc_now_iso,
 )
 from .runs import RunCommitter, RunRepository
+from .tool_results import TrustedToolResult, normalize_tool_status
 
 FORCE_CHALLENGE_TTL_SECONDS = 60.0
 SHUTDOWN_WAIT_TIMEOUT_SECONDS = 10.0
@@ -47,6 +51,32 @@ _DROP_EVENT_CODES = frozenset(
         WorkbenchErrorCode.invalid_transition,
     }
 )
+
+
+def _create_client(factory: Callable[..., Any], configuration: Any) -> Any:
+    """Adapt declared legacy no-argument factories, not exceptions inside them."""
+    signature = inspect.signature(factory)
+    if configuration is not None:
+        try:
+            signature.bind(configuration)
+        except TypeError:
+            try:
+                signature.bind(run_configuration=configuration)
+            except TypeError:
+                signature.bind()  # invalid factories fail before their invocation
+            else:
+                return factory(run_configuration=configuration)
+        else:
+            return factory(configuration)
+    return factory()
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
 
 
 class _RunCancelled(Exception):
@@ -79,9 +109,11 @@ class ToolExecutionContext:
     tool_registry: Any
     client: Any
     config_summary: Dict[str, Any]
+    run_configuration: Any = field(default=None, repr=False)
     request_cancel: Optional[Callable[[], bool]] = None
     force_cancel: Optional[Callable[[], bool]] = None
     request_approval: Optional[Callable[..., bool]] = None
+    publish_tool_result: Optional[Callable[[TrustedToolResult], None]] = None
 
     def is_cancelled(self) -> bool:
         return self.stop_event.is_set()
@@ -109,6 +141,8 @@ class _ActiveRun:
     execution: ToolExecutionContext
     future: Any = None
     tool_call_ids: Dict[str, str] = field(default_factory=dict)
+    tool_result_statuses: Dict[str, str] = field(default_factory=dict)
+    artifact_keys: Dict[Tuple[Any, ...], str] = field(default_factory=dict)
     dropped_events: int = 0
 
     @property
@@ -183,6 +217,7 @@ class ExecutionEngine:
         scheduler: Any,
         client_factory: Callable[[], Any],
         registry_factory: Callable[[], Any],
+        artifacts: Optional[Any] = None,
         text_policy: Optional[TextBatchPolicy] = None,
         hooks_factory: Optional[Callable[[threading.Event], CancelHooks]] = None,
         force_ttl_seconds: float = FORCE_CHALLENGE_TTL_SECONDS,
@@ -195,6 +230,7 @@ class ExecutionEngine:
         self._scheduler = scheduler
         self._client_factory = client_factory
         self._registry_factory = registry_factory
+        self._artifacts = artifacts
         self._text_policy = text_policy or TextBatchPolicy()
         self._hooks_factory = hooks_factory
         self._force_ttl = float(force_ttl_seconds)
@@ -215,7 +251,9 @@ class ExecutionEngine:
         request_digest: str,
         messages: Sequence[Dict[str, Any]],
         user_text: str = "",
+        quoted_message: Optional[Dict[str, Any]] = None,
         config_summary: Optional[Dict[str, Any]] = None,
+        run_configuration: Any = None,
         hooks_factory: Optional[Callable[[threading.Event], CancelHooks]] = None,
     ) -> RunRecord:
         if self._closed:
@@ -229,49 +267,59 @@ class ExecutionEngine:
                 idempotency_key=idempotency_key,
                 request_digest=request_digest,
                 config_summary=config_summary or {},
-            )
+            ),
+            user_text=user_text, quoted_message=quoted_message,
         )
         if not created.created:
             return created.record
         request_id = created.record.request_id
 
         stop_event = threading.Event()
-        hooks_source = hooks_factory or self._hooks_factory
-        hooks = hooks_source(stop_event) if hooks_source else CancelHooks()
-        registry = self._registry_factory()
         execution = ToolExecutionContext(
             context=CapturedContext(
                 conversation_id=conversation_id, request_id=request_id, generation=1
             ),
             stop_event=stop_event,
-            tool_registry=registry,
-            client=self._client_factory(),
+            tool_registry=None,
+            client=None,
             config_summary=dict(config_summary or {}),
-            request_cancel=hooks.request,
-            force_cancel=hooks.force,
+            run_configuration=run_configuration,
         )
-        # 工具层经 attach_context 拿到 request-scoped 上下文（审批/取消入口）。
-        attacher = getattr(registry, "attach_context", None)
-        if callable(attacher):
-            attacher(execution)
         handle = _ActiveRun(execution=execution)
+        execution.publish_tool_result = lambda result: self._publish_tool_result(handle, result)
         execution.request_approval = (
             lambda kind, tool_name, summary: self._request_approval(
                 handle, kind=kind, tool_name=tool_name, summary=summary
             )
         )
+        with self._lock:
+            current = self._runs.get_run(request_id)
+            if current is not None and current.status in {status.value for status in TERMINAL_RUN_STATUSES}:
+                return current
+            self._handles[request_id] = handle
         try:
-            self._conversations.append_message(
-                conversation_id,
-                request_id=request_id,
-                role=MessageRole.user,
-                kind=MessageKind.message,
-                body={"content": str(user_text)},
-            )
-            self._append_status(handle, RunStatus.queued)
-        except WorkbenchError as error:
-            self._fail_silent(handle, error.message)
-            raise
+            hooks_source = hooks_factory or self._hooks_factory
+            hooks = hooks_source(stop_event) if hooks_source else CancelHooks()
+            execution.request_cancel = hooks.request
+            execution.force_cancel = hooks.force
+            execution.tool_registry = self._registry_factory()
+            execution.client = _create_client(self._client_factory, run_configuration)
+            attacher = getattr(execution.tool_registry, "attach_context", None)
+            if callable(attacher):
+                attacher(execution)
+            with self._lock:
+                if stop_event.is_set():
+                    self._close_client(execution.client)
+                    current = self._runs.get_run(request_id)
+                    self._finalize_without_worker(current)
+                    self._handles.pop(request_id, None)
+                    return self._runs.get_run(request_id)
+                self._append_status(handle, RunStatus.queued)
+        except Exception as error:
+            stop_event.set()
+            self._close_client(execution.client)
+            self._fail_silent(handle, "请求初始化失败，请检查本地诊断")
+            raise WorkbenchError(WorkbenchErrorCode.internal, "请求初始化失败，请检查本地诊断") from error
         with self._lock:
             if self._closed:
                 self._fail_silent(handle, "工作台关闭")
@@ -291,10 +339,12 @@ class ExecutionEngine:
             raise WorkbenchError(
                 WorkbenchErrorCode.internal,
                 "请求未能入队",
-                details={"error": str(error)},
+                details={},
             ) from error
         handle.future = future
         future.add_done_callback(lambda done: self._on_future_done(handle, done))
+        if stop_event.is_set() and not future.running():
+            self._scheduler.cancel(future)
         record = self._runs.get_run(request_id)
         return record if record is not None else created.record
 
@@ -306,16 +356,12 @@ class ExecutionEngine:
             lambda events: self._append(handle, events),
             self._monotonic,
         )
-        # client 会在本列表内 upsert 工具记忆（旧链持久化等价物）；记下起点
-        # 键集，run 结束后只落新增条目（append-only 表无法表达原地更新）。
-        known_memory_keys = {
-            str(item.get("memory_key") or "")
-            for item in messages
-            if isinstance(item, dict) and item.get("kind") == "tool_memory"
-        }
         try:
+            if handle.execution.stop_event.is_set():
+                self._finish_canceled(handle, buffers)
+                return
             self._append_status(handle, RunStatus.running, quiet=True)
-            for chunk in handle.execution.client.agent_stream(
+            stream = handle.execution.client.agent_stream(
                 messages,
                 handle.execution.stop_event,
                 handle.execution.tool_registry,
@@ -323,49 +369,78 @@ class ExecutionEngine:
                     handle, phase, name, value
                 ),
                 on_reasoning=buffers.add_reasoning,
-            ):
-                if handle.execution.stop_event.is_set():
-                    break
-                buffers.add_text(str(chunk))
-                buffers.tick()
+            )
+            try:
+                for chunk in stream:
+                    if handle.execution.stop_event.is_set():
+                        break
+                    buffers.add_text(str(chunk))
+                    buffers.tick()
+            finally:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
             buffers.finish()
         except _RunCancelled:
             buffers.finish()
-            self._persist_new_tool_memory(handle, messages, known_memory_keys)
+            self._persist_memory_updates(handle)
             self._finish_canceled(handle, buffers)
             return
         except Exception as error:
             buffers.finish()
-            self._persist_new_tool_memory(handle, messages, known_memory_keys)
-            self._finish_failed(handle, buffers, str(error))
+            self._persist_memory_updates(handle)
+            if handle.execution.stop_event.is_set() or self._termination_reason(handle) == "cancelled":
+                self._finish_canceled(handle, buffers)
+            else:
+                self._finish_failed(handle, buffers, self._termination_error(handle) or "请求执行失败，请检查本地诊断")
             return
-        if handle.execution.stop_event.is_set():
-            self._persist_new_tool_memory(handle, messages, known_memory_keys)
+        if handle.execution.stop_event.is_set() or self._termination_reason(handle) == "cancelled":
+            self._persist_memory_updates(handle)
             self._finish_canceled(handle, buffers)
             return
-        self._persist_new_tool_memory(handle, messages, known_memory_keys)
-        self._finish_completed(handle, buffers)
+        self._persist_memory_updates(handle)
+        termination_error = self._termination_error(handle)
+        if termination_error:
+            self._finish_failed(handle, buffers, termination_error)
+        else:
+            self._finish_completed(handle, buffers)
 
-    def _persist_new_tool_memory(
-        self,
-        handle: _ActiveRun,
-        messages: List[Dict[str, Any]],
-        known_memory_keys: set,
-    ) -> None:
-        """把 client 在本轮新增的工具记忆落库，供下一轮 authorize_from_messages。
+    @staticmethod
+    def _termination_reason(handle: _ActiveRun) -> str:
+        termination = getattr(handle.execution.client, "termination", None)
+        reason = getattr(termination, "reason", None)
+        value = getattr(reason, "value", reason)
+        return value if value in ("completed", "failed", "cancelled", "deadline", "round_budget", "tool_budget", "context_budget") else ""
 
-        旧链由宿主把消息列表整体写回 JSON 档案；本层等价地只追加新 memory_key。
-        持久化失败（会话已删/载荷超限）不影响本轮结论——记忆是增强而非承诺。
+    @classmethod
+    def _termination_error(cls, handle: _ActiveRun) -> str:
+        # Persist canonical reasons, never runtime/provider detail or raw args.
+        messages = {
+            "failed": "请求执行失败，请检查本地诊断",
+            "deadline": "请求达到执行时限",
+            "round_budget": "请求达到 Agent 轮次预算",
+            "tool_budget": "请求达到工具调用预算",
+            "context_budget": "请求超过必要上下文预算",
+        }
+        reason = cls._termination_reason(handle)
+        return "[{}] {}".format(reason, messages[reason]) if reason in messages else ""
+
+    def _persist_memory_updates(self, handle: _ActiveRun) -> None:
+        """Append explicit client-owned versions, including existing memory keys.
+
+        The input history is not an output channel. Immutable payloads are
+        converted to JSON containers only here, never serialized with secrets.
         """
-
-        for item in messages:
-            if not isinstance(item, dict) or item.get("kind") != "tool_memory":
+        for update in getattr(handle.execution.client, "memory_updates", ()):
+            key = update.key
+            if not isinstance(key, str) or not key:
                 continue
-            key = str(item.get("memory_key") or "")
-            if not key or key in known_memory_keys:
+            body = _json_value(update.payload)
+            if not isinstance(body, dict):
                 continue
-            known_memory_keys.add(key)
-            body = {k: v for k, v in item.items() if k != "role"}
+            body.pop("role", None)
+            body["memory_key"] = key
+            body["memory_version"] = update.version
             try:
                 self._conversations.append_message(
                     handle.execution.context.conversation_id,
@@ -376,6 +451,15 @@ class ExecutionEngine:
                 )
             except WorkbenchError:
                 continue
+
+    @staticmethod
+    def _close_client(client: Any) -> None:
+        cancel = getattr(client, "cancel", None)
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
 
     def _on_tool_event(
         self,
@@ -402,7 +486,9 @@ class ExecutionEngine:
         if phase == "progress":
             phase_text = ""
             if isinstance(value, dict):
-                phase_text = str(value.get("phase") or "")
+                candidate = value.get("phase", value.get("stage"))
+                if candidate in ("run", "extract", "parse", "generate", "parsing"):
+                    phase_text = candidate
             self._append(
                 handle,
                 [(
@@ -411,25 +497,92 @@ class ExecutionEngine:
                 )],
             )
             return
-        error_text = ""
-        if isinstance(value, dict) and value.get("error"):
-            error_text = str(value.get("error"))
-        if error_text:
-            self._append(
-                handle,
-                [(
-                    EventType.tool_failed,
-                    {
-                        "tool_call_id": tool_call_id,
-                        "error": error_text[:_ERROR_TEXT_MAX_CHARS],
-                    },
-                )],
-            )
+        if phase != "done":
+            return
+        # Consume once: duplicate/unknown phase callbacks cannot complete twice.
+        handle.tool_call_ids.pop(name, None)
+        status = handle.tool_result_statuses.pop(name, None) or normalize_tool_status(name, value)
+        if status == "failed":
+            self._append(handle, [(EventType.tool_failed, {
+                "tool_call_id": tool_call_id, "error": "工具执行失败，请查看产物报告",
+            })])
         else:
-            self._append(
-                handle,
-                [(EventType.tool_completed, {"tool_call_id": tool_call_id, "ok": True})],
-            )
+            events = []
+            if status != "succeeded":
+                events.append((EventType.tool_progress, {
+                    "tool_call_id": tool_call_id, "phase": status,
+                }))
+            events.append((EventType.tool_completed, {
+                "tool_call_id": tool_call_id, "ok": status == "succeeded",
+            }))
+            self._append(handle, events)
+
+    def _publish_tool_result(self, handle: _ActiveRun, result: TrustedToolResult) -> None:
+        """Registry-only sink. Register first, then commit/publish IDs before terminal.
+
+        The engine lock fences terminal commits against registration; canceled,
+        detached, mismatched and late contexts cannot add artifacts after a run.
+        ArtifactService owns existence/containment/hash/extension validation.
+        """
+
+        with self._lock:
+            record = self._runs.get_run(handle.request_id)
+            if (self._handles.get(handle.request_id) is not handle
+                    or handle.execution.stop_event.is_set()
+                    or record is None
+                    or record.conversation_id != handle.execution.context.conversation_id
+                    or record.status in {status.value for status in TERMINAL_RUN_STATUSES}):
+                return
+            status = result.status
+            # A root replaced by a junction/symlink cannot rebind this policy.
+            root = Path(result.output_root)
+            try:
+                root_bound = root.is_absolute() and root.resolve(strict=True) == root
+            except (OSError, RuntimeError, ValueError):
+                root_bound = False
+            if result.artifacts and not root_bound:
+                handle.tool_result_statuses[result.tool_name] = "failed"
+                return
+            if self._artifacts is not None:
+                for artifact in result.artifacts:
+                    try:
+                        key = (str(Path(artifact.backend_path).resolve(strict=True)).casefold(),
+                               artifact.target, artifact.kind, result.status,
+                               tuple(sorted(artifact.proof.items())))
+                        previous = handle.artifact_keys.get(key)
+                        if previous:
+                            try:
+                                # Reuse only unchanged evidence; a later real tool
+                                # may regenerate this path with different contents.
+                                self._artifacts.preview(previous, max_bytes=0)
+                            except WorkbenchError as error:
+                                if error.code is not WorkbenchErrorCode.artifact_changed:
+                                    raise
+                            else:
+                                continue
+                        registered = self._artifacts.register(
+                            handle.request_id, output_root=result.output_root,
+                            backend_path=artifact.backend_path, target=artifact.target,
+                            kind=artifact.kind, manifest={
+                                "tool_name": result.tool_name,
+                                "operation_status": result.status,
+                                "proof": artifact.proof,
+                            },
+                        )
+                    except (WorkbenchError, OSError, RuntimeError, ValueError):
+                        # No backend exception/path/source text escapes to events.
+                        status = "failed"
+                        continue
+                    handle.artifact_keys[key] = registered.artifact_id
+                    events = [(EventType.artifact_updated, {
+                        "artifact_id": registered.artifact_id, "revision": registered.revision,
+                    })]
+                    if artifact.kind == "report":
+                        events.append((EventType.artifact_report_available, {
+                            "artifact_id": registered.artifact_id,
+                        }))
+                    self._append(handle, events)
+            handle.tool_result_statuses[result.tool_name] = status
 
     # -- 审批暂停 --------------------------------------------------------------
 
@@ -557,7 +710,13 @@ class ExecutionEngine:
             pass
 
     def _fail_silent(self, handle: _ActiveRun, error_text: str) -> None:
-        self._append_terminal_quiet(handle, RunStatus.failed, error_text)
+        handle.execution.stop_event.set()
+        self._close_client(handle.execution.client)
+        record = self._runs.get_run(handle.request_id)
+        if record is not None and record.status == RunStatus.canceling.value:
+            self._finalize_without_worker(record)
+        else:
+            self._append_terminal_quiet(handle, RunStatus.failed, error_text)
         with self._lock:
             self._handles.pop(handle.request_id, None)
         self._approvals.resolve_for_request(handle.request_id, "worker_error")
@@ -568,11 +727,12 @@ class ExecutionEngine:
         self, handle: _ActiveRun, events: List[Tuple[EventType, Dict[str, Any]]]
     ) -> List[Any]:
         try:
-            return self._committer.append_events(
-                handle.request_id,
-                events,
-                expected_conversation_id=handle.execution.context.conversation_id,
-            )
+            with self._lock:
+                return self._committer.append_events(
+                    handle.request_id,
+                    events,
+                    expected_conversation_id=handle.execution.context.conversation_id,
+                )
         except WorkbenchError as error:
             if error.code in _DROP_EVENT_CODES:
                 # 迟到回调：终态后事件按 §4.1 丢弃，不影响已落库结论。
@@ -632,6 +792,7 @@ class ExecutionEngine:
                     return "already_terminal"
                 raise
         handle.execution.stop_event.set()
+        self._close_client(handle.execution.client)
         if handle.execution.request_cancel is not None:
             try:
                 handle.execution.request_cancel()
@@ -698,6 +859,9 @@ class ExecutionEngine:
                 "无可强停的活动执行",
                 details={"request_id": request_id},
             )
+        if handle.execution.force_cancel is None:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 "当前客户端不支持安全的 LabVIEW 进程强停；请使用普通取消")
         challenge = ForceChallenge(
             challenge_id=new_id(),
             conversation_id=conversation_id,
@@ -758,6 +922,9 @@ class ExecutionEngine:
                 "run 已结束",
                 details={"challenge_id": challenge_id},
             )
+        if handle.execution.force_cancel is None:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 "当前客户端不支持安全的 LabVIEW 进程强停")
         if record.status != RunStatus.canceling.value:
             try:
                 self._append(
@@ -769,15 +936,18 @@ class ExecutionEngine:
                 if error.code not in _DROP_EVENT_CODES:
                     raise
         handle.execution.stop_event.set()
-        if handle.execution.force_cancel is not None:
-            try:
-                handle.execution.force_cancel()
-            except Exception:
-                pass
         # 强停同样是取消语义：pending 审批立即失效（§4.3）。
         self._approvals.resolve_for_request(request_id, "canceled")
         if handle.future is not None and not handle.future.running():
             self._scheduler.cancel(handle.future)
+        try:
+            accepted = handle.execution.force_cancel()
+        except Exception as exc:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 "强停操作未完成；已请求普通取消，不宣称进程已终止") from exc
+        if accepted is False:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 "强停操作未接受；已请求普通取消，不宣称进程已终止")
 
     # -- 关闭 ----------------------------------------------------------------------
 
@@ -861,7 +1031,7 @@ class ExecutionEngine:
             self._handles.pop(handle.request_id, None)
         if error is not None:
             # worker 不该让异常逃逸；防御性收口为 failed。
-            self._append_terminal_quiet(handle, RunStatus.failed, str(error))
+            self._append_terminal_quiet(handle, RunStatus.failed, "请求执行失败，请检查本地诊断")
             self._approvals.resolve_for_request(handle.request_id, "worker_error")
 
     def _finalize_prestart_cancel(self, handle: _ActiveRun) -> None:

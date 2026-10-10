@@ -167,13 +167,19 @@ class SemanticAnalyzer:
     def parse_subvi_signature(path: str, subvi_info: str) -> SubVISignature:
         """Bridge get_subvi_info text → SDK SubVISignature for verify_params."""
         iface = parse_interface(subvi_info)
+        from ..ir.type_codec import type_to_dict
+
+        if iface.declaration_status == "failed":
+            raise ValueError("; ".join(iface.diagnostics))
         params = [
-            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value, is_indicator=False)
+            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value,
+                           is_indicator=False, type_details=type_to_dict(t.lv_type))
             for t in iface.terminals
             if t.direction == TerminalDirection.INPUT
         ]
         returns = [
-            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value, is_indicator=True)
+            ParamSignature(name=t.name, label=t.name, type_name=t.lv_type.kind.value,
+                           is_indicator=True, type_details=type_to_dict(t.lv_type))
             for t in iface.terminals
             if t.direction == TerminalDirection.OUTPUT
         ]
@@ -182,6 +188,8 @@ class SemanticAnalyzer:
             description=iface.description,
             params=params,
             returns=returns,
+            declaration_status=iface.declaration_status,
+            output_slots=dict(iface.output_slots),
         )
 
     def _compare_subvi_call(self, op, sig: SubVISignature) -> list[ParamFix]:

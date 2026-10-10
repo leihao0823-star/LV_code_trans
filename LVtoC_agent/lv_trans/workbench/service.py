@@ -24,7 +24,7 @@ from .authorization import (
     GrantService,
     PathValidator,
 )
-from .conversations import MAX_LIST_LIMIT, ConversationRepository
+from .conversations import ConversationRepository
 from .errors import WorkbenchError, WorkbenchErrorCode
 from .events import CommittedEventHub, EventEnvelope, EventSubscription
 from .execution import (
@@ -41,7 +41,6 @@ from .models import (
     MessageRecord,
     MessageRole,
     RunRecord,
-    new_id,
 )
 from .picker import NativePickerService, PickerResult
 from .runs import RunCommitter, RunRepository
@@ -104,7 +103,7 @@ def _merge_unique(existing: Tuple[str, ...], extra: List[str]) -> List[str]:
 
 
 def project_model_request(
-    records: List[MessageRecord], user_text: str
+    records: List[MessageRecord], user_text: str, quoted_message: Optional[Dict[str, Any]] = None
 ) -> List[Dict[str, Any]]:
     """把落库消息投影为一次 provider 请求（旧链 project_request_history 等价）。
 
@@ -116,9 +115,21 @@ def project_model_request(
     """
 
     projected: List[Dict[str, Any]] = []
+    latest_memory: Dict[str, MessageRecord] = {}
+    for record in records:
+        if record.kind != MessageKind.tool_memory.value:
+            continue
+        key = str(record.payload.get("memory_key") or "")
+        if key:
+            previous = latest_memory.get(key)
+            if previous is None or record.ordinal > previous.ordinal:
+                latest_memory[key] = record
     for record in records:
         payload = record.payload if isinstance(record.payload, dict) else {}
         if record.kind == MessageKind.tool_memory.value:
+            key = str(payload.get("memory_key") or "")
+            if key and latest_memory.get(key) is not record:
+                continue
             entry: Dict[str, Any] = {
                 "role": record.role or MessageRole.system.value,
                 "content": str(payload.get("content") or ""),
@@ -133,8 +144,14 @@ def project_model_request(
         content = str(payload.get("content") or "")
         if record.role == MessageRole.assistant.value and not content:
             continue
-        projected.append({"role": record.role, "content": content})
-    projected.append({"role": MessageRole.user.value, "content": str(user_text)})
+        entry = {"role": record.role, "content": content}
+        if payload.get("quoted_message") is not None:
+            entry["quoted_message"] = deepcopy(payload["quoted_message"])
+        projected.append(entry)
+    current = {"role": MessageRole.user.value, "content": str(user_text)}
+    if quoted_message is not None:
+        current["quoted_message"] = deepcopy(quoted_message)
+    projected.append(current)
     return projected
 
 
@@ -174,6 +191,8 @@ class WorkbenchService:
         self.settings = settings or SettingsService(store)
         self.streams = streams or RunStreamCoordinator(hub=hub, runs=runs)
         self._closed = False
+        from .run_application import RunApplicationService
+        self.run_application = RunApplicationService(self)
 
     # -- 装配 ------------------------------------------------------------------
 
@@ -237,6 +256,7 @@ class WorkbenchService:
             )()
             if scheduler_factory is None:
                 register_cleanup(scheduler.close, wait=True)
+            artifacts = ArtifactService(store)
             engine = ExecutionEngine(
                 run_committer=committer,
                 run_repository=runs,
@@ -246,6 +266,7 @@ class WorkbenchService:
                 client_factory=client_factory or _missing_client_factory,
                 registry_factory=registry_factory or _missing_registry_factory,
                 hooks_factory=hooks_factory,
+                artifacts=artifacts,
             )
             # 尚未发布的 engine 没有 run/worker；不能调用 shutdown，因为它
             # 会 close 注入的 scheduler。picker/审批/store 与自建 scheduler
@@ -264,6 +285,7 @@ class WorkbenchService:
                 engine=engine,
                 launch_session=launch_session,
                 interrupted_runs=interrupted,
+                artifacts=artifacts,
                 settings=SettingsService(
                     store, secret_store=secret_store, conversion_env=conversion_env
                 ),
@@ -289,6 +311,33 @@ class WorkbenchService:
             return None
         return summary
 
+    def conversation_activity(
+        self, conversation_ids: Sequence[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        active = self.runs.active_run_summaries(conversation_ids)
+        # In-memory approvals are authoritative for this launch. A durable
+        # projection may still mention an approval released on restart/cancel.
+        pending = {
+            (item.conversation_id, item.request_id)
+            for item in self.approvals.list_pending()
+        }
+        return {
+            conversation_id: {
+                "active_run": active.get(conversation_id),
+                "has_pending_approval": (
+                    conversation_id in active
+                    and (conversation_id, active[conversation_id]["request_id"]) in pending
+                ),
+            }
+            for conversation_id in conversation_ids
+        }
+
+    def _require_visible_conversation(self, conversation_id: str) -> None:
+        if self.get_conversation(conversation_id) is None:
+            raise WorkbenchError(
+                WorkbenchErrorCode.conversation_not_found, "会话不存在或已删除"
+            )
+
     def rename_conversation(
         self, conversation_id: str, title: str, expected_revision: int
     ) -> ConversationSummary:
@@ -304,6 +353,20 @@ class WorkbenchService:
         self, conversation_id: str, expected_revision: int, state: ConversationState
     ) -> ConversationState:
         return self.conversations.save_state(conversation_id, expected_revision, state)
+
+    def list_message_page(
+        self,
+        conversation_id: str,
+        *,
+        after_ordinal: Optional[int] = None,
+        before_ordinal: Optional[int] = None,
+        latest: bool = False,
+        limit: int = 200,
+    ) -> Tuple[List[MessageRecord], Optional[int], Optional[int]]:
+        return self.conversations.list_message_page(
+            conversation_id, after_ordinal=after_ordinal,
+            before_ordinal=before_ordinal, latest=latest, limit=limit,
+        )
 
     def list_messages(
         self, conversation_id: str, *, after_ordinal: int = 0, limit: int = 200
@@ -322,37 +385,20 @@ class WorkbenchService:
         idempotency_key: str = "",
         config_summary: Optional[Dict[str, Any]] = None,
         messages: Optional[List[Dict[str, Any]]] = None,
+        skill_ids: Sequence[str] = (),
+        attachment_grant_ids: Sequence[str] = (),
+        target_grant_id: Optional[str] = None,
+        quote_message_id: Optional[str] = None,
     ) -> RunRecord:
-        """发送一条用户消息并启动 run；消息正文同时落 messages。"""
-
-        if not isinstance(text, str):
-            raise WorkbenchError(
-                WorkbenchErrorCode.invalid_argument, "消息正文必须是字符串"
-            )
-        if messages is None:
-            # 生产路径：从落库历史投影完整 provider 请求（单条消息只用于
-            # 显式注入的测试/内部调用），分页读取避免 200 条上限截断历史。
-            records: List[MessageRecord] = []
-            after = 0
-            while True:
-                page = self.conversations.list_messages(
-                    conversation_id, after_ordinal=after
-                )
-                records.extend(page)
-                if len(page) < MAX_LIST_LIMIT:
-                    break
-                after = page[-1].ordinal
-            messages = project_model_request(records, text)
-        return self.engine.submit(
-            conversation_id=conversation_id,
-            idempotency_key=idempotency_key or new_id(),
-            request_digest=compute_request_digest(text, config_summary),
-            messages=messages,
-            user_text=text,
-            config_summary=config_summary,
+        return self.run_application.submit(
+            conversation_id, text, idempotency_key=idempotency_key,
+            config_summary=config_summary, messages=messages, skill_ids=skill_ids,
+            attachment_grant_ids=attachment_grant_ids, target_grant_id=target_grant_id,
+            quote_message_id=quote_message_id,
         )
 
     def get_run(self, conversation_id: str, request_id: str) -> RunRecord:
+        self._require_visible_conversation(conversation_id)
         record = self.runs.get_run(request_id)
         if record is None or record.conversation_id != conversation_id:
             raise WorkbenchError(
@@ -361,6 +407,23 @@ class WorkbenchService:
                 details={"request_id": request_id, "conversation_id": conversation_id},
             )
         return record
+
+    def get_run_user_message(
+        self, conversation_id: str, request_id: str
+    ) -> Optional[MessageRecord]:
+        self._require_visible_conversation(conversation_id)
+        self.get_run(conversation_id, request_id)
+        return self.conversations.get_user_message(conversation_id, request_id)
+
+    def get_run_by_idempotency_key(
+        self, conversation_id: str, idempotency_key: str
+    ) -> Optional[RunRecord]:
+        self._require_visible_conversation(conversation_id)
+        if not idempotency_key or len(idempotency_key) > 128:
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument, "幂等键不可为空或超过 128 字符"
+            )
+        return self.runs.get_run_by_idempotency_key(conversation_id, idempotency_key)
 
     def list_active_runs(self, conversation_id: str) -> List[RunRecord]:
         return self.runs.list_active_runs(conversation_id)
@@ -468,6 +531,7 @@ class WorkbenchService:
         *,
         attachment_grant_ids: Sequence[str] = (),
         target_grant_id: Optional[str] = None,
+        selected_grants: Optional[List[GrantRecord]] = None,
     ) -> ConversationState:
         """消费 picker grant 并把 canonical 路径并入会话授权（§4.4→§7.2）。
 
@@ -484,6 +548,7 @@ class WorkbenchService:
             )
         extra_paths: List[str] = []
         extra_folders: List[str] = []
+        redeemed: List[GrantRecord] = []
         for raw_id in attachment_grant_ids:
             grant_id = str(raw_id)
             if not grant_id:
@@ -493,6 +558,7 @@ class WorkbenchService:
                 conversation_id=conversation_id,
                 purpose=ATTACHMENT_GRANT_PURPOSE,
             )
+            redeemed.append(record)
             if record.kind == "folder":
                 extra_folders.append(record.canonical_path)
             else:
@@ -510,6 +576,9 @@ class WorkbenchService:
                     details={"grant_id": str(target_grant_id)},
                 )
             extra_folders.append(record.canonical_path)
+            redeemed.append(record)
+        if selected_grants is not None:
+            selected_grants.extend(redeemed)
         if not extra_paths and not extra_folders:
             return self.conversations.get_state(conversation_id)
         stale: Optional[WorkbenchError] = None

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from lv_trans.ast.models import ControlNode, VI_AST
 from lv_trans.graph.interface_parser import parse_interface
 from lv_trans.graph.terminal_merge import control_to_lv_type, merge_terminals
@@ -263,3 +265,127 @@ def test_pane_order_resolves_ctl_to_label_and_keeps_pane_order():
     merged = merge_terminals(parse_interface(subvi).terminals, ast, pseudo=pseudo)
     inputs = [t for t in merged if t.direction == TerminalDirection.INPUT]
     assert [t.name for t in inputs] == ["n delay (0)", "input"]
+
+
+def test_declared_empty_connector_keeps_separate_panel_execution_interface():
+    pseudo = (
+        'ctl_array=panel.addArray(label="Array",is_indicator=False,dim=1,dtype="int")\n'
+        'ctl_output=panel.addArray(label="Output",is_indicator=True,dim=2,dtype="int")\n'
+    )
+    ast = _parse("Build Array.vi", pseudo)
+    module = build_ir_from_enriched(
+        EnrichedVI_AST(ast=ast, var_semantics={}),
+        Path("Build Array.vi"),
+        '#Function Prototype#\n```python\nvibridge.subvi(BASE_PATH+r"\\examples\\Build Array.vi",)\n```',
+        SDKLibrary(), pseudo=pseudo,
+    )
+    assert module.interface_status == "declared"
+    assert module.terminals == module.pseudo_params == []
+    assert [t.name for t in module.panel_terminals] == ["Array", "Output"]
+    assert module.panel_terminals[0].lv_type.element_type.kind == LvTypeKind.I32
+    assert module.panel_terminals[1].lv_type.rank == 2
+    assert module.control_bindings == {"ctl_array": "Array", "ctl_output": "Output"}
+
+
+def test_authoritative_connector_is_not_extended_or_reordered_by_panel():
+    pseudo = (
+        'ctl_beta=panel.addNumericControl(label="beta",is_indicator=False,dtype="double")\n'
+        'ctl_alpha=panel.addNumericControl(label="alpha",is_indicator=False,dtype="double")\n'
+        'ctl_debug=panel.addNumericControl(label="debug",is_indicator=True,dtype="double")\n'
+    )
+    iface = parse_interface('#Function Prototype#\n```python\nvibridge.subvi("Child.vi", alpha, beta)\n```')
+    merged = merge_terminals(iface.terminals, _parse("Child.vi", pseudo), pseudo=pseudo, authoritative=True)
+    assert [t.name for t in merged] == ["alpha", "beta"]
+    assert [t.lv_type.kind for t in merged] == [LvTypeKind.DBL, LvTypeKind.DBL]
+
+
+def test_failed_interface_cannot_enter_codegen():
+    import pytest
+    from lv_trans.codegen.readability_plan import prepare_codegen
+    from lv_trans.ir.nodes import IrModule
+
+    module = IrModule("Bad.vi", "Bad", "function", interface_status="failed", interface_diagnostics=["invalid prototype"])
+    with pytest.raises(ValueError, match="invalid connector interface: invalid prototype"):
+        prepare_codegen(module, [])
+
+
+def test_real_base_path_prototype_recovers_connector_types_and_slots():
+    info = '''#Function Prototype#
+```python
+Numeric = vibridge.subvi(BASE_PATH+r"\\examples\\Test - SubVI Add.vi", Array)[0]
+```
+#Call Example#
+```python
+ctl_Array = panel.addArray(data=[], label="Array", dim=1, dtype="double", is_indicator=False)
+ctl_Numeric = panel.addNumericControl(data=0.0, label="Numeric", dtype="double", is_indicator=True)
+```
+'''
+    iface = parse_interface(info)
+    assert iface.declaration_status == "declared"
+    assert not iface.diagnostics
+    assert [(t.name, t.direction.value) for t in iface.terminals] == [
+        ("Array", "input"), ("Numeric", "output")
+    ]
+    assert iface.terminals[0].lv_type.element_type.kind == LvTypeKind.DBL
+    assert iface.terminals[0].lv_type.rank == 1
+    assert iface.output_slots == {"Numeric": 0}
+
+
+def test_multiline_prototype_preserves_input_and_output_order():
+    iface = parse_interface('''#Function Prototype#
+```python
+second, first = vibridge.subvi(
+    BASE_PATH + r'\\examples\\Child.vi', beta, alpha,
+)
+```
+''')
+    assert iface.declaration_status == "declared"
+    assert [t.name for t in iface.terminals] == ["beta", "alpha", "second", "first"]
+    assert iface.output_slots == {"second": 0, "first": 1}
+
+
+def test_declared_empty_connector_is_not_missing_or_failed():
+    iface = parse_interface('''#Function Prototype#
+```python
+vibridge.subvi(BASE_PATH+r"\\examples\\Arrays\\Build Array.vi",)
+```
+#Call Example#
+```python
+ctl_Array = panel.addArray(label="Array", dim=1, dtype="I32")
+```
+''')
+    assert iface.declaration_status == "declared"
+    assert iface.terminals == []
+    assert iface.output_slots == {}
+    assert parse_interface("").declaration_status == "missing"
+    broken = parse_interface('#Function Prototype#\n```python\nresult=vibridge.subvi(\n```')
+    assert broken.declaration_status == "failed"
+    assert broken.diagnostics
+
+
+def test_interface_parser_never_evaluates_path_or_argument_calls(tmp_path):
+    marker = tmp_path / "must-not-exist"
+    info = '#Function Prototype#\n```python\nout=vibridge.subvi(__import__("pathlib").Path(%r).touch(), Array)\n```' % str(marker)
+    iface = parse_interface(info)
+    assert not marker.exists()
+    assert iface.declaration_status == "failed"
+    assert iface.terminals == []
+    assert iface.diagnostics
+
+
+def test_unknown_panel_dtype_stays_unknown_and_waveform_is_typed():
+    iface = parse_interface('''#Function Prototype#
+```python
+wave = vibridge.subvi('x.vi', Array)
+```
+#Call Example#
+```python
+ctl_Array = panel.addArray(label='Array', dim=2, dtype='vendor-type')
+ctl_wave = panel.addWaveformData(label='wave', is_indicator=True)
+```
+''')
+    array, wave = [t.lv_type for t in iface.terminals]
+    assert array.kind == LvTypeKind.ARRAY
+    assert array.element_type.element_type.kind == LvTypeKind.UNKNOWN
+    assert array.rank == 2
+    assert wave.kind == LvTypeKind.WAVEFORM

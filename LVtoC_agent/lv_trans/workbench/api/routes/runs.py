@@ -9,7 +9,12 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import StreamingResponse
 
 from ...errors import WorkbenchError, WorkbenchErrorCode
-from ..schemas import ForceCancelRequest, RunCreateRequest
+from ..schemas import (
+    ForceCancelRequest,
+    RunCreateRequest,
+    RunResponse,
+    RunSubmissionResponse,
+)
 
 SSE_MEDIA_TYPE = "text/event-stream"
 HEARTBEAT_SECONDS = 15.0
@@ -42,41 +47,42 @@ def build(state: Any) -> APIRouter:
                 details={"conversation_id": conversation_id},
             )
 
-    @router.post("/conversations/{conversation_id}/runs", status_code=201)
-    def create_run(conversation_id: str, payload: RunCreateRequest) -> dict:
-        current = service.get_conversation_state(conversation_id)
-        if current is None:
-            raise WorkbenchError(
-                WorkbenchErrorCode.conversation_not_found,
-                "会话不存在",
-                details={"conversation_id": conversation_id},
-            )
-        # picker grant 单次消费：先并入会话授权再入队（§4.4→§7.2）。
-        # payload.target 是转换目标文件夹的 grant id（非语言），不进
-        # config_summary；语言目标由消息文本/registry 推断。
-        service.apply_grants_to_policy(
-            conversation_id,
-            attachment_grant_ids=payload.attachment_grant_ids,
-            target_grant_id=payload.target,
+    def _submission_response(record: Any) -> RunSubmissionResponse:
+        user_message = service.get_run_user_message(record.conversation_id, record.request_id)
+        return RunSubmissionResponse(
+            **asdict(record),
+            user_message=asdict(user_message) if user_message is not None else None,
         )
-        config = {"vi_permission_mode": current.vi_permission_mode}
-        if payload.action:
-            config["action"] = payload.action
-        record = service.send_message(
-            conversation_id,
-            payload.message,
-            idempotency_key=payload.idempotency_key or "",
-            config_summary=config,
-        )
-        return asdict(record)
 
-    @router.get("/conversations/{conversation_id}/runs/{request_id}")
-    def get_run(conversation_id: str, request_id: str) -> dict:
+    @router.post("/conversations/{conversation_id}/runs", status_code=201, response_model_exclude_unset=True)
+    def create_run(conversation_id: str, payload: RunCreateRequest) -> RunSubmissionResponse:
+        _require_conversation(conversation_id)
+        config = {"action": payload.action} if payload.action else {}
+        record = service.send_message(
+            conversation_id, payload.message,
+            idempotency_key=payload.idempotency_key or "", config_summary=config,
+            skill_ids=payload.skill_ids, attachment_grant_ids=payload.attachment_grant_ids,
+            target_grant_id=payload.target, quote_message_id=payload.quote_message_id,
+        )
+        return _submission_response(record)
+
+    # Static segment must precede request_id so a key lookup never resolves as
+    # a run named "by-idempotency-key". Existing auth middleware applies.
+    @router.get("/conversations/{conversation_id}/runs/by-idempotency-key", response_model_exclude_unset=True)
+    def get_run_by_idempotency_key(
+        conversation_id: str,
+        idempotency_key: str = Query(..., min_length=1, max_length=128),
+    ) -> Optional[RunSubmissionResponse]:
+        record = service.get_run_by_idempotency_key(conversation_id, idempotency_key)
+        return _submission_response(record) if record is not None else None
+
+    @router.get("/conversations/{conversation_id}/runs/{request_id}", response_model_exclude_unset=True)
+    def get_run(conversation_id: str, request_id: str) -> RunResponse:
         _require_conversation(conversation_id)
         record = service.get_run(conversation_id, request_id)
         payload = asdict(record)
         payload["high_water"] = record.last_sequence
-        return payload
+        return RunResponse(**payload)
 
     @router.get(
         "/conversations/{conversation_id}/runs/{request_id}/events"

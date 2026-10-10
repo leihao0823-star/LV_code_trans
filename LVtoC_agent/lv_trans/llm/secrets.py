@@ -135,7 +135,7 @@ class SecretStore:
 
     def _migrate_legacy_settings(self) -> None:
         """One-time migration from legacy settings.json if present."""
-        legacy_path = get_secrets_dir() / "settings.json"
+        legacy_path = self.secrets_path.parent / "settings.json"
         if not legacy_path.exists():
             return
         try:

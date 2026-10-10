@@ -14,11 +14,11 @@ from typing import Any, Iterable, Mapping, Tuple
 
 # 下列常量与 registry JSON 字段对齐；递增即全局失效缓存
 REGISTRY_SCHEMA_VERSION = 5
-IR_VERSION = 2
+IR_VERSION = 3
 SEMANTIC_VERSION = 1
-# Epoch 5 adds verified naming evidence and token-preserving formatting policies.
-GENERATOR_VERSION = 5
-TYPE_SYSTEM_VERSION = 1
+# Epoch 9 adds Python I32 wraparound and typed, snake-case local naming.
+GENERATOR_VERSION = 9
+TYPE_SYSTEM_VERSION = 2
 COMPAT_VERSION = 1
 
 

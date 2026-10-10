@@ -2,11 +2,14 @@
    默认浅色；深色经 [data-theme="dark"] 或系统偏好（无显式 light 覆盖）生效。 */
 
 :root {
-  --surface-app: #f5f6f8;
+  --surface-app: #fafafa;
+  --overlay-scrim: rgba(18, 18, 21, 0.48);
   --surface-panel: #ffffff;
   --surface-raised: #ffffff;
   --surface-inset: #eceef2;
   --surface-hover: #e6e9ee;
+  --surface-user-message: #eaf1ff;
+  --border-user-message: #ceddf8;
 
   --text-primary: #1c2430;
   --text-secondary: #57606e;
@@ -16,10 +19,10 @@
   --border-subtle: #d8dce3;
   --border-strong: #b7bec9;
 
-  --focus-ring: #2f6fed;
+  --focus-ring: #245fdb;
   --focus-offset: 2px;
 
-  --action-primary: #2f6fed;
+  --action-primary: #245fdb;
   --action-primary-hover: #1f5bd6;
   --action-primary-text: #ffffff;
   --action-secondary: #e6e9ee;
@@ -29,9 +32,9 @@
   --action-danger-hover: #a93226;
   --action-danger-text: #ffffff;
 
-  --status-running: #2e86de;
-  --status-success: #1e8e5a;
-  --status-warning: #b7791f;
+  --status-running: #245fdb;
+  --status-success: #187547;
+  --status-warning: #895c14;
   --status-error: #c0392b;
   --status-muted: #7b8494;
 
@@ -57,16 +60,18 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --surface-app: #14181f;
-    --surface-panel: #1b2029;
-    --surface-raised: #222834;
-    --surface-inset: #10141b;
-    --surface-hover: #2a3140;
+    --surface-app: #18181b;
+    --surface-panel: #202023;
+    --surface-raised: #27272b;
+    --surface-inset: #161619;
+    --surface-hover: #303036;
+    --surface-user-message: #25364e;
+    --border-user-message: #364c6a;
 
     --text-primary: #e6e9ef;
     --text-secondary: #a4adc0;
     --text-disabled: #5d6577;
-    --text-inverse: #14181f;
+    --text-inverse: #18181b;
 
     --border-subtle: #2c3442;
     --border-strong: #3d4757;
@@ -76,12 +81,12 @@
     --action-primary: #4a83f4;
     --action-primary-hover: #5f93f7;
     --action-primary-text: #0e1116;
-    --action-secondary: #2a3140;
+    --action-secondary: #303036;
     --action-secondary-hover: #343d4f;
     --action-secondary-text: #e6e9ef;
     --action-danger: #d95f4c;
     --action-danger-hover: #e3705e;
-    --action-danger-text: #ffffff;
+    --action-danger-text: #0e1116;
 
     --status-running: #5f93f7;
     --status-success: #3fae7d;
@@ -96,16 +101,18 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-app: #14181f;
-  --surface-panel: #1b2029;
-  --surface-raised: #222834;
-  --surface-inset: #10141b;
-  --surface-hover: #2a3140;
+  --surface-app: #18181b;
+  --surface-panel: #202023;
+  --surface-raised: #27272b;
+  --surface-inset: #161619;
+  --surface-hover: #303036;
+  --surface-user-message: #25364e;
+  --border-user-message: #364c6a;
 
   --text-primary: #e6e9ef;
   --text-secondary: #a4adc0;
   --text-disabled: #5d6577;
-  --text-inverse: #14181f;
+  --text-inverse: #18181b;
 
   --border-subtle: #2c3442;
   --border-strong: #3d4757;
@@ -115,12 +122,12 @@
   --action-primary: #4a83f4;
   --action-primary-hover: #5f93f7;
   --action-primary-text: #0e1116;
-  --action-secondary: #2a3140;
+  --action-secondary: #303036;
   --action-secondary-hover: #343d4f;
   --action-secondary-text: #e6e9ef;
   --action-danger: #d95f4c;
   --action-danger-hover: #e3705e;
-  --action-danger-text: #ffffff;
+  --action-danger-text: #0e1116;
 
   --status-running: #5f93f7;
   --status-success: #3fae7d;

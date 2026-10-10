@@ -6,7 +6,7 @@ import urllib.error
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -683,7 +683,7 @@ class _FakeToolRegistry:
         self.authorized = True
 
     def schemas(self):
-        return [{"type": "function", "function": {"name": "convert_vi"}}]
+        return DesktopToolRegistry.schemas()
 
     def execute(self, name, arguments):
         self.executed.append((name, arguments))
@@ -863,7 +863,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     ):
         chunks = list(
             client.agent_stream(
-                [{"role": "user", "content": "继续"}],
+                [{"role": "user", "content": "转换为 Python"}],
                 threading.Event(),
                 registry,
                 on_tool=lambda phase, name, value: events.append((phase, name, value)),
@@ -872,7 +872,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
 
     assert "".join(chunks) == "转换完成"
     assert registry.authorized
-    assert registry.executed == [("convert_vi", {"vi_path": r"D:\demo.vi"})]
+    assert registry.executed == [("convert_vi", {"vi_path": r"D:\demo.vi", "target": "python"})]
     assert [item[:2] for item in events] == [
         ("start", "convert_vi"),
         ("done", "convert_vi"),
@@ -1078,6 +1078,24 @@ def test_tools_fallback_requires_typed_explicit_capability_error():
     assert not _native_tools_unsupported(ProviderRequestError(401, "tools unsupported"), tools)
 
 
+@pytest.mark.parametrize("provider, model, expected", [
+    ("GLM", "glm-5.3", {"thinking": {"type": "enabled", "budget_tokens": 32768}}),
+    ("DeepSeek", "deepseek-v4-flash", {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+    ("GPT", "gpt-5.6-sol", {"reasoning_effort": "high"}),
+])
+def test_max_effort_survives_local_settings_reload_and_runtime_mapping(tmp_path, provider, model, expected):
+    settings = ModelSettings(provider=provider, model=model, reasoning_effort="max", thinking_enabled=True)
+    settings.save_local(directory=tmp_path, secret_store=Mock())
+    loaded = ModelSettings.load(directory=tmp_path, secret_store=Mock(get_api_key=Mock(return_value="")))
+    assert loaded.reasoning_effort == "max"
+    payload = CompatibleChatClient(loaded)._chat_payload([{"role": "user", "content": "hi"}], stream=True)
+    for key, value in expected.items():
+        assert payload[key] == value
+    loaded.thinking_enabled = False
+    disabled = CompatibleChatClient(loaded)._chat_payload([{"role": "user", "content": "hi"}], stream=True)
+    assert "reasoning_effort" not in disabled
+
+
 def test_deepseek_payload_uses_current_wire_model_and_thinking_switch():
     client = CompatibleChatClient(ModelSettings(
         provider="DeepSeek", model="deepseek-chat", thinking_enabled=False,
@@ -1135,7 +1153,7 @@ def test_agent_stream_reuses_persisted_inspection_for_basename_followup():
 
     assert text == "复用已有解析"
     assert registry.executed == []
-    assert captured_tools == []
+    assert all(item['function']['name'] == 'read_vi_section' for item in captured_tools)
     assert any(
         "本地工具记忆" in str(message.get("content", ""))
         for message in captured_messages
@@ -2471,3 +2489,21 @@ def test_agent_stream_no_tree_wires_pending_children_into_main_vi(tmp_path):
         ("Leaf.vi", len(child_pseudo)),
         ("Main.vi", len(main_pseudo)),
     ]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_io(monkeypatch, tmp_path):
+    """No test may use user settings, credentials, or a real model endpoint."""
+    class Store:
+        def get_api_key(self, *args, **kwargs):
+            return ''
+        def set_api_key(self, *args, **kwargs):
+            pass
+    for module in ('lv_trans.llm.secrets', 'lv_trans.llm.model_settings',
+                   'lv_trans.desktop_client'):
+        monkeypatch.setattr(module + '.get_secret_store', lambda: Store())
+    for module in ('lv_trans.llm.model_settings', 'lv_trans.desktop_client'):
+        monkeypatch.setattr(module + '.app_data_dir', lambda: tmp_path / 'settings')
+    def deny_network(*args, **kwargs):
+        raise AssertionError('Real network access forbidden in offline tests')
+    monkeypatch.setattr('urllib.request.urlopen', deny_network)

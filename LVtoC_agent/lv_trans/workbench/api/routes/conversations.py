@@ -9,17 +9,22 @@ from fastapi import APIRouter, Query
 
 from ...errors import WorkbenchError, WorkbenchErrorCode
 from ...models import VI_PERMISSION_MODES, ConversationState
+from ...quotes import resolve_message_quote
 from ..schemas import (
     ConversationCreateRequest,
+    ConversationDetailResponse,
     ConversationListResponse,
     ConversationRenameRequest,
+    ConversationSummaryResponse,
     DraftUpdateRequest,
+    MessageListResponse,
     PolicyUpdateRequest,
 )
 
 
 def _state_or_404(service: Any, conversation_id: str) -> ConversationState:
-    state = service.get_conversation_state(conversation_id)
+    summary = service.get_conversation(conversation_id)
+    state = service.get_conversation_state(conversation_id) if summary is not None else None
     if state is None:
         raise WorkbenchError(
             WorkbenchErrorCode.conversation_not_found,
@@ -41,16 +46,18 @@ def build(state: Any) -> APIRouter:
         items, next_cursor = service.list_conversations(
             limit=limit, cursor=cursor
         )
+        activity = service.conversation_activity([item.id for item in items])
         return ConversationListResponse(
-            items=[asdict(item) for item in items], next_cursor=next_cursor
+            items=[{**asdict(item), **activity[item.id]} for item in items],
+            next_cursor=next_cursor,
         )
 
     @router.post("/conversations", status_code=201)
-    def create_conversation(payload: ConversationCreateRequest) -> dict:
-        return asdict(service.create_conversation(payload.title))
+    def create_conversation(payload: ConversationCreateRequest) -> ConversationSummaryResponse:
+        return ConversationSummaryResponse(**asdict(service.create_conversation(payload.title)))
 
     @router.get("/conversations/{conversation_id}")
-    def get_conversation(conversation_id: str) -> dict:
+    def get_conversation(conversation_id: str) -> ConversationDetailResponse:
         summary = service.get_conversation(conversation_id)
         if summary is None:
             raise WorkbenchError(
@@ -61,17 +68,21 @@ def build(state: Any) -> APIRouter:
         current = _state_or_404(service, conversation_id)
         payload = asdict(summary)
         payload["draft_text"] = current.draft_text
+        payload["draft_quote"] = current.draft_quote
+        payload["agent_mode"] = current.agent_mode
         payload["vi_permission_mode"] = current.vi_permission_mode
-        return payload
+        payload.update(service.conversation_activity([conversation_id])[conversation_id])
+        return ConversationDetailResponse(**payload)
 
     @router.patch("/conversations/{conversation_id}")
     def rename_conversation(
         conversation_id: str, payload: ConversationRenameRequest
-    ) -> dict:
-        return asdict(
-            service.rename_conversation(
-                conversation_id, payload.title, payload.expected_revision
-            )
+    ) -> ConversationSummaryResponse:
+        summary = service.rename_conversation(
+            conversation_id, payload.title, payload.expected_revision
+        )
+        return ConversationSummaryResponse(
+            **{**asdict(summary), **service.conversation_activity([conversation_id])[conversation_id]}
         )
 
     @router.delete("/conversations/{conversation_id}")
@@ -85,29 +96,31 @@ def build(state: Any) -> APIRouter:
     @router.get("/conversations/{conversation_id}/messages")
     def list_messages(
         conversation_id: str,
-        after_ordinal: int = Query(default=0, ge=0),
+        after_ordinal: Optional[int] = Query(default=None, ge=0),
+        before_ordinal: Optional[int] = Query(default=None, ge=1),
+        latest: bool = False,
         limit: int = Query(default=200, ge=1, le=200),
-    ) -> dict:
-        # 404 语义：必须真的校验返回值——丢弃返回值会让已删除会话仍 200。
-        _state_or_404(service, conversation_id)
-        records = service.list_messages(
-            conversation_id, after_ordinal=after_ordinal, limit=limit
+    ) -> MessageListResponse:
+        records, next_after, next_before = service.list_message_page(
+            conversation_id, after_ordinal=after_ordinal,
+            before_ordinal=before_ordinal, latest=latest, limit=limit,
         )
-        return {
-            "items": [asdict(item) for item in records],
-            "next_after_ordinal": (
-                records[-1].ordinal if len(records) == limit else None
-            ),
-        }
+        return MessageListResponse(
+            items=[asdict(item) for item in records],
+            next_after_ordinal=next_after,
+            next_before_ordinal=next_before,
+        )
 
     @router.patch("/conversations/{conversation_id}/draft")
     def update_draft(conversation_id: str, payload: DraftUpdateRequest) -> dict:
         current = _state_or_404(service, conversation_id)
+        fields_set = getattr(payload, "model_fields_set", None)
+        if fields_set is None:  # Pydantic v1 compatibility.
+            fields_set = payload.__fields_set__
+        quote = (resolve_message_quote(service.conversations, conversation_id, payload.quote_message_id)
+                 if "quote_message_id" in fields_set else current.draft_quote)
         updated = ConversationState(
-            **{
-                **current.__dict__,
-                "draft_text": payload.text,
-            }
+            **{**current.__dict__, "draft_text": payload.text, "draft_quote": quote}
         )
         saved = service.save_conversation_state(
             conversation_id, payload.expected_revision, updated
@@ -129,11 +142,12 @@ def build(state: Any) -> APIRouter:
         # 只改策略：approved 路径/文件夹只能经 grant/picker 增加，不接受
         # 本端点任意写入（§7.2 约束）。
         updated = ConversationState(
-            **{**current.__dict__, "vi_permission_mode": mode}
+            **{**current.__dict__, "vi_permission_mode": mode,
+               "agent_mode": payload.agent_mode if payload.agent_mode is not None else current.agent_mode}
         )
         saved = service.save_conversation_state(
             conversation_id, payload.expected_revision, updated
         )
-        return {"revision": saved.revision, "vi_permission_mode": mode}
+        return {"revision": saved.revision, "vi_permission_mode": mode, "agent_mode": saved.agent_mode}
 
     return router

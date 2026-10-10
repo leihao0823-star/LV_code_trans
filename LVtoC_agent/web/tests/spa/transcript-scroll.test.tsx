@@ -9,6 +9,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import { Transcript } from "../../src/features/transcript/Transcript";
 import { useRunsStore } from "../../src/stores/runs";
+import { useUiStore } from "../../src/stores/ui";
+import { composerController, useComposerStore } from "../../src/features/composer/ComposerController";
+import { http, HttpResponse } from "msw";
+import { API, server } from "./msw";
 import type { AnyEventEnvelope } from "../../src/contracts/events";
 
 function makeClient(): QueryClient {
@@ -85,6 +89,65 @@ describe("Transcript 滚动与“有新内容”", () => {
       expect(container.querySelector(".wb-new-content-pill")).toBeNull();
     });
     expect(scroller.scrollTop).toBe(1000);
+  });
+
+  it("卸载与返回恢复上滚位置，不被流式内容拉到底部", async () => {
+    const client = makeClient();
+    const mount = () => render(<QueryClientProvider client={client}><Transcript conversationId="conv-1" activeRequestId="run-1" /></QueryClientProvider>);
+    const first = mount();
+    await screen.findByText("你好");
+    const scroller = first.container.querySelector<HTMLElement>(".wb-transcript")!;
+    setScrollMetrics(scroller, 123);
+    fireEvent.scroll(scroller);
+    first.unmount();
+    const second = mount();
+    const restored = second.container.querySelector<HTMLElement>(".wb-transcript")!;
+    expect(restored.scrollTop).toBe(123);
+    useRunsStore.getState().ingest("run-1", envelope(2, "返回后继续"));
+    await screen.findByText(/返回后继续/);
+    expect(restored.scrollTop).toBe(123);
+    expect(useUiStore.getState().transcriptViews["conv-1"]).toEqual({ top: 123, pinned: false });
+  });
+
+  it("latest 首页与 exclusive before 更早页去重升序，加载时保持锚点", async () => {
+    const cursors: string[] = [];
+    let release!: () => void;
+    const earlier = new Promise<void>((resolve) => { release = resolve; });
+    const row = (ordinal: number) => ({ id: `page-${ordinal}`, conversation_id: "conv-1", request_id: "past", ordinal, role: "user", kind: "text", payload_version: 1, payload: { content: `分页消息 ${ordinal}` } });
+    server.use(http.get(`${API}/conversations/:id/messages`, async ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      cursors.push(query.toString());
+      if (query.has("before_ordinal")) { await earlier; return HttpResponse.json({ items: [row(1), row(2)], next_before_ordinal: null }); }
+      return HttpResponse.json({ items: [row(2), row(3)], next_before_ordinal: 2 });
+    }));
+    const { container } = render(<QueryClientProvider client={makeClient()}><Transcript conversationId="conv-1" activeRequestId={null} /></QueryClientProvider>);
+    await screen.findByText("分页消息 3");
+    expect(cursors[0]).toContain("latest=true");
+    const scroller = container.querySelector<HTMLElement>(".wb-transcript")!;
+    setScrollMetrics(scroller, 40, 1000);
+    fireEvent.scroll(scroller);
+    fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
+    await waitFor(() => expect(cursors[1]).toContain("before_ordinal=2"));
+    Object.defineProperty(scroller, "scrollHeight", { value: 1600, configurable: true });
+    release();
+    await screen.findByText("分页消息 1");
+    expect(scroller.scrollTop).toBe(640);
+    expect(screen.getAllByText("分页消息 2")).toHaveLength(1);
+    expect([...container.querySelectorAll(".wb-message-body p")].map((el) => el.textContent)).toEqual(["分页消息 1", "分页消息 2", "分页消息 3"]);
+  });
+
+  it("服务端提交回显按消息 ID 去重，历史轮次选择不改变活动目标", async () => {
+    composerController.hydrate({ id: "conv-1", title: "会话", created_at: "", updated_at: "", deleted: false, revision: 3, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask", active_run: null, has_pending_approval: false });
+    useComposerStore.setState((state) => ({ entries: { ...state.entries, "conv-1": { ...state.entries["conv-1"]!, submission: {
+      key: "echo", message: "你好", attachments: [], skillIds: [], skillVersion: 0, status: "accepted", error: "", requestId: "run-0",
+      userMessage: { id: "msg-1", conversation_id: "conv-1", ordinal: 1, request_id: "run-0", role: "user", kind: "text", payload_version: 1, payload: { text: "你好" } },
+    } } } }));
+    render(<QueryClientProvider client={makeClient()}><Transcript conversationId="conv-1" activeRequestId="run-1" /></QueryClientProvider>);
+    await screen.findByText("你好，有什么可以帮你？");
+    expect(screen.getAllByText("你好", { exact: true })).toHaveLength(1);
+    fireEvent.click(screen.getAllByRole("button", { name: "查看本轮" })[0]!);
+    expect(useUiStore.getState().selectedRunId).toBe("run-0");
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-1");
   });
 
   it("完成后历史消息与活跃尾部同时可见", async () => {

@@ -16,7 +16,7 @@ def enrich_cluster_array_nodes(module: IrModule) -> IrModule:
         if term.lv_type.kind == LvTypeKind.CLUSTER:
             term.lv_type.fields = term.lv_type.fields or []
         if term.lv_type.kind == LvTypeKind.ARRAY and not term.lv_type.element_type:
-            term.lv_type.element_type = LvType(kind=LvTypeKind.DBL)
+            term.lv_type.element_type = LvType(kind=LvTypeKind.UNKNOWN)
     return module
 
 

@@ -12,9 +12,12 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ..common.message_quotes import read_message_quote
 from .errors import WorkbenchError, WorkbenchErrorCode
 from .models import (
     ACTIVE_RUN_STATUSES,
+    AGENT_MODES,
+    VI_PERMISSION_MODES,
     MAX_MESSAGE_PAYLOAD_BYTES,
     MESSAGE_PAYLOAD_VERSION,
     ConversationState,
@@ -75,7 +78,7 @@ class ConversationRepository:
                 "INSERT INTO conversation_state (conversation_id, revision,"
                 " draft_json, attachment_refs_json, vi_permission_mode,"
                 " approved_vi_paths_json, approved_vi_folders_json,"
-                " legacy_extras_json) VALUES (?, 1, ?, ?, ?, ?, ?, ?)",
+                " legacy_extras_json, agent_mode) VALUES (?, 1, ?, ?, ?, ?, ?, ?, 'auto')",
                 (
                     conversation_id,
                     _dump_json({"text": "", "notice": "", "vi_folders": []}),
@@ -178,11 +181,14 @@ class ConversationRepository:
     ) -> ConversationState:
         """Atomically persist draft/policy/approved-path state with CAS."""
 
+        if state.agent_mode not in AGENT_MODES or state.vi_permission_mode not in VI_PERMISSION_MODES:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "未知会话策略模式")
         now = utc_now_iso()
         draft_json = _dump_json(
             {
                 "text": state.draft_text,
                 "notice": state.draft_notice,
+                "quote": read_message_quote(state.draft_quote),
                 "vi_folders": [
                     {
                         "path": item.path,
@@ -209,7 +215,7 @@ class ConversationRepository:
                 "UPDATE conversation_state SET revision = ?, draft_json = ?,"
                 " attachment_refs_json = ?, vi_permission_mode = ?,"
                 " approved_vi_paths_json = ?, approved_vi_folders_json = ?,"
-                " legacy_extras_json = ? WHERE conversation_id = ?",
+                " legacy_extras_json = ?, agent_mode = ? WHERE conversation_id = ?",
                 (
                     new_revision,
                     draft_json,
@@ -218,6 +224,7 @@ class ConversationRepository:
                     _dump_json(list(state.approved_vi_paths)),
                     _dump_json(list(state.approved_vi_folders)),
                     _dump_json(state.legacy_extras),
+                    state.agent_mode,
                     conversation_id,
                 ),
             )
@@ -225,6 +232,7 @@ class ConversationRepository:
                 conversation_id=conversation_id,
                 revision=new_revision,
                 draft_text=state.draft_text,
+                draft_quote=read_message_quote(state.draft_quote),
                 draft_notice=state.draft_notice,
                 attachments=state.attachments,
                 vi_folders=state.vi_folders,
@@ -232,6 +240,7 @@ class ConversationRepository:
                 approved_vi_paths=state.approved_vi_paths,
                 approved_vi_folders=state.approved_vi_folders,
                 legacy_extras=state.legacy_extras,
+                agent_mode=state.agent_mode,
             )
 
         return self._store.transaction(_op)
@@ -271,7 +280,7 @@ class ConversationRepository:
             return connection.execute(
                 "SELECT s.draft_json, s.attachment_refs_json,"
                 " s.vi_permission_mode, s.approved_vi_paths_json,"
-                " s.approved_vi_folders_json, s.legacy_extras_json, c.revision"
+                " s.approved_vi_folders_json, s.legacy_extras_json, c.revision, s.agent_mode"
                 " FROM conversation_state s JOIN conversations c"
                 " ON c.id = s.conversation_id WHERE s.conversation_id = ?",
                 (conversation_id,),
@@ -296,6 +305,7 @@ class ConversationRepository:
             conversation_id=conversation_id,
             revision=int(row[6]),
             draft_text=str(draft.get("text", "")),
+            draft_quote=read_message_quote(draft.get("quote")),
             draft_notice=str(draft.get("notice", "")),
             attachments=tuple(str(item) for item in json.loads(row[1])),
             vi_folders=folders,
@@ -303,6 +313,7 @@ class ConversationRepository:
             approved_vi_paths=tuple(str(item) for item in json.loads(row[3])),
             approved_vi_folders=tuple(str(item) for item in json.loads(row[4])),
             legacy_extras=dict(json.loads(row[5])),
+            agent_mode=str(row[7]),
         )
 
     # -- messages -----------------------------------------------------------
@@ -379,6 +390,100 @@ class ConversationRepository:
 
         return self._store.transaction(_op)
 
+    def get_message(self, conversation_id: str, message_id: str) -> Optional[MessageRecord]:
+        row = self._store.execute(
+            lambda connection: connection.execute(
+                "SELECT id, conversation_id, request_id, ordinal, role, kind, payload_version, payload_json"
+                " FROM messages WHERE conversation_id = ? AND id = ?",
+                (conversation_id, message_id),
+            ).fetchone()
+        )
+        return _row_to_message(row) if row is not None else None
+
+    def get_user_message(
+        self, conversation_id: str, request_id: str
+    ) -> Optional[MessageRecord]:
+        """Read the persisted submission echo, never reconstruct its body."""
+
+        row = self._store.execute(
+            lambda connection: connection.execute(
+                "SELECT m.id, m.conversation_id, m.request_id, m.ordinal, m.role, m.kind,"
+                " m.payload_version, m.payload_json FROM messages m"
+                " LEFT JOIN run_acceptances a ON a.request_id = m.request_id"
+                " WHERE m.conversation_id = ? AND m.request_id = ?"
+                " AND m.role = ? AND m.kind = ?"
+                " AND (a.user_message_id IS NULL OR a.user_message_id = m.id)"
+                " ORDER BY m.ordinal LIMIT 1",
+                (conversation_id, request_id, MessageRole.user.value, MessageKind.message.value),
+            ).fetchone()
+        )
+        return _row_to_message(row) if row is not None else None
+
+    def list_message_page(
+        self,
+        conversation_id: str,
+        *,
+        after_ordinal: Optional[int] = None,
+        before_ordinal: Optional[int] = None,
+        latest: bool = False,
+        limit: int = MAX_LIST_LIMIT,
+    ) -> Tuple[List[MessageRecord], Optional[int], Optional[int]]:
+        """Visible history page; backwards selection is returned ascending.
+
+        Keep the legacy after=0 default and forward cursor convention. The
+        backwards cursor is exclusive and only present when older rows exist.
+        Read visibility and rows on the same store executor turn.
+        """
+
+        if (
+            (after_ordinal is not None and (before_ordinal is not None or latest))
+            or (latest and before_ordinal is not None)
+            or (after_ordinal is not None and after_ordinal < 0)
+            or (before_ordinal is not None and before_ordinal < 1)
+        ):
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument, "消息分页参数不兼容或无效"
+            )
+        bounded = max(1, min(int(limit), MAX_LIST_LIMIT))
+        backwards = latest or before_ordinal is not None
+
+        def _op(connection: sqlite3.Connection) -> Tuple[List[MessageRecord], Optional[int], Optional[int]]:
+            visible = connection.execute(
+                "SELECT deleted_at FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+            if visible is None or visible[0] is not None:
+                raise WorkbenchError(
+                    WorkbenchErrorCode.conversation_not_found, "会话不存在或已删除"
+                )
+            parameters: List[Any] = [conversation_id]
+            clause = ""
+            if before_ordinal is not None:
+                clause = " AND ordinal < ?"
+                parameters.append(before_ordinal)
+            elif not latest:
+                clause = " AND ordinal > ?"
+                parameters.append(after_ordinal if after_ordinal is not None else 0)
+            parameters.append(bounded + 1)
+            rows = connection.execute(
+                "SELECT id, conversation_id, request_id, ordinal, role, kind,"
+                " payload_version, payload_json FROM messages"
+                " WHERE conversation_id = ?{} ORDER BY ordinal {} LIMIT ?".format(
+                    clause, "DESC" if backwards else "ASC"
+                ),
+                parameters,
+            ).fetchall()
+            more = len(rows) > bounded
+            records = [_row_to_message(row) for row in rows[:bounded]]
+            if backwards:
+                records.reverse()
+                return records, None, records[0].ordinal if more and records else None
+            # Existing callers follow an additional empty page at an exact
+            # limit boundary; retain that after cursor behavior.
+            return records, records[-1].ordinal if len(records) == bounded else None, None
+
+        return self._store.execute(_op)
+
     def list_messages(
         self,
         conversation_id: str,
@@ -396,24 +501,25 @@ class ConversationRepository:
                 " ORDER BY ordinal LIMIT ?",
                 (conversation_id, after_ordinal, bounded),
             ).fetchall()
-            return [
-                MessageRecord(
-                    id=str(row[0]),
-                    conversation_id=str(row[1]),
-                    request_id=str(row[2]) if row[2] is not None else "",
-                    ordinal=int(row[3]),
-                    role=str(row[4]),
-                    kind=str(row[5]),
-                    payload_version=int(row[6]),
-                    payload=json.loads(row[7]),
-                )
-                for row in rows
-            ]
+            return [_row_to_message(row) for row in rows]
 
         return self._store.execute(_op)
 
 
 # -- helpers ---------------------------------------------------------------
+
+
+def _row_to_message(row: Sequence[Any]) -> MessageRecord:
+    return MessageRecord(
+        id=str(row[0]),
+        conversation_id=str(row[1]),
+        request_id=str(row[2]) if row[2] is not None else "",
+        ordinal=int(row[3]),
+        role=str(row[4]),
+        kind=str(row[5]),
+        payload_version=int(row[6]),
+        payload=json.loads(row[7]),
+    )
 
 
 def _row_to_summary(row: Sequence[Any]) -> ConversationSummary:

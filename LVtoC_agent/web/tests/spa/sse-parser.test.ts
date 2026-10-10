@@ -6,10 +6,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SseParser,
   sequenceFromId,
+  openRunStream,
+  SseHttpError,
 } from "../../src/transport/sse";
 import type { SseFrame } from "../../src/contracts/events";
 
@@ -125,6 +127,72 @@ describe("SseParser 损坏输入", () => {
     const parser = new SseParser();
     parser.push("data: ");
     expect(parser.finish()).toEqual([]);
+  });
+});
+
+describe("transport errors and actual applied cursor", () => {
+  const options = () => ({ conversationId: "conv-fixture", requestId: "req-fixture", cursor: 1,
+    signal: new AbortController().signal, onFrame: () => undefined });
+
+  it("does not advance cursor merely because frames were received", async () => {
+    const handle = await openRunStream({ ...options(), fetchImpl: vi.fn(async () => new Response(FIXTURE)) });
+    await handle.wait();
+    expect(handle.lastSequence()).toBe(1);
+  });
+
+  it("accepts only explicit applied sequence from consumer", async () => {
+    const handle = await openRunStream({ ...options(), fetchImpl: vi.fn(async () => new Response(FIXTURE)),
+      onFrame: (frame) => frame.kind === "event" && frame.event.sequence === 2 ? 2 : undefined });
+    await handle.wait();
+    expect(handle.lastSequence()).toBe(2);
+  });
+
+  it("pre-abort skips fetch; fetch abort resolves aborted rather than rejecting", async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(async () => new Response(""));
+    controller.abort();
+    expect(await (await openRunStream({ ...options(), signal: controller.signal, fetchImpl })).wait()).toBe("aborted");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const during = new AbortController();
+    const aborted = vi.fn(async () => { during.abort(); throw new DOMException("aborted", "AbortError"); });
+    expect(await (await openRunStream({ ...options(), signal: during.signal, fetchImpl: aborted })).wait()).toBe("aborted");
+  });
+
+  it("pending reader cancels on abort and no late frame applies", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const onFrame = vi.fn();
+    const handle = await openRunStream({ ...options(), signal: controller.signal, onFrame,
+      fetchImpl: vi.fn(async () => new Response(body)) });
+    controller.abort();
+    expect(await handle.wait()).toBe("aborted");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(onFrame).not.toHaveBeenCalled();
+  });
+
+  it("classifies 429/auth/cursor/404 without leaking upstream body", async () => {
+    for (const [status, code] of [[429, "stream_limit"], [401, "auth_failed"], [410, "cursor_invalid"], [404, "run_not_found"]] as const) {
+      const error = await openRunStream({ ...options(), fetchImpl: vi.fn(async () => new Response("sensitive-upstream-body", {
+        status, headers: { "Retry-After": "9999999" },
+      })) }).catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(SseHttpError);
+      expect(error).toMatchObject({ status, code, retryAfterMs: 30000 });
+      expect(String(error)).not.toContain("sensitive-upstream-body");
+    }
+  });
+
+  it("network fetch reject is classified instead of unhandled", async () => {
+    await expect(openRunStream({ ...options(), fetchImpl: vi.fn(async () => { throw new TypeError("offline"); }) }))
+      .rejects.toMatchObject({ status: 0, code: "network_error" });
+  });
+
+  it("validates id identity/watermark and rejects unsafe sequence/payload", () => {
+    const parser = new SseParser();
+    expect(parser.push('id: req:2\r\ndata: {"kind":"complete","watermark":3}\r\n\r\n')).toEqual([]);
+    expect(parser.push('data: {"kind":"ready","watermark":1.5,"snapshot":{}}\r\n\r\n')).toEqual([]);
+    expect(parser.push('data: {"kind":"ready","watermark":0,"snapshot":null}\r\n\r\n')).toEqual([]);
+    expect(sequenceFromId("req:9007199254740992")).toBeNull();
   });
 });
 

@@ -24,12 +24,66 @@ def test_capabilities_and_exchange_payload(tmp_path):
         assert response.status_code == 200
         body = response.json()
         assert body["api_schema_version"] == 1
-        assert body["db_schema_version"] == 1
+        assert body["db_schema_version"] == 2
         features = body["features"]
         assert features["pickers"] is True
+        assert features["force_cancel"] is False
         # D3 未接 DPAPI secret_store：capability 如实为 false。
         assert features["chat_secret_write"] is False
         assert features["conversion_secret_write"] is False
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("mode", ["auto", "plan", "edit", "manual"])
+def test_policy_agent_mode_roundtrip_and_strict_authority_boundary(tmp_path, mode):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        base = "/api/v1/conversations/{}".format(conversation.id)
+        response = harness.client.patch(base + "/policy", json={"expected_revision": 1, "agent_mode": mode}, headers=harness.headers())
+        assert response.status_code == 200, response.text
+        assert response.json()["agent_mode"] == mode
+        assert harness.client.get(base, headers=harness.headers()).json()["agent_mode"] == mode
+        for patch in ({"agent_mode": "unknown"}, {"conversion_target": "python"},
+                      {"approved_vi_paths": ["D:/unapproved.vi"]}, {"vi_permission_mode": "unknown"}):
+            result = harness.client.patch(base + "/policy", json=dict(patch, expected_revision=2), headers=harness.headers())
+            assert result.status_code == 422
+        assert harness.service.get_conversation_state(conversation.id).approved_vi_paths == ()
+    finally:
+        harness.close()
+
+
+def test_agent_settings_and_metadata_only_skills_http(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        response = harness.client.get("/api/v1/agent/skills", headers=harness.headers())
+        assert response.status_code == 200, response.text
+        catalog = response.json()["skills"]
+        assert len(catalog) == 5
+        assert all(set(item) == {"id", "title", "description", "version", "digest", "allowed_tools", "phases", "fragment_budget"} for item in catalog)
+        response = harness.client.patch("/api/v1/settings/agent", json={"expected_revision": 0,
+            "fields": {"enabled_skill_ids": ["vi-inspection"], "max_tool_calls": 1}}, headers=harness.headers())
+        assert response.status_code == 200, response.text
+        assert response.json()["fields"]["enabled_skill_ids"] == ["vi-inspection"]
+        assert response.json()["scope"] == "agent"
+        for invalid in ({"max_tool_calls": "1"}, {"max_tool_calls": True}, {"max_agent_rounds": 25},
+                        {"enabled_skill_ids": "vi-inspection"}, {"enabled_skill_ids": [3]}, {"unknown": 1}):
+            rejected = harness.client.patch("/api/v1/settings/agent", json={"expected_revision": 1, "fields": invalid}, headers=harness.headers())
+            assert rejected.status_code == 422, rejected.text
+        assert harness.service.settings.get("agent").revision == 1
+        # Validate the route contract without exposing OpenAPI over HTTP.
+        definition = harness._raw_app.openapi()["paths"]["/api/v1/settings/agent"]["patch"]["requestBody"]["content"]["application/json"]["schema"]
+        assert definition["$ref"].endswith("/AgentSettingsUpdateRequest")
+        conversation = harness.service.create_conversation()
+        url = "/api/v1/conversations/{}/runs".format(conversation.id)
+        for ids in (["unknown"], ["analysis-plan"], ["vi-inspection", "vi-inspection"], ["vi-inspection"] * 6):
+            result = harness.client.post(url, json={"message": "go", "skill_ids": ids}, headers=harness.headers())
+            assert result.status_code == 400, result.text
+        assert harness.service.list_messages(conversation.id) == []
+        accepted = harness.client.post(url, json={"message": "go", "skill_ids": ["vi-inspection"]}, headers=harness.headers())
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["config_summary"]["skill_count"] == 1
     finally:
         harness.close()
 
@@ -271,6 +325,460 @@ def test_run_create_execute_and_sse_terminal(tmp_path):
         assert "id: {}:".format(request_id) in text
         assert "\r\n\r\n" in text
         assert harness.token not in text  # bearer 不出现在流里
+    finally:
+        harness.close()
+
+
+def test_submission_echo_idempotency_read_and_visibility(tmp_path):
+    from lv_trans.workbench.models import CreateRunInput
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        other = harness.service.create_conversation()
+        base = "/api/v1/conversations/{}".format(conversation.id)
+        payload = {"message": "echo", "idempotency_key": "stable-key"}
+        created = harness.client.post(base + "/runs", json=payload, headers=harness.headers())
+        assert created.status_code == 201
+        user = created.json()["user_message"]
+        assert user["payload"] == {"content": "echo", "role": "user"}
+        assert user["request_id"] == created.json()["request_id"]
+        repeated = harness.client.post(base + "/runs", json=payload, headers=harness.headers())
+        assert repeated.status_code == 201
+        assert repeated.json()["user_message"] == user
+        assert repeated.json()["request_id"] == created.json()["request_id"]
+        assert len(harness.service.list_messages(conversation.id)) == 1
+        lookup = base + "/runs/by-idempotency-key?idempotency_key=stable-key"
+        accepted = harness.client.get(lookup, headers=harness.headers())
+        assert accepted.status_code == 200
+        assert accepted.json() == repeated.json()
+        unauthenticated = harness.client.get(lookup, headers=harness.headers(token=False))
+        assert unauthenticated.status_code == 401
+        missing = harness.client.get(base + "/runs/by-idempotency-key?idempotency_key=unknown", headers=harness.headers())
+        assert missing.status_code == 200 and missing.json() is None
+        wrong = harness.client.get(
+            "/api/v1/conversations/{}/runs/by-idempotency-key?idempotency_key=stable-key".format(other.id),
+            headers=harness.headers(),
+        )
+        assert wrong.status_code == 200 and wrong.json() is None
+        conflict = harness.client.post(base + "/runs", json={**payload, "message": "changed"}, headers=harness.headers())
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "idempotency_conflict"
+        harness.scheduler.run_next()
+        completed = harness.client.get(lookup, headers=harness.headers())
+        assert completed.json()["status"] == "completed"
+        assert completed.json()["user_message"] == user
+        # A persisted legacy/incomplete run without a user row is reported
+        # honestly, not inferred from text or its digest.
+        incomplete = harness.service.runs.create_run(CreateRunInput(
+            conversation_id=other.id, idempotency_key="incomplete", request_digest="digest",
+        ))
+        partial = harness.client.get(
+            "/api/v1/conversations/{}/runs/by-idempotency-key?idempotency_key=incomplete".format(other.id),
+            headers=harness.headers(),
+        )
+        assert partial.json()["request_id"] == incomplete.record.request_id
+        assert partial.json()["user_message"] is None
+        harness.service.delete_conversation(conversation.id, conversation.revision)
+        for path in (lookup, base + "/messages?latest=true", base + "/messages?before_ordinal=2", base + "/messages"):
+            denied = harness.client.get(path, headers=harness.headers())
+            assert denied.status_code == 404
+            assert denied.json()["error"]["code"] == "conversation_not_found"
+    finally:
+        harness.close()
+
+
+def test_attachment_submission_echo_and_read_do_not_reconsume_grant(tmp_path):
+    import json
+    from lv_trans.workbench.service import ATTACHMENT_GRANT_PURPOSE
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        grant = harness.service.grants.issue(
+            conversation_id=conversation.id, purpose=ATTACHMENT_GRANT_PURPOSE,
+            kind="folder", path=str(tmp_path),
+        )
+        base = "/api/v1/conversations/{}".format(conversation.id)
+        payload = {"message": "附件", "idempotency_key": "attachment-key", "attachment_grant_ids": [grant.grant_id]}
+        created = harness.client.post(base + "/runs", json=payload, headers=harness.headers())
+        assert created.status_code == 201
+        user = created.json()["user_message"]
+        assert user["payload"]["content"] == (
+            "附件\n\n本轮选择的附件（路径数据）：\n本地 VI 文件夹："
+            + json.dumps(grant.canonical_path.replace("\\", "/"), ensure_ascii=False)
+        )
+        assert user == harness.client.get(base + "/messages?latest=true", headers=harness.headers()).json()["items"][0]
+        lookup = base + "/runs/by-idempotency-key?idempotency_key=attachment-key"
+        assert harness.client.get(lookup, headers=harness.headers()).json()["user_message"] == user
+        # Same accepted identity returns its original fact before touching grants.
+        retry = harness.client.post(base + "/runs", json=payload, headers=harness.headers())
+        assert retry.status_code == 201
+        assert retry.json()["request_id"] == created.json()["request_id"]
+        assert retry.json()["user_message"] == user
+        different = dict(payload, idempotency_key="another-key")
+        replay = harness.client.post(base + "/runs", json=different, headers=harness.headers())
+        assert replay.status_code == 409
+        assert replay.json()["error"]["code"] == "grant_already_consumed"
+        assert harness.client.get(lookup, headers=harness.headers()).json()["user_message"] == user
+        assert len(harness.service.list_messages(conversation.id)) == 1
+    finally:
+        harness.close()
+
+
+def test_conversation_activity_batch_and_pending_fact(tmp_path, monkeypatch):
+    from lv_trans.workbench.approvals import ApprovalKind
+    from lv_trans.workbench.models import RunStatus
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversations = [harness.service.create_conversation(str(index)) for index in range(55)]
+        run = harness.service.send_message(conversations[0].id, "active", idempotency_key="active")
+        approval = harness.service.approvals.create(
+            conversation_id=conversations[0].id, request_id=run.request_id,
+            kind=ApprovalKind.action, tool_name="inspect_vi", summary={},
+        )
+        counts = {"db": 0, "pending": 0}
+        execute = harness.service._store.execute
+        pending = harness.service.approvals.list_pending
+        def counted_execute(operation):
+            counts["db"] += 1
+            return execute(operation)
+        def counted_pending(*args, **kwargs):
+            counts["pending"] += 1
+            return pending(*args, **kwargs)
+        monkeypatch.setattr(harness.service._store, "execute", counted_execute)
+        monkeypatch.setattr(harness.service.approvals, "list_pending", counted_pending)
+        response = harness.client.get("/api/v1/conversations?limit=100", headers=harness.headers())
+        assert response.status_code == 200
+        assert counts == {"db": 2, "pending": 1}  # constant reads, not per conversation
+        items = response.json()["items"]
+        active = next(item for item in items if item["id"] == conversations[0].id)
+        assert active["active_run"] == {
+            "request_id": run.request_id, "status": "queued", "phase": "", "last_sequence": run.last_sequence,
+        }
+        assert active["has_pending_approval"] is True
+        assert all(item["active_run"] is None and not item["has_pending_approval"] for item in items if item != active)
+        detail = harness.client.get("/api/v1/conversations/{}".format(conversations[0].id), headers=harness.headers())
+        assert detail.json()["active_run"] == active["active_run"]
+        assert detail.json()["has_pending_approval"] is True
+        harness.service.approvals.release_all("shutdown")
+        # Durable awaiting_approval alone is not evidence of a live waiter.
+        harness.service.runs.set_status(run.request_id, RunStatus.running)
+        harness.service.runs.set_status(run.request_id, RunStatus.awaiting_approval)
+        detail = harness.client.get("/api/v1/conversations/{}".format(conversations[0].id), headers=harness.headers())
+        assert detail.json()["active_run"]["status"] == "awaiting_approval"
+        assert detail.json()["has_pending_approval"] is False
+        harness.service.runs.set_status(run.request_id, RunStatus.failed)
+        detail = harness.client.get("/api/v1/conversations/{}".format(conversations[0].id), headers=harness.headers())
+        assert detail.json()["active_run"] is None
+        first_page = harness.client.get("/api/v1/conversations?limit=50", headers=harness.headers()).json()
+        assert first_page["next_cursor"]
+        second_page = harness.client.get("/api/v1/conversations", params={"cursor": first_page["next_cursor"]}, headers=harness.headers()).json()
+        assert len(first_page["items"]) == 50 and len(second_page["items"]) == 5
+        assert len({item["id"] for item in first_page["items"] + second_page["items"]}) == 55
+    finally:
+        harness.close()
+
+
+def test_messages_latest_before_wire_and_response_schema(tmp_path):
+    from lv_trans.workbench.models import MessageKind, MessageRole
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        base = "/api/v1/conversations/{}".format(conversation.id)
+        for index in range(201):
+            harness.service.conversations.append_message(
+                conversation.id, request_id="history", role=MessageRole.user,
+                kind=MessageKind.message, body={"content": str(index)},
+            )
+        latest = harness.client.get(base + "/messages?latest=true", headers=harness.headers())
+        assert latest.status_code == 200
+        assert [item["ordinal"] for item in latest.json()["items"]] == list(range(2, 202))
+        assert latest.json()["next_before_ordinal"] == 2
+        assert latest.json()["next_after_ordinal"] is None
+        older = harness.client.get(base + "/messages?before_ordinal=2", headers=harness.headers()).json()
+        assert [item["ordinal"] for item in older["items"]] == [1]
+        assert older["next_before_ordinal"] is None
+        default = harness.client.get(base + "/messages", headers=harness.headers()).json()
+        assert [item["ordinal"] for item in default["items"]] == list(range(1, 201))
+        assert default["next_after_ordinal"] == 200
+        for query in ("latest=true&after_ordinal=0", "before_ordinal=2&after_ordinal=0", "latest=true&before_ordinal=2"):
+            refused = harness.client.get(base + "/messages?" + query, headers=harness.headers())
+            assert refused.status_code == 400
+            assert refused.json()["error"]["code"] == "invalid_argument"
+        schema = harness._raw_app.openapi()
+        expected = [
+            ("/api/v1/conversations", "get", "200", "ConversationListResponse"),
+            ("/api/v1/conversations", "post", "201", "ConversationSummaryResponse"),
+            ("/api/v1/conversations/{conversation_id}", "get", "200", "ConversationDetailResponse"),
+            ("/api/v1/conversations/{conversation_id}", "patch", "200", "ConversationSummaryResponse"),
+            ("/api/v1/conversations/{conversation_id}/messages", "get", "200", "MessageListResponse"),
+            ("/api/v1/conversations/{conversation_id}/runs", "post", "201", "RunSubmissionResponse"),
+            ("/api/v1/conversations/{conversation_id}/runs/{request_id}", "get", "200", "RunResponse"),
+        ]
+        for path, method, status, name in expected:
+            result = schema["paths"][path][method]["responses"][status]["content"]["application/json"]["schema"]
+            assert result["$ref"].endswith("/" + name)
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("size_bytes", [12, 1024 * 1024 + 7])
+def test_artifact_wire_dtos_and_openapi_are_path_free(tmp_path, size_bytes):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        run = harness.service.send_message(conversation.id, "artifact", idempotency_key="artifact")
+        root = tmp_path / "private-output"
+        root.mkdir()
+        target = root / "result.py"
+        target.write_bytes(b"x" * size_bytes)
+        artifact = harness.service.artifacts.register(
+            run.request_id, output_root=str(root), backend_path=str(target),
+            target="python", kind="code", manifest={"proof": "private-proof-marker"},
+        )
+        scope = {"conversation_id": conversation.id, "request_id": run.request_id}
+        base = "/api/v1/artifacts/{}".format(artifact.artifact_id)
+        listed = harness.client.get(
+            "/api/v1/conversations/{}/runs/{}/artifacts".format(conversation.id, run.request_id),
+            headers=harness.headers(),
+        )
+        metadata = harness.client.get(base, params=scope, headers=harness.headers())
+        preview = harness.client.get(base + "/preview", params=scope, headers=harness.headers())
+        expected_metadata = {
+            "artifact_id": artifact.artifact_id, "request_id": run.request_id,
+            "target": "python", "kind": "code", "display_name": "result.py",
+            "revision": 1, "updated_at": artifact.updated_at,
+        }
+        for response in (listed, metadata, preview):
+            assert response.status_code == 200
+            for private in (
+                str(root.resolve()), str(root.resolve()).replace("\\", "/"),
+                "private-proof-marker", artifact.evidence["sha256"],
+                "canonical_path", "backend_path", "output_root", "manifest", "evidence", "file://",
+            ):
+                assert private not in response.text
+        assert metadata.json() == expected_metadata
+        assert listed.json() == {"items": [expected_metadata]}
+        assert preview.json() == {
+            "artifact_id": artifact.artifact_id, "display_name": "result.py",
+            "text": "x" * min(size_bytes, 1024 * 1024),
+            "truncated": size_bytes > 1024 * 1024, "size_bytes": size_bytes, "revision": 1,
+        }
+        assert type(preview.json()["truncated"]) is bool
+        assert type(preview.json()["size_bytes"]) is int
+        schema = harness._raw_app.openapi()
+        expected_schemas = [
+            ("/api/v1/conversations/{conversation_id}/runs/{request_id}/artifacts", "ArtifactListResponse"),
+            ("/api/v1/artifacts/{artifact_id}", "ArtifactResponse"),
+            ("/api/v1/artifacts/{artifact_id}/preview", "ArtifactPreviewResponse"),
+        ]
+        for path, name in expected_schemas:
+            wire_schema = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+            assert wire_schema == {"$ref": "#/components/schemas/" + name}
+            assert schema["components"]["schemas"][name]["additionalProperties"] is False
+        definitions = schema["components"]["schemas"]
+        assert set(definitions["ArtifactResponse"]["properties"]) == set(expected_metadata)
+        assert set(definitions["ArtifactResponse"]["required"]) == set(expected_metadata)
+        assert definitions["ArtifactListResponse"]["properties"] == {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/ArtifactResponse"}, "title": "Items"},
+        }
+        preview_properties = definitions["ArtifactPreviewResponse"]["properties"]
+        assert set(preview_properties) == set(preview.json())
+        assert set(definitions["ArtifactPreviewResponse"]["required"]) == set(preview.json())
+        for key in ("size_bytes", "revision"):
+            assert preview_properties[key]["type"] == "integer"
+        assert preview_properties["truncated"]["type"] == "boolean"
+        assert preview_properties["text"]["type"] == "string"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("endpoint", ["metadata", "list", "preview"])
+def test_artifact_response_model_rejects_extra_backend_fields(tmp_path, monkeypatch, endpoint):
+    from fastapi.exceptions import ResponseValidationError
+    from lv_trans.workbench.artifacts import ArtifactPreview, ArtifactRecord
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        run = harness.service.send_message(conversation.id, "artifact", idempotency_key="artifact")
+        target = tmp_path / "result.py"
+        target.write_bytes(b"x = 1\n")
+        artifact = harness.service.artifacts.register(
+            run.request_id, output_root=str(tmp_path), backend_path=str(target), target="python", kind="code",
+        )
+        model = ArtifactPreview if endpoint == "preview" else ArtifactRecord
+        original = model.to_dto
+        def leaking_dto(record):
+            return dict(original(record), backend_path="private-path-must-not-be-wire-legal")
+        monkeypatch.setattr(model, "to_dto", leaking_dto)
+        if endpoint == "list":
+            path = "/api/v1/conversations/{}/runs/{}/artifacts".format(conversation.id, run.request_id)
+            scope = {}
+        else:
+            path = "/api/v1/artifacts/{}".format(artifact.artifact_id)
+            if endpoint == "preview":
+                path += "/preview"
+            scope = {"conversation_id": conversation.id, "request_id": run.request_id}
+        # Real TestClient invokes the declared response model, including each
+        # list item. Extra server fields must fail, not silently become wire keys.
+        with pytest.raises(ResponseValidationError) as exc_info:
+            harness.client.get(path, params=scope, headers=harness.headers())
+        assert any(error["loc"][-1] == "backend_path" for error in exc_info.value.errors())
+    finally:
+        harness.close()
+
+
+def test_artifact_http_scope_and_preview_revalidation_are_unchanged(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        other = harness.service.create_conversation()
+        run = harness.service.send_message(conversation.id, "artifact", idempotency_key="artifact")
+        other_run = harness.service.send_message(other.id, "other", idempotency_key="other")
+        target = tmp_path / "result.py"
+        target.write_bytes(b"x = 1\n")
+        artifact = harness.service.artifacts.register(
+            run.request_id, output_root=str(tmp_path), backend_path=str(target), target="python", kind="code",
+        )
+        base = "/api/v1/artifacts/{}".format(artifact.artifact_id)
+        scope = {"conversation_id": conversation.id, "request_id": run.request_id}
+        list_path = "/api/v1/conversations/{}/runs/{}/artifacts".format(conversation.id, run.request_id)
+        for suffix in ("", "/preview"):
+            unauthorized = harness.client.get(base + suffix, params=scope, headers=harness.headers(token=False))
+            assert unauthorized.status_code == 401
+            assert unauthorized.json()["error"]["code"] == "unauthorized"
+            wrong_conversation = harness.client.get(
+                base + suffix, params={"conversation_id": other.id, "request_id": run.request_id},
+                headers=harness.headers(),
+            )
+            assert wrong_conversation.status_code == 404
+            assert wrong_conversation.json()["error"]["code"] == "run_not_found"
+            wrong_run = harness.client.get(
+                base + suffix, params={"conversation_id": other.id, "request_id": other_run.request_id},
+                headers=harness.headers(),
+            )
+            assert wrong_run.status_code == 404
+            assert wrong_run.json()["error"]["code"] == "artifact_not_found"
+        assert harness.client.get(base + "/preview", params=scope, headers=harness.headers()).json()["text"] == "x = 1\n"
+        target.write_bytes(b"tampered-content-must-not-be-returned\n")
+        changed = harness.client.get(base + "/preview", params=scope, headers=harness.headers())
+        assert changed.status_code == 409
+        assert changed.json()["error"]["code"] == "artifact_changed"
+        assert "tampered-content" not in changed.text
+        assert str(tmp_path.resolve()) not in changed.text
+        # Metadata/list are labels, not proof that the current file was verified.
+        assert harness.client.get(base, params=scope, headers=harness.headers()).status_code == 200
+        assert harness.client.get(list_path, headers=harness.headers()).json()["items"][0]["artifact_id"] == artifact.artifact_id
+        target.unlink()
+        missing = harness.client.get(base + "/preview", params=scope, headers=harness.headers())
+        assert missing.status_code == 400
+        assert missing.json()["error"]["code"] == "path_invalid"
+        binary = tmp_path / "binary.bin"
+        binary.write_bytes(b"\x00\x01")
+        unsupported = harness.service.artifacts.register(
+            run.request_id, output_root=str(tmp_path), backend_path=str(binary), target="", kind="data",
+        )
+        forbidden = harness.client.get(
+            "/api/v1/artifacts/{}/preview".format(unsupported.artifact_id),
+            params=scope, headers=harness.headers(),
+        )
+        assert forbidden.status_code == 403
+        assert forbidden.json()["error"]["code"] == "forbidden"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("endpoint", ["metadata", "list", "preview"])
+def test_artifact_deleted_conversation_is_not_visible(tmp_path, endpoint):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        run = harness.service.send_message(conversation.id, "artifact", idempotency_key="artifact")
+        target = tmp_path / "result.py"
+        target.write_bytes(b"x = 1\n")
+        artifact = harness.service.artifacts.register(
+            run.request_id, output_root=str(tmp_path), backend_path=str(target), target="python", kind="code",
+        )
+        if endpoint == "list":
+            path = "/api/v1/conversations/{}/runs/{}/artifacts".format(conversation.id, run.request_id)
+            scope = {}
+        else:
+            path = "/api/v1/artifacts/{}".format(artifact.artifact_id)
+            if endpoint == "preview":
+                path += "/preview"
+            scope = {"conversation_id": conversation.id, "request_id": run.request_id}
+        assert harness.client.get(path, params=scope, headers=harness.headers()).status_code == 200
+        assert harness.scheduler.run_next() is True
+        harness.service.delete_conversation(conversation.id, conversation.revision)
+        # Keep the valid file/hash unchanged: a deleted conversation must not
+        # expose even a perfectly valid artifact through its old ID/run scope.
+        deleted = harness.client.get(path, params=scope, headers=harness.headers())
+        assert deleted.status_code == 404
+        assert deleted.json()["error"]["code"] == "conversation_not_found"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("updates, expected_fields", [
+    ([], {"status": "started"}),
+    ([("tool.progress", {"phase": ""})], {"status": "progress", "phase": ""}),
+    ([("tool.completed", {"ok": True})], {"status": "completed", "ok": True}),
+    ([("tool.completed", {"ok": False})], {"status": "completed", "ok": False}),
+    ([("tool.failed", {"error": ""})], {"status": "failed", "error": ""}),
+    ([("tool.progress", {"phase": "extract"}), ("tool.failed", {"error": "failed"})],
+     {"status": "failed", "phase": "extract", "error": "failed"}),
+])
+def test_run_tool_wire_preserves_sparse_fields_and_openapi_types(tmp_path, updates, expected_fields):
+    from lv_trans.workbench.events import EventType
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        base = "/api/v1/conversations/{}/runs".format(conversation.id)
+        payload = {"message": "tool", "idempotency_key": "tool-wire"}
+        submitted = harness.client.post(base, json=payload, headers=harness.headers())
+        assert submitted.status_code == 201
+        request_id = submitted.json()["request_id"]
+        events = [(EventType.tool_started, {"tool_call_id": "call-1", "tool_name": "inspect_vi"})]
+        events.extend((EventType(name), dict(fields, tool_call_id="call-1")) for name, fields in updates)
+        harness.service.runs.append_events(request_id, events, expected_conversation_id=conversation.id)
+        expected_tool = {"tool_call_id": "call-1", "tool_name": "inspect_vi", **expected_fields}
+        record = harness.service.get_run(conversation.id, request_id)
+        assert record.projection["tools"] == [expected_tool]
+        fetched = harness.client.get(base + "/" + request_id, headers=harness.headers())
+        accepted = harness.client.get(base + "/by-idempotency-key?idempotency_key=tool-wire", headers=harness.headers())
+        repeated = harness.client.post(base, json=payload, headers=harness.headers())
+        for response, status in ((fetched, 200), (accepted, 200), (repeated, 201)):
+            assert response.status_code == status
+            tool = response.json()["projection"]["tools"][0]
+            assert tool == expected_tool  # No absent phase/ok/error is manufactured as null.
+            for field in ("phase", "ok", "error"):
+                if field in expected_fields:
+                    assert type(tool[field]) is (bool if field == "ok" else str)
+                else:
+                    assert field not in tool
+        assert fetched.json()["high_water"] == record.last_sequence
+        schema = harness._raw_app.openapi()
+        response_schema = schema["paths"]["/api/v1/conversations/{conversation_id}/runs/{request_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/RunResponse"}
+        definitions = schema["components"]["schemas"]
+        assert definitions["RunResponse"]["properties"]["projection"] == {"$ref": "#/components/schemas/RunProjectionResponse"}
+        assert definitions["RunProjectionResponse"]["properties"]["tools"]["items"] == {"$ref": "#/components/schemas/RunToolResponse"}
+        tool_schema = definitions["RunToolResponse"]
+        assert tool_schema["additionalProperties"] is False
+        assert set(tool_schema["required"]) == {"tool_call_id", "tool_name", "status"}
+        assert set(tool_schema["properties"]) == {"tool_call_id", "tool_name", "status", "phase", "ok", "error"}
+        for field, kind in (("phase", "string"), ("ok", "boolean"), ("error", "string")):
+            property_schema = tool_schema["properties"][field]
+            # Pydantic v2 expresses nullable types as anyOf; v1 may omit null.
+            choices = property_schema.get("anyOf", [property_schema])
+            types = {choice.get("type") for choice in choices}
+            assert kind in types
+            assert types <= {kind, "null"}
     finally:
         harness.close()
 

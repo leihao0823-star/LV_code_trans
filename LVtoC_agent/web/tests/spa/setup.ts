@@ -9,9 +9,14 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll } from "vitest";
 import { server } from "./msw";
+import { composerController } from "../../src/features/composer/ComposerController";
+import { useUiStore } from "../../src/stores/ui";
 
 afterEach(() => {
   cleanup();
+  composerController.reset();
+  useUiStore.setState({ settingsDirty: false, settingsBusy: false, pendingNavigation: null, selectedRunId: null, transcriptViews: {} });
+  window.innerWidth = 1280;
 });
 
 beforeAll(() => {

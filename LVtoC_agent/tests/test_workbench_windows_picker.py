@@ -157,12 +157,14 @@ def native():
     )
     gui = SimpleNamespace(
         error=NativeError,
+        GetForegroundWindow=Mock(return_value=1234), IsIconic=Mock(return_value=False),
+        ShowWindow=Mock(), SetForegroundWindow=Mock(),
         GetOpenFileNameW=Mock(return_value=(FILE, None, 0)),
         CommDlgExtendedError=Mock(return_value=0),
     )
     con = SimpleNamespace(
         OFN_FILEMUSTEXIST=0x1000, OFN_PATHMUSTEXIST=0x0800,
-        OFN_EXPLORER=0x80000, OFN_NOCHANGEDIR=0x0008,
+        OFN_EXPLORER=0x80000, OFN_NOCHANGEDIR=0x0008, SW_RESTORE=9,
     )
     shell = SimpleNamespace(
         SHBrowseForFolder=Mock(return_value=([b"opaque PIDL"], "display", 0)),
@@ -187,7 +189,7 @@ def test_native_wide_file_arguments_and_sta_calls(native):
     native.com.CoUninitialize.assert_called_once_with()
     kwargs = native.gui.GetOpenFileNameW.call_args.kwargs
     assert kwargs == {
-        "hwndOwner": 0, "Title": "选择 LabVIEW VI 文件",
+        "hwndOwner": 1234, "Title": "选择 LabVIEW VI 文件",
         "Filter": "LabVIEW VI\0*.vi\0所有文件\0*.*\0\0", "FilterIndex": 1,
         "Flags": 0x1000 | 0x0800 | 0x80000 | 0x0008,
     }
@@ -219,7 +221,7 @@ def test_file_non_native_failure_is_not_misreported_as_cancel(native):
 def test_native_folder_uses_unicode_pidl_conversion_and_sdk_flags(native):
     assert native.backend.choose_folder() == FOLDER
     native.shell.SHBrowseForFolder.assert_called_once_with(
-        0, None, "选择 LabVIEW VI 文件夹", 1 | 16 | 0x0040
+        1234, None, "选择 LabVIEW VI 文件夹", 1 | 16 | 0x0040
     )
     native.shell.SHGetPathFromIDListW.assert_called_once_with([b"opaque PIDL"])
     native.shell.SHGetPathFromIDList.assert_not_called()
@@ -260,6 +262,19 @@ def test_missing_wide_shell_api_fails_before_sta_or_dialog(native):
     native.com.CoInitializeEx.assert_not_called()
     native.shell.SHBrowseForFolder.assert_not_called()
     native.shell.SHGetPathFromIDList.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_native_picker_restores_foreground_owner(native, kind):
+    native.gui.IsIconic.return_value = True
+    getattr(native.backend, "choose_" + kind)()
+    native.gui.ShowWindow.assert_called_once_with(1234, 9)
+    native.gui.SetForegroundWindow.assert_called_once_with(1234)
+
+
+def test_focus_denial_does_not_masquerade_as_picker_cancel(native):
+    native.gui.SetForegroundWindow.side_effect = NativeError(5)
+    assert native.backend.choose_file() == FILE
 
 
 def test_native_init_conflict_is_not_balanced_with_spurious_uninit(native):

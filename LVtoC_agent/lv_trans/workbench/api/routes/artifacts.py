@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Query
 
 from ...errors import WorkbenchError, WorkbenchErrorCode
+from ..schemas import ArtifactListResponse, ArtifactPreviewResponse, ArtifactResponse
 
 
 def build(state: Any) -> APIRouter:
@@ -15,13 +15,14 @@ def build(state: Any) -> APIRouter:
     service = state.service
 
     @router.get(
-        "/conversations/{conversation_id}/runs/{request_id}/artifacts"
+        "/conversations/{conversation_id}/runs/{request_id}/artifacts",
+        response_model=ArtifactListResponse,
     )
     def list_artifacts(conversation_id: str, request_id: str) -> dict:
         records = service.list_run_artifacts(conversation_id, request_id)
         return {"items": [record.to_dto() for record in records]}
 
-    @router.get("/artifacts/{artifact_id}")
+    @router.get("/artifacts/{artifact_id}", response_model=ArtifactResponse)
     def get_artifact(
         artifact_id: str,
         conversation_id: str = Query(...),
@@ -30,7 +31,7 @@ def build(state: Any) -> APIRouter:
         record = service.get_artifact(conversation_id, request_id, artifact_id)
         return record.to_dto()
 
-    @router.get("/artifacts/{artifact_id}/preview")
+    @router.get("/artifacts/{artifact_id}/preview", response_model=ArtifactPreviewResponse)
     def preview_artifact(
         artifact_id: str,
         conversation_id: str = Query(...),

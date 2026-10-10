@@ -14,6 +14,9 @@ import { create } from "zustand";
 import {
   EVENT_SCHEMA_VERSION,
   type AnyEventEnvelope,
+  isEventEnvelope,
+  isSequence,
+  isTerminalRunStatus,
 } from "../contracts/events";
 
 export interface ToolEntry {
@@ -55,6 +58,11 @@ export interface RunTail {
   stream: StreamState;
   /** sequence 出现跳号：暂停应用，等重连快照替换。 */
   gap: boolean;
+  /** Connection failure is separate from the business projection/error. */
+  connectionError?: string;
+  historyConfirmed?: boolean;
+  /** In-memory registration generation; never a durable event cursor. */
+  generation?: number;
 }
 
 export function initialProjection(): RunProjection {
@@ -83,38 +91,46 @@ interface RunsStore {
   activeByConversation: Record<string, string>;
   beginTail: (conversationId: string, requestId: string, base?: RunProjection) => void;
   replaceProjection: (requestId: string, projection: RunProjection) => void;
+  applySnapshot: (conversationId: string, requestId: string, snapshot: unknown, watermark: number) => SnapshotResult;
+  confirmHistory: (requestId: string) => void;
+  dropConversation: (conversationId: string) => void;
   ingest: (requestId: string, envelope: AnyEventEnvelope) => IngestResult;
-  markStream: (requestId: string, stream: StreamState) => void;
+  markStream: (requestId: string, stream: StreamState, error?: string) => void;
   dropTail: (requestId: string) => void;
   setActive: (conversationId: string, requestId: string) => void;
 }
+
+let registrationGeneration = 0;
 
 export const useRunsStore = create<RunsStore>((set) => ({
   tails: {},
   activeByConversation: {},
   beginTail: (conversationId, requestId, base) =>
-    set((state) => ({
-      activeByConversation: {
-        ...state.activeByConversation,
-        [conversationId]: requestId,
-      },
-      tails: {
-        ...state.tails,
-        [requestId]: {
-          conversationId,
-          requestId,
-          projection: base ?? initialProjection(),
-          stream: "connecting",
-          gap: false,
+    set((state) => {
+      const existing = state.tails[requestId];
+      // Discovery/view remount must not reset an already-applied tail or change identity.
+      if (existing !== undefined) return state;
+      return {
+        activeByConversation: { ...state.activeByConversation, [conversationId]: requestId },
+        tails: {
+          ...state.tails,
+          [requestId]: {
+            conversationId,
+            requestId,
+            projection: readProjection(base, base?.last_sequence ?? 0) ?? initialProjection(),
+            stream: "connecting",
+            gap: false,
+            generation: ++registrationGeneration,
+          },
         },
-      },
-    })),
+      };
+    }),
   replaceProjection: (requestId, projection) =>
     set((state) => {
       const tail = state.tails[requestId];
-      if (tail === undefined) {
-        return state;
-      }
+      if (tail === undefined || readProjection(projection, projection.last_sequence) === null ||
+          projection.last_sequence < tail.projection.last_sequence ||
+          (tail.projection.terminal && !projection.terminal)) return state;
       return {
         tails: {
           ...state.tails,
@@ -122,6 +138,44 @@ export const useRunsStore = create<RunsStore>((set) => ({
         },
       };
     }),
+  applySnapshot: (conversationId, requestId, snapshot, watermark) => {
+    let result: SnapshotResult = "invalid";
+    set((state) => {
+      const tail = state.tails[requestId];
+      if (tail === undefined || tail.conversationId !== conversationId) {
+        result = "foreign";
+        return state;
+      }
+      const projection = readProjection(snapshot, watermark);
+      if (projection === null) return state;
+      if (watermark < tail.projection.last_sequence ||
+          (tail.projection.terminal && !projection.terminal)) {
+        result = "stale";
+        return state;
+      }
+      if (watermark === tail.projection.last_sequence && watermark !== 0) {
+        // Equal watermark cannot rewrite data already applied from durable events.
+        result = projectionsEqual(projection, tail.projection) ? "duplicate" : "invalid";
+        return result === "duplicate" && tail.gap
+          ? { tails: { ...state.tails, [requestId]: { ...tail, gap: false } } }
+          : state;
+      }
+      result = "applied";
+      return { tails: { ...state.tails, [requestId]: { ...tail, projection, gap: false } } };
+    });
+    return result;
+  },
+  confirmHistory: (requestId) => set((state) => {
+    const tail = state.tails[requestId];
+    if (tail === undefined || !tail.projection.terminal || tail.historyConfirmed) return state;
+    return { tails: { ...state.tails, [requestId]: { ...tail, historyConfirmed: true } } };
+  }),
+  dropConversation: (conversationId) => set((state) => {
+    const tails = Object.fromEntries(Object.entries(state.tails).filter(([, tail]) => tail.conversationId !== conversationId));
+    const activeByConversation = { ...state.activeByConversation };
+    delete activeByConversation[conversationId];
+    return { tails, activeByConversation };
+  }),
   ingest: (requestId, envelope) => {
     let result: IngestResult = "applied";
     set((state) => {
@@ -131,6 +185,7 @@ export const useRunsStore = create<RunsStore>((set) => ({
         return state;
       }
       if (
+        !isEventEnvelope(envelope) ||
         envelope.schema_version !== EVENT_SCHEMA_VERSION ||
         envelope.conversation_id !== tail.conversationId ||
         envelope.request_id !== requestId
@@ -142,12 +197,16 @@ export const useRunsStore = create<RunsStore>((set) => ({
         result = "duplicate";
         return state; // 重连重放的安全网：重复不重放
       }
-      if (envelope.sequence > tail.projection.last_sequence + 1) {
+      if (tail.projection.terminal) {
+        result = "foreign";
+        return state;
+      }
+      if (tail.gap || envelope.sequence > tail.projection.last_sequence + 1) {
         result = "gap"; // 跳号：停止应用，等快照替换
         return { tails: { ...state.tails, [requestId]: { ...tail, gap: true } } };
       }
       const projection = applyProjectionEvent(tail.projection, envelope);
-      // 连续事件被应用即视为恢复（gap 后从 cursor 重放的第一个事件也是连续的）
+      // gap 必须先由权威快照修复，再接续连续事件。
       return {
         tails: {
           ...state.tails,
@@ -157,19 +216,26 @@ export const useRunsStore = create<RunsStore>((set) => ({
     });
     return result;
   },
-  markStream: (requestId, stream) =>
+  markStream: (requestId, stream, connectionError) =>
     set((state) => {
       const tail = state.tails[requestId];
       if (tail === undefined) {
         return state;
       }
-      return { tails: { ...state.tails, [requestId]: { ...tail, stream } } };
+      if (tail.stream === stream && tail.connectionError === connectionError) return state;
+      return { tails: { ...state.tails, [requestId]: { ...tail, stream, connectionError } } };
     }),
   dropTail: (requestId) =>
     set((state) => {
+      const tail = state.tails[requestId];
+      if (tail === undefined || !tail.projection.terminal || !tail.historyConfirmed) return state;
       const next = { ...state.tails };
       delete next[requestId];
-      return { tails: next };
+      const activeByConversation = { ...state.activeByConversation };
+      for (const [conversationId, active] of Object.entries(activeByConversation)) {
+        if (active === requestId) delete activeByConversation[conversationId];
+      }
+      return { tails: next, activeByConversation };
     }),
   setActive: (conversationId, requestId) =>
     set((state) => ({
@@ -179,6 +245,67 @@ export const useRunsStore = create<RunsStore>((set) => ({
       },
     })),
 }));
+
+/** Capture before a discovery GET: a late response cannot replace a newer submission. */
+export function captureRunDiscovery(): (conversationId: string, requestId: string) => void {
+  const baseline = useRunsStore.getState();
+  return (conversationId, requestId) => {
+    const state = useRunsStore.getState();
+    const previous = baseline.activeByConversation[conversationId];
+    const current = state.activeByConversation[conversationId];
+    if (current !== previous || (current !== undefined &&
+        state.tails[current]?.generation !== baseline.tails[current]?.generation)) return;
+    const active = current === undefined ? undefined : state.tails[current];
+    if (active && !active.projection.terminal && current !== requestId) return;
+    const existing = state.tails[requestId];
+    if (existing && existing.conversationId !== conversationId) return;
+    state.beginTail(conversationId, requestId);
+    state.setActive(conversationId, requestId);
+  };
+}
+
+export type SnapshotResult = "applied" | "duplicate" | "stale" | "invalid" | "foreign";
+
+/** Snapshots are Python reducer state, not RunRecord DTOs. Empty is legal only at cursor 0. */
+export function readProjection(value: unknown, watermark: number): RunProjection | null {
+  if (!isSequence(watermark) || typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const data = value as Record<string, unknown>;
+  if (watermark === 0 && Object.keys(data).length === 0) return initialProjection();
+  if (!Object.keys(data).every((key) => Object.hasOwn(initialProjection(), key)) ||
+      data["last_sequence"] !== watermark ||
+      !["status", "phase", "error", "text", "reasoning"].every((key) => typeof data[key] === "string") ||
+      !["cancel_requested", "force_cancel_requested", "terminal"].every((key) => typeof data[key] === "boolean") ||
+      (data["pending_approval"] !== null && typeof data["pending_approval"] !== "string") ||
+      !["attachments", "artifact_ids"].every((key) => Array.isArray(data[key]) && (data[key] as unknown[]).every((item) => typeof item === "string")) ||
+      !Array.isArray(data["tools"]) ||
+      data["terminal"] !== isTerminalRunStatus(String(data["status"]))) return null;
+  for (const item of data["tools"] as unknown[]) {
+    if (typeof item !== "object" || item === null) return null;
+    const tool = item as Record<string, unknown>;
+    if (!Object.keys(tool).every((key) => ["tool_call_id", "tool_name", "status", "phase", "ok", "error"].includes(key)) ||
+        typeof tool["tool_call_id"] !== "string" || typeof tool["tool_name"] !== "string" ||
+        !["started", "progress", "completed", "failed"].includes(String(tool["status"])) ||
+        (tool["phase"] !== undefined && typeof tool["phase"] !== "string") ||
+        (tool["error"] !== undefined && typeof tool["error"] !== "string") ||
+        (tool["ok"] !== undefined && typeof tool["ok"] !== "boolean")) return null;
+  }
+  const projection = data as unknown as RunProjection;
+  return { ...projection, tools: projection.tools.map((tool) => ({ ...tool })),
+    attachments: [...projection.attachments], artifact_ids: [...projection.artifact_ids] };
+}
+
+function projectionsEqual(left: RunProjection, right: RunProjection): boolean {
+  // JSON field order is not a protocol fact.
+  return Object.keys(initialProjection()).every((key) => {
+    const field = key as keyof RunProjection;
+    if (field === "tools") return left.tools.length === right.tools.length && left.tools.every((tool, index) => {
+      const other = right.tools[index];
+      return other !== undefined && Object.entries(tool).every(([name, value]) => other[name as keyof ToolEntry] === value) &&
+        Object.entries(other).every(([name, value]) => tool[name as keyof ToolEntry] === value);
+    });
+    return JSON.stringify(left[field]) === JSON.stringify(right[field]);
+  });
+}
 
 /** 纯 reducer：镜像 events.py apply_event；不修改入参。 */
 export function applyProjectionEvent(

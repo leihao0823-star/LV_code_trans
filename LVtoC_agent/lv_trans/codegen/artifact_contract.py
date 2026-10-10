@@ -9,9 +9,9 @@ import re
 import tokenize
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-POLICY_VERSION = 2
+POLICY_VERSION = 3
 _REFLECTION = {"locals", "globals", "vars", "eval", "exec", "dir", "compile"}
 _UNSUPPORTED = (ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal,
                 ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
@@ -211,6 +211,46 @@ class GeneratedArtifactContract:
     @property
     def fingerprint(self):
         return digest(self.__dict__)
+
+    def assess_execution(self, source, target, module, header=None):
+        """Assess public connector and, separately, a zero-pin panel adapter.
+
+        The adapter never changes the public SubVI signature. Its violations do
+        block the artifact, while C lexical checks remain not_verified.
+        """
+        from ..types.type_system import terminal_py_name
+        from .c_runtime import parameter_declarations
+
+        adapter = module.interface_status == "declared" and not module.terminals and bool(module.panel_terminals)
+        public = self
+        if target == "c":
+            try:
+                public = replace(self, mode="function", c_parameters=parameter_declarations(module.terminals))
+            except ValueError:
+                public = replace(self, mode="function", c_parameters=[])
+        result = public.assess(source, target, header)
+        if not adapter:
+            return result
+        terminals = module.panel_terminals
+        parameters = [(terminal_py_name(item), item.direction.name) for item in terminals]
+        try:
+            c_parameters = parameter_declarations(terminals) if target == "c" else []
+            panel = replace(public, public_symbol=self.public_symbol + "_panel", mode="function",
+                parameters=parameters,
+                python_parameters=[name for name, direction in parameters if direction != "OUTPUT"],
+                outputs=[name for name, direction in parameters if direction != "INPUT"],
+                c_parameters=c_parameters)
+            panel_result = panel.assess(source, target, header)
+        except ValueError:
+            panel_result = {"status": "failed", "violations": ["panel ABI type remains unproven"]}
+        result["panel_adapter"] = panel_result
+        result["fingerprint"] = digest([result["fingerprint"], panel_result.get("fingerprint")])
+        result["violations"].extend("panel adapter: " + item for item in panel_result["violations"])
+        if result["violations"]:
+            result["status"] = "failed"
+        elif panel_result["status"] != "passed":
+            result["status"] = "not_verified"
+        return result
 
     def assess(self, source, target, header=None):
         violations = []

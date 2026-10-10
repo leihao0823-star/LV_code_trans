@@ -65,14 +65,14 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
-  background: rgba(12, 16, 24, 0.45);
+  background: var(--overlay-scrim);
 }
 
 .wb-dialog {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: min(80vh, 640px);
+  max-height: min(calc(100dvh - 32px), 720px);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
   box-shadow: var(--shadow-dialog);

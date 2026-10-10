@@ -218,6 +218,26 @@ class CGenerator(BaseGenerator):
 
         prepared = getattr(self, "prepared_context", None) or prepare_codegen(module, subvis)
         module = prepared.module
+        from .c_runtime import ABI_VERSION, parameter_declarations, uses_typed_c
+        if uses_typed_c(module):
+            from .typed_c import TypedCEmitter
+            header, source, self.last_lowering_report = TypedCEmitter(prepared).generate()
+            source, formatting = format_source(source, "c")
+            try:
+                c_parameters = parameter_declarations(module.terminals)
+            except ValueError:
+                c_parameters = []  # No callable ABI is emitted for unproven types.
+            contract = dc_replace(prepared.contract, mode="function", c_parameters=c_parameters,
+                public_symbol=vi_to_function_name(Path(module.vi_path), TargetLanguage.C)).assess_execution(source, "c", module, header)
+            self.last_quality_report = self.last_lowering_report.merge_quality_report({
+                "typed_dataflow": module.dataflow_status,
+                "abi": ABI_VERSION,
+                "runtime_delivery": "self-contained-header",
+                "operation_evidence": [node.attrs.get("disposition", {}) for node in walk_ir_nodes(module.body)],
+                "readability": measure_readability(source, "c", prepared.name_plan,
+                    prepared.pass_diagnostics + [formatting], contract),
+            })
+            return header, source
         self.last_lowering_report = LoweringReport(module.vi_name, module.vi_path, status="NOT_VERIFIED")
         self.last_quality_report = None
         vi_path = Path(module.vi_path)

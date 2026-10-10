@@ -101,7 +101,7 @@ class DesktopActionPolicy:
     )
 
     def __init__(self, mode: AgentMode | str = AgentMode.AUTO) -> None:
-        self.mode = mode if isinstance(mode, AgentMode) else AgentMode.parse(mode)
+        self.mode = mode if isinstance(mode, AgentMode) else AgentMode(str(mode))
 
     def decision_for(self, tool_name: str) -> ActionDecision:
         name = str(tool_name)

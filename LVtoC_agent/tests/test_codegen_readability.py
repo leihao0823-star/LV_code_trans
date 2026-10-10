@@ -27,6 +27,52 @@ def example_module():
     ])
 
 
+@pytest.mark.parametrize('target', ['python', 'c'])
+def test_panel_contract_is_independent_and_blocks_invalid_adapter(tmp_path, target):
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.pipeline.code_quality_gate import run_code_quality_gate, CodeQualityGateConfig
+    from lv_trans.pipeline.ir_stage import build_module_from_pseudo
+    from lv_trans.sdk import SDKLibrary
+
+    pseudo = ('ctl_a=panel.addArray(label="a",is_indicator=False,dim=1,dtype="I32",data=[])\n'
+              'ctl_b=panel.addArray(label="b",is_indicator=False,dim=1,dtype="I32",data=[])\n'
+              'ctl_result=panel.addArray(label="result",is_indicator=True,dim=1,dtype="I32")\n'
+              'x=viarray.build_array(ctl_a.t,ctl_b.t)\nx.connectTo(ctl_result.t)\n')
+    module = build_module_from_pseudo(Path('Calculation.vi'), pseudo,
+        '#Function Prototype#\n```python\nvibridge.subvi("Calculation.vi",)\n```', SDKLibrary())
+    prepared = prepare_codegen(module, [])
+    language = TargetLanguage.PYTHON if target == 'python' else TargetLanguage.C
+    source, header, quality, lowering = generate_from_ir(module, [], language)
+    assessed = quality['readability']['contract']
+    assert assessed['panel_adapter']['violations'] == []
+    assert assessed['panel_adapter']['status'] == ('passed' if target == 'python' else 'not_verified')
+    assert module.terminals == []
+    if target == 'python':
+        panel_fn = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == 'Calculation_panel')
+        returned = next(node for node in ast.walk(panel_fn) if isinstance(node, ast.Return))
+        result_name = returned.value.id
+        candidates = [source.replace('a: List[int], b: List[int]', 'b: List[int], a: List[int]'),
+                      source.replace('return ' + result_name, 'return ' + result_name + ', ' + result_name),
+                      source.replace('def Calculation_panel(', 'def Wrong_adapter(')]
+    else:
+        candidates = [source.replace('const lv_array_i32 * a, const lv_array_i32 * b',
+                                     'const lv_array_i32 * b, const lv_array_i32 * a'),
+                      source.replace('lv_array_i32 *out_result)', 'double *out_result)'),
+                      source.replace('Calculation_panel(', 'Wrong_adapter(')]
+    for candidate in candidates:
+        contract = prepared.contract.assess_execution(candidate, target, module, header)
+        assert contract['status'] == 'failed', candidate
+        assert contract['panel_adapter']['violations'], candidate
+        report = deepcopy(quality)
+        report['readability']['contract'] = contract
+        gate = run_code_quality_gate(vi_name='Calculation', target=target, source=candidate,
+            output_dir=tmp_path, quality_report=report, lowering_report=lowering,
+            config=CodeQualityGateConfig(review_with_ai=False))
+        assert gate.blocked
+
+
 def test_name_plan_stable_copy_and_comment_insertion():
     module = example_module()
     before = deepcopy(module)

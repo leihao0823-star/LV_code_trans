@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import re
+import textwrap
 from dataclasses import dataclass, field
 
 from ..ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
 from ..registry.hashing import sha256_text
+from ..ir.type_codec import panel_call_type, refine_type, terminal_to_dict
 
 
 @dataclass
@@ -22,15 +26,22 @@ class ViInterface:
     description: str = ""
     terminals: list[Terminal] = field(default_factory=list)
     raw: str = ""
+    declaration_status: str = "missing"  # declared | inferred | missing | failed
+    output_slots: dict[str, int] = field(default_factory=dict)
+    diagnostics: list[str] = field(default_factory=list)
 
     @property
     def interface_hash(self) -> str:
-        # Stable identity for stale checks — semantic prose in ``raw`` alone is ignored
-        # once terminals exist, so wording churn does not invalidate the registry.
-        parts = [self.description]
-        for t in self.terminals:
-            parts.append(f"{t.direction.value}:{t.name}:{t.lv_type.kind.value}:{t.required}:{t.default}")
-        return sha256_text("\n".join(parts) if parts else self.raw)
+        return sha256_text(json.dumps(self.to_dict(), sort_keys=True, ensure_ascii=False))
+
+    def to_dict(self) -> dict:
+        return {
+            "description": self.description,
+            "declaration_status": self.declaration_status,
+            "output_slots": dict(self.output_slots),
+            "diagnostics": list(self.diagnostics),
+            "terminals": [terminal_to_dict(t) for t in self.terminals],
+        }
 
 
 # Normalize LabVIEW / English type tokens from free-form subvi_info lines.
@@ -83,10 +94,28 @@ def parse_interface(subvi_info: str) -> ViInterface:
         if s:
             desc_lines.append(s)
     iface.description = _extract_description(text) or " ".join(desc_lines)
-    iface.terminals = _extract_terminals(text)
-    if not iface.terminals:
-        iface.terminals = _extract_vibridge_prototype(text)
-    _enrich_terminals_from_call_example(text, iface.terminals)
+    prototype = _extract_codeblock_after("#Function Prototype#", text)
+    has_header = "#function prototype#" in text.lower()
+    if has_header or ("vibridge.subvi" in text and not _extract_terminals(text)):
+        try:
+            iface.terminals, iface.output_slots = _parse_prototype(prototype if has_header else text)
+            iface.declaration_status = "declared"
+        except (SyntaxError, ValueError) as exc:
+            iface.declaration_status = "failed"
+            iface.diagnostics.append("invalid connector prototype: {}".format(exc))
+    else:
+        iface.terminals = _extract_terminals(text)
+        if iface.terminals:
+            # Legacy free-form lists can be partial; they do not prove arity.
+            iface.declaration_status = "inferred"
+            iface.output_slots = {
+                t.name: index for index, t in enumerate(
+                    t for t in iface.terminals if t.direction != TerminalDirection.INPUT
+                )
+            }
+    _enrich_terminals_from_call_example(text, iface.terminals, iface.diagnostics)
+    if iface.diagnostics and iface.declaration_status == "declared":
+        iface.declaration_status = "failed"
     return iface
 
 
@@ -103,94 +132,49 @@ def _extract_codeblock_after(header: str, text: str) -> str:
         text,
         re.S | re.I,
     )
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    # Older Advisor versions emit an unfenced prototype section.
+    section = re.search(rf"{re.escape(header)}\s*(.*?)(?=^\s*#[^#\n]+#|\Z)", text, re.S | re.M | re.I)
+    return section.group(1).strip() if section else ""
 
 
-def _enrich_terminals_from_call_example(text: str, terminals: list[Terminal]) -> None:
-    """Infer array dim / dtype from get_subvi_info #Call Example# panel controls."""
+def _enrich_terminals_from_call_example(
+    text: str, terminals: list[Terminal], diagnostics: list[str] | None = None,
+) -> None:
+    """Read static panel metadata without executing the example or adding pins."""
     if not terminals:
         return
     section = _extract_codeblock_after("#Call Example#", text)
     if not section:
         return
-
-    for line in section.splitlines():
-        m = re.match(r"(ctl_\w+)=panel\.(add\w+)\((.*)\)\s*$", line.strip())
-        if not m:
+    try:
+        tree = ast.parse(textwrap.dedent(section))
+    except SyntaxError as exc:
+        if diagnostics is not None:
+            diagnostics.append("invalid Call Example metadata: {}".format(exc))
+        return
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
-        ctl, add_kind, args = m.groups()
-        label_m = re.search(r'label="([^"]*)"', args)
-        label = label_m.group(1).strip() if label_m else ""
-        dim_m = re.search(r"dim=(\d+)", args)
-        dtype_m = re.search(r'dtype="([^"]*)"', args)
-        class_m = re.search(r'className="([^"]*)"', args)
-        classname = (class_m.group(1) if class_m else "").lower()
-        is_output = re.search(r"is_indicator\s*=\s*True", args, re.I) is not None
-
-        lv_type = _lv_type_from_panel_add(add_kind, args, classname, dtype_m, dim_m)
-        if lv_type is None:
+        target, call = node.targets[0], node.value
+        if not isinstance(target, ast.Name) or not isinstance(call, ast.Call):
             continue
-
-        term = _match_terminal(ctl, label, terminals, prefer_output=is_output)
-        if term:
-            # Prefer more specific kinds (STRING/CLUSTER) over weak DBL defaults.
-            if _TYPE_RANK.get(lv_type.kind, 0) >= _TYPE_RANK.get(term.lv_type.kind, 0):
-                term.lv_type = lv_type
-
-
-# Mirror terminal_merge ranks so Call Example upgrades beat prototype DBL.
-_TYPE_RANK = {
-    LvTypeKind.UNKNOWN: 0,
-    LvTypeKind.DBL: 1,
-    LvTypeKind.I32: 2,
-    LvTypeKind.STRING: 3,
-    LvTypeKind.BOOLEAN: 4,
-    LvTypeKind.ARRAY: 5,
-    LvTypeKind.CLUSTER: 6,
-    LvTypeKind.ENUM: 6,
-    LvTypeKind.VARIANT: 4,
-    LvTypeKind.PATH: 3,
-}
-
-
-def _lv_type_from_panel_add(
-    add_kind: str,
-    args: str,
-    classname: str,
-    dtype_m: re.Match | None,
-    dim_m: re.Match | None,
-) -> LvType | None:
-    """Infer type from panel.add* line; return None when evidence is too weak."""
-    kind_l = add_kind.lower()
-    if "addarray" in kind_l or dim_m is not None:
-        dtype = (dtype_m.group(1) if dtype_m else "double").lower()
-        # Structured dtype dicts (cluster elements) → unknown element, not DBL.
-        if dtype.startswith("{") or not dtype:
-            elem = LvType(kind=LvTypeKind.UNKNOWN)
-        else:
-            elem = LvType(kind=_LV_TYPE_MAP.get(dtype, LvTypeKind.DBL))
-        dim = int(dim_m.group(1)) if dim_m else 1
-        return _nested_array_type(dim, elem)
-    if "addcluster" in kind_l:
-        return LvType(kind=LvTypeKind.CLUSTER)
-    if "addstring" in kind_l or "string" in classname:
-        return LvType(kind=LvTypeKind.STRING)
-    if "addboolean" in kind_l or "boolean" in classname:
-        return LvType(kind=LvTypeKind.BOOLEAN)
-    if "addring" in kind_l:
-        return LvType(kind=LvTypeKind.ENUM)
-    if dtype_m:
-        dtype = dtype_m.group(1).lower()
-        return LvType(kind=_LV_TYPE_MAP.get(dtype, LvTypeKind.DBL))
-    # Generic addControl / missing dtype: do not invent double.
-    return None
-
-
-def _nested_array_type(dim: int, element: LvType) -> LvType:
-    t = element
-    for _ in range(max(dim, 1)):
-        t = LvType(kind=LvTypeKind.ARRAY, element_type=t)
-    return t
+        if not isinstance(call.func, ast.Attribute) or not call.func.attr.startswith("add"):
+            continue
+        keywords = {kw.arg: kw.value for kw in call.keywords}
+        label_node = keywords.get("label")
+        label = label_node.value if isinstance(label_node, ast.Constant) and isinstance(label_node.value, str) else ""
+        indicator = keywords.get("is_indicator")
+        is_output = isinstance(indicator, ast.Constant) and indicator.value is True
+        term = _match_terminal(target.id, label, terminals, prefer_output=is_output)
+        if term is None:
+            continue
+        try:
+            term.lv_type = refine_type(term.lv_type, panel_call_type(call))
+        except ValueError as exc:
+            if diagnostics is not None:
+                diagnostics.append("{}: {}".format(term.name, exc))
 
 
 def _match_terminal(
@@ -230,36 +214,68 @@ def format_connector_doc(terminals: list[Terminal]) -> list[str]:
     return lines
 
 
-def _extract_vibridge_prototype(text: str) -> list[Terminal]:
-    """Parse #Function Prototype# vibridge.subvi(..., in1, in2)[0] lines."""
-    m = re.search(
-        r"(?P<out>\w+)\s*=\s*vibridge\.subvi\(\s*r?\"[^\"]*\"\s*,\s*(?P<args>[^)]+)\)",
-        text,
+def _is_static_vi_path(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    return (
+        isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+        and isinstance(node.left, ast.Name) and node.left.id == "BASE_PATH"
+        and isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)
     )
-    if not m:
-        return []
 
-    terminals: list[Terminal] = []
-    for arg in m.group("args").split(","):
-        name = arg.strip()
-        if name:
-            terminals.append(
-                Terminal(
-                    name=name,
-                    direction=TerminalDirection.INPUT,
-                    lv_type=LvType(kind=LvTypeKind.UNKNOWN),
-                )
-            )
-    out_name = m.group("out").lstrip("_").strip()
-    if out_name:
-        terminals.append(
-            Terminal(
-                name=out_name,
-                direction=TerminalDirection.OUTPUT,
-                lv_type=LvType(kind=LvTypeKind.UNKNOWN),
-            )
-        )
-    return terminals
+
+def _parse_prototype(source: str) -> tuple[list[Terminal], dict[str, int]]:
+    tree = ast.parse(textwrap.dedent(source).strip())
+    if len(tree.body) != 1:
+        raise ValueError("expected exactly one connector declaration")
+    statement = tree.body[0]
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target, expression = statement.targets[0], statement.value
+        if isinstance(target, ast.Name):
+            outputs = [target.id.lstrip("_")]
+        elif isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(item, ast.Name) for item in target.elts):
+            outputs = [item.id.lstrip("_") for item in target.elts]
+        else:
+            raise ValueError("outputs must be connector names")
+    elif isinstance(statement, ast.Expr):
+        outputs, expression = [], statement.value
+    else:
+        raise ValueError("unsupported connector declaration")
+    slot = None
+    if isinstance(expression, ast.Subscript):
+        index = expression.slice
+        if isinstance(index, ast.Index):  # Python 3.8 AST shape
+            index = index.value
+        if not isinstance(index, ast.Constant) or type(index.value) is not int or index.value < 0:
+            raise ValueError("output slot must be a nonnegative integer")
+        slot, expression = index.value, expression.value
+        if len(outputs) != 1:
+            raise ValueError("projected output slot requires exactly one output")
+    if not isinstance(expression, ast.Call) or not isinstance(expression.func, ast.Attribute):
+        raise ValueError("expected vibridge.subvi call")
+    func = expression.func
+    if not isinstance(func.value, ast.Name) or func.value.id != "vibridge" or func.attr != "subvi":
+        raise ValueError("expected vibridge.subvi call")
+    if not expression.args or not _is_static_vi_path(expression.args[0]):
+        raise ValueError("VI path must be a string or BASE_PATH + string")
+    if expression.keywords or any(not isinstance(arg, ast.Name) for arg in expression.args[1:]):
+        raise ValueError("prototype inputs must be ordered connector names")
+    inputs = [arg.id for arg in expression.args[1:]]
+    if any(not name for name in outputs) or len(set(inputs + outputs)) != len(inputs + outputs):
+        raise ValueError("connector names must be unique and nonempty")
+    terminals = [Terminal(name, TerminalDirection.INPUT, LvType()) for name in inputs]
+    terminals.extend(Terminal(name, TerminalDirection.OUTPUT, LvType()) for name in outputs)
+    slots = {name: slot if slot is not None else index for index, name in enumerate(outputs)}
+    return terminals, slots
+
+
+def _extract_vibridge_prototype(text: str) -> list[Terminal]:
+    """Legacy private projection; public parsing retains failure/empty evidence."""
+    source = _extract_codeblock_after("#Function Prototype#", text) or text
+    try:
+        return _parse_prototype(source)[0]
+    except (SyntaxError, ValueError):
+        return []
 
 
 def _extract_terminals(text: str) -> list[Terminal]:

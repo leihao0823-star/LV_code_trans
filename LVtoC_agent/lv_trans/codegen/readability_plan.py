@@ -24,7 +24,7 @@ from .artifact_contract import (GeneratedArtifactContract, c_local_names, c_toke
                                 candidate_violations, comments, digest, python_locals,
                                 python_tree)
 
-NAMING_POLICY_VERSION = 2
+NAMING_POLICY_VERSION = 4
 FORMATTING_POLICY_VERSION = 1
 READABILITY_SCHEMA_VERSION = 1
 _GENERATED = re.compile(r"^(?:ter_|reg_|Tunnel_|tunnel_|wire_)", re.I)
@@ -224,6 +224,8 @@ def _ir_metrics(module):
 def prepare_codegen(module, subvis, sdk=None):
     from ..types.variable_namer import VariableNamer
 
+    if module.interface_status == "failed":
+        raise ValueError("invalid connector interface: " + "; ".join(module.interface_diagnostics))
     prepared = optimize(module)
     plan = NamePlan()
     vi_identity = str(Path(module.vi_path)).replace("\\", "/").casefold()
@@ -236,6 +238,8 @@ def prepare_codegen(module, subvis, sdk=None):
     namer = VariableNamer()
     namer.load_semantic(SemanticDocument(module.vi_path, module.vi_name, bindings=module.semantic_bindings))
     bindings = {b.id: b for b in module.semantic_bindings if getattr(b, "id", None)}
+    from .typed_naming import typed_name_hints
+    typed_names = typed_name_hints(prepared)
 
     def visit(nodes, scope="root"):
         for node in nodes:
@@ -285,6 +289,8 @@ def prepare_codegen(module, subvis, sdk=None):
                     continue
                 name = verified.get(raw)
                 origin, confidence, priority = evidence, 1.0, 0
+                if raw in typed_names and (_GENERATED.match(raw) or raw[:1].isupper()):
+                    name, origin, confidence, priority = typed_names[raw], "typed_operation", 1.0, 0
                 if not name:
                     # A node-wide annotation cannot identify several independent outputs.
                     annotated_node = node if len({v[0] for v in values if isinstance(v[0], str)}) == 1 else None
@@ -313,14 +319,21 @@ def prepare_codegen(module, subvis, sdk=None):
             continue
         seen.add(raw)
         identity = SymbolIdentity(vi_identity, scope, role.value, raw)
-        is_locked = raw in locked or (not _GENERATED.match(raw) and not synthetic)
+        typed_local = raw in typed_names and raw[:1].isupper()
+        is_locked = raw in locked or (not _GENERATED.match(raw) and not synthetic and not typed_local)
         collision = False
         if is_locked:
             name, origin, confidence = raw, "public" if raw in locked else "existing", 1.0
         else:
             name = _ident(name or role.value + "_" + identity.stable_id[:6])
             if name in used and name != raw:
-                name += "_" + identity.stable_id[:6]
+                if origin == "typed_operation":
+                    base, ordinal = name, 2
+                    while name in used:
+                        name = base + "_" + str(ordinal)
+                        ordinal += 1
+                else:
+                    name += "_" + identity.stable_id[:6]
                 collision = True
             while name in used and name != raw:
                 name += "_value"
@@ -331,10 +344,11 @@ def prepare_codegen(module, subvis, sdk=None):
     if not python_params:
         python_params = ([p.split(":", 1)[0].split("=", 1)[0].strip() for p in module.pseudo_params]
                          or [p[0] for p in parameters if p[1] != "OUTPUT"])
+    c_parameters = [terminal_to_c(t) for t in module.terminals]
     contract = GeneratedArtifactContract(
         vi_to_function_name(Path(module.vi_path), TargetLanguage.PYTHON), parameters,
         [p[0] for p in parameters if p[1] == "OUTPUT"], [r.function_name for r in subvis], module.mode,
-        python_parameters=python_params, c_parameters=[terminal_to_c(t) for t in module.terminals])
+        python_parameters=python_params, c_parameters=c_parameters)
     before, after = _ir_metrics(module), _ir_metrics(prepared)
     return PreparedCodegen(prepared, list(subvis), plan, contract,
                            [{"pass": "normalize", "applied": before["nodes"] - after["nodes"],

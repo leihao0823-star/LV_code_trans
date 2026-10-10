@@ -57,7 +57,7 @@ def generate_and_assess(prepared: PreparedCodegen, target: TargetLanguage, *, us
                 else:
                     candidate_source, _meta, _candidate_lowering = candidate
                     violations = candidate_violations(baseline, candidate_source, "python", prepared.contract.outputs)
-                    violations.extend(prepared.contract.assess(candidate_source, "python")["violations"])
+                    violations.extend(prepared.contract.assess_execution(candidate_source, "python", prepared.module)["violations"])
                     trace["violations"] = violations
                     if violations:
                         trace["reason"] = "contract_rejected"
@@ -68,7 +68,7 @@ def generate_and_assess(prepared: PreparedCodegen, target: TargetLanguage, *, us
                         trace = {"outcome": "used", "equivalence": "restricted_ast_alpha"}
                         report["readability"] = measure_readability(
                             source, "python", prepared.name_plan, prepared.pass_diagnostics,
-                            prepared.contract.assess(source, "python"))
+                            prepared.contract.assess_execution(source, "python", prepared.module))
             except Exception:
                 # Provider details may contain URLs, request material or credentials.
                 trace["reason"] = "failed"

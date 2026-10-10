@@ -61,6 +61,21 @@ class PyWin32PickerBackend:
     def uninitialize(self) -> None:
         self._com.CoUninitialize()
 
+    def _dialog_owner(self) -> int:
+        # The browser is the user's foreground window when they click Attach.
+        # An ownerless common dialog can open behind it or on the taskbar only.
+        owner = self._gui.GetForegroundWindow()
+        if owner:
+            if self._gui.IsIconic(owner):
+                self._gui.ShowWindow(owner, self._con.SW_RESTORE)
+            try:
+                self._gui.SetForegroundWindow(owner)
+            except self._gui.error:
+                # Windows may deny focus stealing; ownership still establishes
+                # the correct modal stacking without globally topmost windows.
+                pass
+        return owner
+
     def choose_file(self) -> Optional[str]:
         flags = (
             self._con.OFN_FILEMUSTEXIST
@@ -70,7 +85,7 @@ class PyWin32PickerBackend:
         )
         try:
             result = self._gui.GetOpenFileNameW(
-                hwndOwner=0,
+                hwndOwner=self._dialog_owner(),
                 Title="选择 LabVIEW VI 文件",
                 Filter="LabVIEW VI\0*.vi\0所有文件\0*.*\0\0",
                 FilterIndex=1,
@@ -91,7 +106,7 @@ class PyWin32PickerBackend:
         # shellcon versions do not export this flag. It requires an STA.
         flags = self._shellcon.BIF_RETURNONLYFSDIRS | self._shellcon.BIF_EDITBOX | 0x0040
         pidl, _display_name, _image_index = self._shell.SHBrowseForFolder(
-            0, None, "选择 LabVIEW VI 文件夹", flags
+            self._dialog_owner(), None, "选择 LabVIEW VI 文件夹", flags
         )
         # pywin32 returns (None, None, None) for a null/canceled PIDL.
         if pidl is None:

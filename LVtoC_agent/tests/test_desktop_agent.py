@@ -17,6 +17,7 @@ from lv_trans.bridge.client import (
 from lv_trans.common.exceptions import (
     ComDisconnectedError,
     ComTimeoutError,
+    ExtractError,
     ExtractErrorCode,
 )
 from lv_trans.common.logger import set_log_file
@@ -511,10 +512,10 @@ def test_call_with_timeout_detects_dialog_during_pre_run_com_block():
     assert exc.value.session_valid is False
 
 
-def test_blocking_dialog_restarts_invalid_session_without_retrying_vi(monkeypatch):
+def test_blocking_dialog_invalidates_without_restart_or_retry(monkeypatch):
     from lv_trans.bridge.client import ViAdvisorClient
 
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     calls = []
     restarts = []
 
@@ -534,10 +535,11 @@ def test_blocking_dialog_restarts_invalid_session_without_retrying_vi(monkeypatc
         advisor._invoke_tool("tool", {})
 
     assert len(calls) == 1
-    assert restarts == ["Authentication"]
+    assert restarts == []
+    assert not advisor.session_valid
 
 
-def test_cancel_of_blocked_com_force_cleans_invalid_labview_session(monkeypatch):
+def test_cancel_of_blocked_com_invalidates_without_force_stopping_labview(monkeypatch):
     from lv_trans.bridge.client import ViAdvisorClient
 
     advisor = ViAdvisorClient()
@@ -554,7 +556,8 @@ def test_cancel_of_blocked_com_force_cleans_invalid_labview_session(monkeypatch)
     with pytest.raises(OperationCanceledError):
         advisor._invoke_tool("tool", {})
 
-    assert cleaned == [True]
+    assert cleaned == []
+    assert advisor.session_valid is False
 
 
 def test_agent_stops_current_vi_after_dialog_guard_aborts_subvi_tool(tmp_path):
@@ -589,16 +592,16 @@ def test_agent_stops_current_vi_after_dialog_guard_aborts_subvi_tool(tmp_path):
     assert client.content_calls == 0
 
 
-def test_labview_dispatch_ignores_makepy_default_interface(monkeypatch):
+def test_labview_vi_dispatch_ignores_makepy_default_interface(monkeypatch):
     from lv_trans.bridge import client
 
     marker = object()
 
     class _Dynamic:
         @staticmethod
-        def Dispatch(progid: str):
-            assert progid == "LabVIEW.Application"
-            return marker
+        def Dispatch(raw):
+            assert raw is marker
+            return raw
 
     class _Client:
         dynamic = _Dynamic()
@@ -612,7 +615,9 @@ def test_labview_dispatch_ignores_makepy_default_interface(monkeypatch):
         "LV_TRANS_LABVIEW_BITNESS",
         str(struct.calcsize("P") * 8),
     )
-    assert client._dispatch_labview_application() is marker
+    assert client._wrap_existing_vi(marker) is marker
+    with pytest.raises(client.ViAdvisorError, match="existing COM interface"):
+        client._wrap_existing_vi("LabVIEW.Application")
 
 
 def test_labview_dispatch_rejects_wrong_python_bitness(monkeypatch):
@@ -638,89 +643,57 @@ def test_labview_dispatch_rejects_wrong_python_bitness(monkeypatch):
         client._dispatch_labview_application()
 
 
-def test_connect_initializes_and_close_balances_current_com_apartment(monkeypatch):
+def test_connect_probes_pin_one_owning_sta_without_publishing_reference(fake_sta_binding):
     from lv_trans.bridge import client
-
-    events = []
-
-    class PythonCom:
-        @staticmethod
-        def CoInitialize():
-            events.append("init")
-
-        @staticmethod
-        def CoUninitialize():
-            events.append("uninit")
 
     class Application:
         Version = "20.0.1f1"
 
-    monkeypatch.setitem(sys.modules, "pythoncom", PythonCom)
-    monkeypatch.setattr(client, "_dispatch_labview_application", Application)
+    events = fake_sta_binding(Application())
     advisor = client.ViAdvisorClient()
+    try:
+        assert advisor.connect() == "20.0.1f1"
+        assert advisor.connect() == "20.0.1f1"
+        assert advisor.binding_state == "attached"
+    finally:
+        advisor.close()
+    assert [name for name, _ in events] == ["init", "attach", "uninit"]
+    assert len({thread for _, thread in events}) == 1
+    assert events[0][1] != threading.get_ident()
+    assert advisor._lv is None
+    assert advisor._com_owner_thread is None
+    assert not advisor.session_valid
 
-    assert advisor.connect() == "20.0.1f1"
-    assert advisor.connect() == "20.0.1f1"
-    advisor.close()
-    assert events == ["init", "uninit"]
 
+def test_connect_classfactory_failure_never_restarts_or_retries(monkeypatch, fake_sta_binding):
+    from lv_trans.bridge import client, com_binding
 
-def test_connect_classfactory_failure_restarts_and_retries_once(monkeypatch):
-    from lv_trans.bridge import client
+    calls, restarts = [], []
+    def bind():
+        calls.append("attach")
+        original = OSError(-2147221231, "ClassFactory 无法供应请求的类")
+        raise com_binding.binding_error(ExtractErrorCode.COM_BINDING_FAILED,
+                                        "attachment failed", "active_object", original)
 
-    events = []
-    dispatch_calls = []
-    restarts = []
-
-    class PythonCom:
-        @staticmethod
-        def CoInitialize():
-            events.append("init")
-
-        @staticmethod
-        def CoUninitialize():
-            events.append("uninit")
-
-    class Application:
-        Version = "20.0.1f1"
-
-    def dispatch():
-        dispatch_calls.append(1)
-        if len(dispatch_calls) <= 2:
-            raise OSError(
-                -2147221231,
-                "ClassFactory 无法供应请求的类",
-            )
-        return Application()
-
-    advisor = client.ViAdvisorClient()
-
-    def restart(reason, **_kwargs):
-        restarts.append(reason)
-        advisor._session_valid = True
-        return "20.0.1f1"
-
-    monkeypatch.setitem(sys.modules, "pythoncom", PythonCom)
-    monkeypatch.setattr(client, "_dispatch_labview_application", dispatch)
-    monkeypatch.setattr(advisor, "restart_labview", restart)
+    events = fake_sta_binding(binder=bind)
+    advisor = client.ViAdvisorClient(allow_process_restart=True)
+    monkeypatch.setattr(advisor, "restart_labview", lambda *args, **kwargs: restarts.append(args))
     monkeypatch.setenv("LV_TRANS_AUTO_RESTART", "1")
-    monkeypatch.setenv("LV_TRANS_COM_RESTARTS", "1")
-    monkeypatch.setenv("LV_TRANS_CONNECT_SETTLE_TIMEOUT", "2")
-
-    assert advisor.connect() == "20.0.1f1"
-    advisor.close()
-
-    assert len(dispatch_calls) == 3
-    assert len(restarts) == 1
-    assert "COM_DISCONNECTED during connect" in restarts[0]
-    assert events == [
-        "init",
-        "uninit",
-        "init",
-        "uninit",
-        "init",
-        "uninit",
-    ]
+    monkeypatch.setenv("LV_TRANS_COM_RESTARTS", "3")
+    try:
+        with pytest.raises(ExtractError) as caught:
+            advisor.connect()
+        assert caught.value.code == ExtractErrorCode.COM_BINDING_FAILED
+        assert caught.value.details["hresult_hex"] == "0x80040111"
+        assert not caught.value.session_valid and not advisor.session_valid
+        advisor.set_cancel_event(threading.Event())
+        with pytest.raises(ExtractError) as second:
+            advisor.connect()
+        assert second.value.code == ExtractErrorCode.LV_SESSION_UNHEALTHY
+    finally:
+        advisor.close()
+    assert calls == ["attach"] and restarts == []
+    assert [name for name, _ in events] == ["init", "attach", "uninit"]
 
 
 def test_agent_records_structured_code_after_connection_recovery_exhausted(
@@ -754,12 +727,16 @@ def test_isolated_com_defaults_off_and_can_be_enabled(monkeypatch):
     assert client._isolated_com_enabled() is True
 
 
-def test_isolated_project_has_independent_target_and_vi_server():
-    from lv_trans.bridge.client import _ISOLATED_PROJECT_XML
+def test_isolated_project_mode_is_rejected_before_any_com(monkeypatch):
+    from lv_trans.bridge import com_binding
 
-    assert 'Type="My Computer"' in _ISOLATED_PROJECT_XML
-    assert 'Name="server.vi.callsEnabled"' in _ISOLATED_PROJECT_XML
-    assert 'Name="server.tcp.enabled"' in _ISOLATED_PROJECT_XML
+    monkeypatch.setenv("LV_TRANS_ISOLATED_COM", "true")
+    monkeypatch.setattr(com_binding, "labview_process_inventory", lambda: pytest.fail("policy must reject before observation/COM"))
+    with pytest.raises(ExtractError) as caught:
+        com_binding.attach_existing_application()
+    assert caught.value.code.value == "COM_BINDING_MISMATCH"
+    assert caught.value.details["stage"] == "binding_policy"
+    assert not caught.value.session_valid
 
 
 def test_rpc_failures_are_classified_as_com_disconnects():
@@ -795,10 +772,10 @@ def test_auto_restart_defaults_on_and_retries_are_bounded(monkeypatch):
         ComDisconnectedError("RPC server unavailable"),
     ],
 )
-def test_com_failure_restarts_labview_and_retries_once(monkeypatch, error):
+def test_com_failure_never_restarts_or_retries_even_with_legacy_policy(monkeypatch, error):
     from lv_trans.bridge.client import ViAdvisorClient
 
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     calls = []
     restarts = []
 
@@ -818,15 +795,18 @@ def test_com_failure_restarts_labview_and_retries_once(monkeypatch, error):
     monkeypatch.setenv("LV_TRANS_AUTO_RESTART", "1")
     monkeypatch.setenv("LV_TRANS_COM_RESTARTS", "1")
 
-    assert advisor._invoke_tool("tool", {}) == "recovered"
-    assert len(calls) == 2
-    assert len(restarts) == 1
+    with pytest.raises(type(error)) as caught:
+        advisor._invoke_tool("tool", {})
+    assert caught.value is error
+    assert not advisor.session_valid
+    assert len(calls) == 1
+    assert restarts == []
 
 
 def test_auto_restart_can_be_disabled(monkeypatch):
     from lv_trans.bridge.client import ViAdvisorClient
 
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     restarts = []
     monkeypatch.setattr(
         advisor,
@@ -847,10 +827,10 @@ def test_auto_restart_can_be_disabled(monkeypatch):
     assert restarts == []
 
 
-def test_restart_failure_is_reported_with_original_com_reason(monkeypatch):
+def test_restart_is_not_attempted_and_original_com_reason_is_reported(monkeypatch):
     from lv_trans.bridge.client import ViAdvisorClient, ViAdvisorError
 
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     monkeypatch.setattr(
         advisor,
         "_invoke_tool_once",
@@ -868,14 +848,16 @@ def test_restart_failure_is_reported_with_original_com_reason(monkeypatch):
     monkeypatch.setenv("LV_TRANS_AUTO_RESTART", "1")
     monkeypatch.setenv("LV_TRANS_COM_RESTARTS", "1")
 
-    with pytest.raises(ViAdvisorError, match="Automatic LabVIEW restart failed.*COM_TIMEOUT"):
+    with pytest.raises(ComTimeoutError, match="COM stalled") as caught:
         advisor._invoke_tool("tool", {})
+    assert caught.value.code == ExtractErrorCode.COM_TIMEOUT
+    assert not advisor.session_valid
 
 
 def test_second_com_failure_is_not_restarted_forever(monkeypatch):
     from lv_trans.bridge.client import ViAdvisorClient
 
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     calls = []
     restarts = []
 
@@ -894,8 +876,9 @@ def test_second_com_failure_is_not_restarted_forever(monkeypatch):
 
     with pytest.raises(ComDisconnectedError):
         advisor._invoke_tool("tool", {})
-    assert len(calls) == 2
-    assert len(restarts) == 1
+    assert len(calls) == 1
+    assert restarts == []
+    assert not advisor.session_valid
 
 
 def test_target_vi_behavior_body_sets_inputs_and_reads_named_outputs(monkeypatch, tmp_path):
@@ -959,12 +942,12 @@ def test_target_vi_behavior_body_sets_inputs_and_reads_named_outputs(monkeypatch
     assert {"Run", "GetControlValue", "SetControlValue", "Abort"} <= set(target.flags)
 
 
-def test_target_vi_behavior_probe_restarts_and_retries_once(monkeypatch, tmp_path):
+def test_target_vi_behavior_probe_never_restarts_or_retries(monkeypatch, tmp_path):
     from lv_trans.bridge.client import ViAdvisorClient
 
     vi_path = tmp_path / "C to F.vi"
     vi_path.write_bytes(b"")
-    advisor = ViAdvisorClient()
+    advisor = ViAdvisorClient(allow_process_restart=True)
     calls = []
     restarts = []
 
@@ -984,20 +967,18 @@ def test_target_vi_behavior_probe_restarts_and_retries_once(monkeypatch, tmp_pat
     monkeypatch.setenv("LV_TRANS_AUTO_RESTART", "1")
     monkeypatch.setenv("LV_TRANS_COM_RESTARTS", "1")
 
-    assert advisor.run_vi(
-        vi_path,
-        {"Celsius": 0.0},
-        ["Fahrenheit"],
-    ) == {"Fahrenheit": 32.0}
-    assert len(calls) == 2
-    assert len(restarts) == 1
+    with pytest.raises(ComDisconnectedError, match="RPC server unavailable"):
+        advisor.run_vi(vi_path, {"Celsius": 0.0}, ["Fahrenheit"])
+    assert len(calls) == 1
+    assert restarts == []
+    assert not advisor.session_valid
 
 
-def test_restart_labview_clears_cached_com_and_records_restart(monkeypatch):
+def test_restart_labview_cannot_reset_session_without_verified_process_identity(monkeypatch):
     from lv_trans.bridge import client
 
-    advisor = client.ViAdvisorClient()
-    advisor._lv = object()
+    advisor = client.ViAdvisorClient(allow_process_restart=True)
+    advisor._session_valid = False
     calls = []
 
     def restart_process(reason, *, observed_generation=None):
@@ -1005,17 +986,16 @@ def test_restart_labview_clears_cached_com_and_records_restart(monkeypatch):
         return "20.0", True
 
     monkeypatch.setattr(client, "_restart_labview_process", restart_process)
-    version = advisor.restart_labview("COM_TIMEOUT", observed_generation=7)
-
-    assert version == "20.0"
+    with pytest.raises(client.ViAdvisorError, match="identity is unverified"):
+        advisor.restart_labview("COM_TIMEOUT", observed_generation=7)
     assert advisor._lv is None
-    assert advisor.session_valid is True
-    assert advisor.restart_count == 1
-    assert advisor.last_restart_reason == "COM_TIMEOUT"
-    assert calls == [("COM_TIMEOUT", 7)]
+    assert advisor.session_valid is False
+    assert advisor.restart_count == 0
+    assert advisor.last_restart_reason == ""
+    assert calls == []
 
 
-def test_restart_pauses_dialog_guard_during_labview_startup(monkeypatch):
+def test_unsafe_restart_does_not_stop_start_or_schedule_global_guard(monkeypatch):
     from lv_trans.bridge import client
 
     events = []
@@ -1036,7 +1016,7 @@ def test_restart_pauses_dialog_guard_during_labview_startup(monkeypatch):
         def start(self):
             self.callback()
 
-    advisor = client.ViAdvisorClient()
+    advisor = client.ViAdvisorClient(allow_process_restart=True)
     monkeypatch.setattr(client.ViAdvisorClient, "_dialog_guard", Guard())
     monkeypatch.setattr(
         client,
@@ -1046,8 +1026,10 @@ def test_restart_pauses_dialog_guard_during_labview_startup(monkeypatch):
     monkeypatch.setattr(client.threading, "Timer", ImmediateTimer)
     monkeypatch.setenv("LV_TRANS_RESTART_GUARD_DELAY", "3")
 
-    advisor.restart_labview("COM_TIMEOUT")
-    assert events == ["stop", ("delay", 3.0), "start"]
+    with pytest.raises(client.ViAdvisorError, match="identity is unverified"):
+        advisor.restart_labview("COM_TIMEOUT")
+    advisor._ensure_dialog_guard()
+    assert events == []
 
 
 def test_concurrent_restart_generation_does_not_kill_fresh_process(monkeypatch):
@@ -1060,15 +1042,11 @@ def test_concurrent_restart_generation_does_not_kill_fresh_process(monkeypatch):
         "_terminate_labview_process",
         lambda: pytest.fail("fresh LabVIEW process must not be terminated"),
     )
-    version, restarted = client._restart_labview_process(
-        "stale worker",
-        observed_generation=original_generation,
-    )
-    assert version == ""
-    assert restarted is False
+    with pytest.raises(client.ViAdvisorError, match="identity is unverified"):
+        client._restart_labview_process("stale worker", observed_generation=original_generation)
 
 
-def test_labview_executable_override_is_launched_persistently(monkeypatch, tmp_path):
+def test_labview_executable_override_never_authorizes_launch(monkeypatch, tmp_path):
     from lv_trans.bridge import client
 
     executable = tmp_path / "LabVIEW.exe"
@@ -1081,11 +1059,9 @@ def test_labview_executable_override_is_launched_persistently(monkeypatch, tmp_p
 
     monkeypatch.setenv("LV_TRANS_LABVIEW_EXE", str(executable))
     monkeypatch.setattr(client.subprocess, "Popen", popen)
-    client._launch_labview_process()
-
-    assert launched[0][0] == [str(executable)]
-    assert launched[0][1]["cwd"] == str(tmp_path)
-    assert launched[0][1]["close_fds"] is True
+    with pytest.raises(client.ViAdvisorError, match="cannot launch"):
+        client._launch_labview_process()
+    assert launched == []
 
 def test_labview_executable_matches_requested_bitness(monkeypatch, tmp_path):
     from lv_trans.bridge import client
@@ -1114,6 +1090,70 @@ def test_labview_executable_matches_requested_bitness(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "64")
     assert client._labview_executable() == x64_executable
+
+
+def _load_bridge_config():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "lv_trans" / "bridge" / "config.py"
+    spec = importlib.util.spec_from_file_location("bridge_config_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tools_default_to_ni_x64_even_when_repo_copy_exists(monkeypatch):
+    monkeypatch.delenv("LV_TOOLS_ROOT", raising=False)
+    # A repository copy (or any other existing path) must not alter the default.
+    monkeypatch.setattr(Path, "exists", lambda self: True)
+    config = _load_bridge_config()
+    root = Path(
+        r"C:\Program Files\National Instruments\LabVIEW 2020\examples\VIRobotics\AI Agent\tools"
+    )
+    assert config.DEFAULT_LV_TOOLS_ROOT == root
+    assert config.VI_ADVISOR_ROOT == root / "vi_advisor"
+    assert set(config.TOOL_VIS) == {
+        "get_labview_vi_content", "get_subvi_info",
+        "get_vis_of_a_folder", "get_labview_example_folder",
+    }
+    for name, path in config.TOOL_VIS.items():
+        assert path == root / "vi_advisor" / name / f"{name}.vi"
+
+
+def test_tools_explicit_client_overrides_environment(monkeypatch, tmp_path):
+    from lv_trans.bridge import client
+
+    env_root = tmp_path / "environment_tools"
+    monkeypatch.setenv("LV_TOOLS_ROOT", str(env_root))
+    # The undocumented legacy variable is not an additional configuration source.
+    monkeypatch.setenv("LV_TRANS_LABVIEW_TOOLS_ROOT", str(tmp_path / "ignored"))
+    config = _load_bridge_config()
+    assert config.DEFAULT_LV_TOOLS_ROOT == env_root
+    monkeypatch.setattr(client, "TOOL_VIS", config.TOOL_VIS)
+    assert client.ViAdvisorClient()._tool_vis == config.TOOL_VIS
+    explicit_root = tmp_path / "explicit_tools"
+    advisor = client.ViAdvisorClient(tools_root=explicit_root)
+    for name, path in advisor._tool_vis.items():
+        assert path == explicit_root / "vi_advisor" / name / f"{name}.vi"
+    monkeypatch.delenv("LV_TOOLS_ROOT")
+    assert config._resolve_tools_root() == config._NI_TOOLS_ROOT
+
+
+def test_missing_tools_do_not_fall_back_or_connect_com(monkeypatch, tmp_path):
+    from lv_trans.bridge import client
+
+    missing_root = tmp_path / "missing_tools"
+    advisor = client.ViAdvisorClient(tools_root=missing_root)
+    monkeypatch.setattr(advisor, "_ensure_dialog_guard", lambda: None)
+    monkeypatch.setattr(advisor, "_dialog_checkpoint", lambda: None)
+    monkeypatch.setattr(
+        advisor._sta_session, "call",
+        lambda *_args, **_kwargs: pytest.fail("missing tools must fail before COM"),
+    )
+    with pytest.raises(client.ViAdvisorError, match="Tool VI not found") as error:
+        advisor._invoke_tool_once("get_subvi_info", {})
+    assert str(missing_root) in str(error.value)
+    assert advisor._lv is None
 
 
 # ===== tests/test_desktop_client.py =====
@@ -1928,6 +1968,79 @@ def _fake_stream_turn(responses, captured=None):
     return stream_turn
 
 
+@pytest.mark.parametrize("pre_read", [True, False])
+def test_terminal_broken_target_finishes_without_another_tool_round(pre_read):
+    from lv_trans.agent.contracts import TerminationReason
+    from lv_trans.common.exceptions import ExtractError
+
+    class ReadinessRegistry(_FakeToolRegistry):
+        def schemas(self):
+            return [{"type": "function", "function": {"name": "inspect_vi"}}]
+
+        def has_extractable_targets(self):
+            return not self.executed
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            diagnostic = ExtractError(ExtractErrorCode.LV_BROKEN, "ExecState=eBad",
+                                      details={"stage": "target_readiness", "raw_exec_state": 0}).to_dict()
+            return {"tool": name, "ok": False, "vi_path": arguments["vi_path"],
+                    "terminal_failure": True, "error_codes": ["LV_BROKEN"],
+                    "diagnostics": [diagnostic], "pseudo_code": "", "errors": ["ExecState=eBad"]}
+
+    registry = ReadinessRegistry()
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    calls = []
+    assistants = [] if pre_read else [{
+        "role": "assistant", "content": "", "tool_calls": [{
+            "id": "read-broken", "type": "function",
+            "function": {"name": "inspect_vi", "arguments": json.dumps({"vi_path": r"D:\broken.vi"})},
+        }],
+    }]
+    assistants.append({"role": "assistant", "content": "VI broken；请检查 LabVIEW 错误列表。"})
+    fake = _fake_stream_turn(assistants)
+    def stream(messages, stop_event, **kwargs):
+        calls.append(kwargs.get("tools", []))
+        return fake(messages, stop_event, **kwargs)
+    text = r"读取 D:\broken.vi" if pre_read else "分析当前 VI"
+    with patch.object(client, "_stream_turn", side_effect=stream):
+        chunks = list(client.agent_stream([{"role": "user", "content": text}], threading.Event(), registry))
+    assert "".join(chunks) == "VI broken；请检查 LabVIEW 错误列表。"
+    assert registry.executed == [("inspect_vi", {"vi_path": r"D:\broken.vi"})]
+    assert len(calls) == (1 if pre_read else 2)
+    assert calls[-1] == (None if pre_read else [])
+    assert client.termination.reason == TerminationReason.FAILED
+
+
+def test_terminal_broken_target_does_not_suppress_healthy_sibling_tool():
+    class SiblingRegistry(_FakeToolRegistry):
+        def schemas(self):
+            return [{"type": "function", "function": {"name": "inspect_vi"}}]
+
+        def has_extractable_targets(self):
+            return not any(arguments["vi_path"] == r"D:\healthy.vi" for _, arguments in self.executed)
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            broken = arguments["vi_path"] == r"D:\broken.vi"
+            return {"tool": name, "vi_path": arguments["vi_path"], "ok": not broken,
+                    "terminal_failure": broken, "error_codes": ["LV_BROKEN"] if broken else [],
+                    "pseudo_code": "" if broken else "value = 1", "errors": ["broken"] if broken else []}
+
+    registry = SiblingRegistry()
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    assistants = [{"role": "assistant", "content": "", "tool_calls": [{
+        "id": path, "type": "function", "function": {
+            "name": "inspect_vi", "arguments": json.dumps({"vi_path": path}),
+        },
+    }]} for path in (r"D:\broken.vi", r"D:\healthy.vi")]
+    assistants.append({"role": "assistant", "content": "broken 失败，healthy 已读取。"})
+    with patch.object(client, "_stream_turn", side_effect=_fake_stream_turn(assistants)):
+        chunks = list(client.agent_stream([{"role": "user", "content": "分析当前 VI"}], threading.Event(), registry))
+    assert "".join(chunks) == "broken 失败，healthy 已读取。"
+    assert registry.executed == [("inspect_vi", {"vi_path": path}) for path in (r"D:\broken.vi", r"D:\healthy.vi")]
+
+
 def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     registry = _FakeToolRegistry()
@@ -1957,7 +2070,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     ):
         chunks = list(
             client.agent_stream(
-                [{"role": "user", "content": "继续"}],
+                [{"role": "user", "content": "转换为 Python"}],
                 threading.Event(),
                 registry,
                 on_tool=lambda phase, name, value: events.append((phase, name, value)),
@@ -1966,7 +2079,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
 
     assert "".join(chunks) == "转换完成"
     assert registry.authorized
-    assert registry.executed == [("convert_vi", {"vi_path": r"D:\demo.vi"})]
+    assert registry.executed == [("convert_vi", {"vi_path": r"D:\demo.vi", "target": "python"})]
     assert [item[:2] for item in events] == [
         ("start", "convert_vi"),
         ("done", "convert_vi"),
@@ -3764,8 +3877,10 @@ def test_inspect_vi_batch_parse_failure_only_degrades(tmp_path):
 
 def test_attempt_session_recovery_returns_true_on_healthy_restart(tmp_path):
     registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    registry.allow_process_restart = True
     restarts = []
     fake_client = SimpleNamespace(
+        allow_process_restart=True,
         restart_labview=lambda reason: restarts.append(reason),
         session_valid=True,
         connect=lambda: "20.0",
@@ -3783,11 +3898,13 @@ def test_attempt_session_recovery_returns_true_on_healthy_restart(tmp_path):
 
 def test_attempt_session_recovery_returns_false_when_still_unhealthy(tmp_path):
     registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
+    registry.allow_process_restart = True
 
     def connect_raises():
         raise RuntimeError("still down")
 
     fake_client = SimpleNamespace(
+        allow_process_restart=True,
         restart_labview=lambda reason: None,
         session_valid=True,
         connect=connect_raises,
@@ -4069,8 +4186,8 @@ def test_missing_com_modules_reports_failed_imports():
     ), patch.object(
         labview_bitness,
         "current_python_bitness",
-        return_value=32,
-    ):
+        return_value=64,
+    ), patch.dict("os.environ", {"LV_TRANS_LABVIEW_BITNESS": "64"}):
         assert missing_desktop_modules() == ["pythoncom"]
         problem = desktop_runtime_problem()
 
@@ -4083,10 +4200,15 @@ def test_desktop_batch_launcher_selects_a_pywin32_runtime():
     launcher = Path(__file__).resolve().parents[1] / "run_lv_agent.bat"
     content = launcher.read_text(encoding="utf-8")
     assert content.count('import pythoncom, win32com.client, fastapi, uvicorn') == 3
-    assert content.count("struct.calcsize('P') == 4") == 3
+    assert content.count("struct.calcsize('P') * 8 == %LV_TRANS_LABVIEW_BITNESS%") == 3
+    assert content.count(' -B -c "') == 3
+    assert 'if not defined LV_TRANS_LABVIEW_BITNESS set "LV_TRANS_LABVIEW_BITNESS=64"' in content
+    for bits in (32, 64):
+        assert f'if "%LV_TRANS_LABVIEW_BITNESS%" == "{bits}" goto :target_ready' in content
+    assert "LV_TRANS_LABVIEW_BITNESS must be 32 or 64." in content
     assert "tkinter" not in content
     assert "where python" in content
-    assert "py -%%V-32" in content
+    assert "py -%%V-%LV_TRANS_LABVIEW_BITNESS%" in content
     assert "py -%%V -B" not in content
 
 
@@ -4107,16 +4229,34 @@ def test_desktop_runtime_rejects_python_labview_bitness_mismatch():
     assert "py -3.10-32" in problem
 
 
-def test_desktop_runtime_accepts_matching_bitness():
+@pytest.mark.parametrize("bits", [32, 64])
+def test_desktop_runtime_accepts_matching_bitness(bits):
     with patch.object(
         labview_bitness,
         "current_python_bitness",
-        return_value=32,
+        return_value=bits,
     ), patch(
         "lv_trans.desktop_runtime.missing_desktop_modules",
         return_value=[],
-    ):
+    ), patch.dict("os.environ", {"LV_TRANS_LABVIEW_BITNESS": str(bits)}):
         assert desktop_runtime_problem() == ""
+
+
+def test_default_labview_bitness_is_64(monkeypatch):
+    monkeypatch.delenv("LV_TRANS_LABVIEW_BITNESS", raising=False)
+    assert labview_bitness.requested_labview_bitness() == 64
+    monkeypatch.setattr(labview_bitness, "current_python_bitness", lambda: 32)
+    problem = desktop_runtime_problem()
+    assert "目标为 64 位" in problem
+    assert "当前 Python 为 32 位" in problem
+    assert "py -3.10-64 -B" in problem
+
+
+@pytest.mark.parametrize("raw", ["", "auto", "16", "x64"])
+def test_invalid_labview_bitness_values_rejected(monkeypatch, raw):
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", raw)
+    with pytest.raises(ValueError, match="must be 32 or 64"):
+        labview_bitness.requested_labview_bitness()
 
 
 def test_invalid_labview_bitness_is_reported():
@@ -4571,8 +4711,8 @@ def _fake_agent_factory(results):
     queue = list(results)
 
     class _FakeAgent:
-        def __init__(self):
-            self.client = SimpleNamespace(close=lambda: None)
+        def __init__(self, client=None):
+            self.client = client or SimpleNamespace(close=lambda: None)
 
         def extract(self, task):
             if queue:
@@ -4940,11 +5080,11 @@ def test_offset_past_the_end_is_reported_not_crashed(registry_paging):
         ({"offset": None}, 0),
     ],
 )
-def test_bad_offsets_fall_back_to_the_start(registry_paging, raw, expected):
+def test_bad_offsets_are_rejected_at_shared_schema_gate(registry_paging, raw, expected):
     reg, vi_path, _ = registry_paging
-    page = reg.execute("read_vi_section", dict(raw, vi_path=str(vi_path)))
-
-    assert page["offset"] == expected
+    # No implicit coercion may hide malformed model arguments at execution.
+    with pytest.raises(ValueError, match='Invalid argument: offset'):
+        reg.execute("read_vi_section", dict(raw, vi_path=str(vi_path)))
 
 
 def test_max_chars_is_clamped(registry_paging):
@@ -5164,7 +5304,7 @@ def test_recursive_logic_tree_autobuild_is_gated_by_permission_and_root(
     assert len(calls) == 2
 
 
-def test_recursive_logic_tree_retries_child_after_com_timeout(tmp_path):
+def test_recursive_logic_tree_stops_child_after_nonretryable_com_timeout(tmp_path):
     main, child = _write_vis(tmp_path, ["Main.vi", "Child.vi"])
     registry = _registry(VI_PERMISSION_FULL, tmp_path / "out")
     calls = []
@@ -5203,17 +5343,24 @@ def test_recursive_logic_tree_retries_child_after_com_timeout(tmp_path):
         tree = registry._build_logic_tree(main, result, FakeAgent())
 
     assert tree is not None
-    assert calls == ["Child.vi", "Child.vi"]
-    assert len(restarts) == 1
-    assert "COM_TIMEOUT" in restarts[0]
+    assert calls == ["Child.vi"]
+    assert child_attempts == 1
+    assert restarts == []
     assert tree["logic_tree_stats"] == {
         "total": 2,
-        "succeeded": 2,
+        "succeeded": 1,
         "degraded": 0,
-        "failed": 0,
+        "failed": 1,
         "skipped": 0,
         "truncated_reason": "",
     }
+    nodes = json.loads(Path(tree["logic_tree_file"]).read_text(encoding="utf-8"))["nodes_by_path"]
+    child_node = next(node for node in nodes.values() if node["vi_name"] == "Child")
+    assert child_node["status"] == "failed"
+    assert child_node["skipped_reason"] == "extraction_failed"
+    assert child_node["extraction_diagnostics"][0]["code"] == "COM_TIMEOUT"
+    assert child_node["extraction_diagnostics"][0]["retryable"] is False
+    assert child_node["extraction_diagnostics"][0]["session_valid"] is False
 
 
 def test_build_logic_tree_caches_child_extractions_and_writes_records(tmp_path):
@@ -5263,7 +5410,7 @@ def test_build_logic_tree_caches_child_extractions_and_writes_records(tmp_path):
     assert section["section_text"].startswith("child_needle")
 
 
-def test_recursive_logic_tree_skips_timeouts_after_restart_budget(tmp_path, monkeypatch):
+def test_recursive_logic_tree_skips_poisoned_session_even_with_restart_budget(tmp_path, monkeypatch):
     main, timeout_a, timeout_b, good = _write_vis(
         tmp_path,
         ["Main.vi", "Timeout A.vi", "Timeout B.vi", "Good.vi"],
@@ -5305,18 +5452,27 @@ def test_recursive_logic_tree_skips_timeouts_after_restart_budget(tmp_path, monk
         tree = registry._build_logic_tree(main, result, FakeAgent())
 
     assert tree is not None
-    assert calls.count("Timeout A.vi") == 2
-    assert calls.count("Timeout B.vi") == 1
-    assert calls.count("Good.vi") == 1
-    assert len(restarts) == 1
+    assert calls == ["Timeout A.vi"]
+    assert restarts == []
     assert tree["logic_tree_stats"] == {
         "total": 4,
-        "succeeded": 2,
+        "succeeded": 1,
         "degraded": 0,
-        "failed": 0,
+        "failed": 1,
         "skipped": 2,
         "truncated_reason": "",
     }
+    nodes = json.loads(Path(tree["logic_tree_file"]).read_text(encoding="utf-8"))["nodes_by_path"]
+    by_name = {node["vi_name"]: node for node in nodes.values()}
+    assert by_name["Timeout A"]["status"] == "failed"
+    assert by_name["Timeout A"]["extraction_diagnostics"][0]["code"] == "COM_TIMEOUT"
+    for name in ("Timeout B", "Good"):
+        assert by_name[name]["status"] == "skipped"
+        assert by_name[name]["skipped_reason"] == "session_unhealthy"
+        diagnostic = by_name[name]["extraction_diagnostics"][0]
+        assert diagnostic["code"] == "LV_SESSION_UNHEALTHY"
+        assert diagnostic["details"]["stage"] == "session_gate"
+        assert diagnostic["details"]["previous_code"] == "COM_TIMEOUT"
 
 
 def test_unparsed_subvis_are_reported_after_the_parent_is_read(registry):
@@ -5767,3 +5923,21 @@ def test_batch_prompts_forbid_status_misreporting():
     assert "不得改判" in src
     assert "succeeded/degraded_files/failed" in src
 
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_io(monkeypatch, tmp_path):
+    """No test may use user settings, credentials, or a real model endpoint."""
+    class Store:
+        def get_api_key(self, *args, **kwargs):
+            return ''
+        def set_api_key(self, *args, **kwargs):
+            pass
+    for module in ('lv_trans.llm.secrets', 'lv_trans.llm.model_settings',
+                   'lv_trans.desktop_client'):
+        monkeypatch.setattr(module + '.get_secret_store', lambda: Store())
+    for module in ('lv_trans.llm.model_settings', 'lv_trans.desktop_client'):
+        monkeypatch.setattr(module + '.app_data_dir', lambda: tmp_path / 'settings')
+    def deny_network(*args, **kwargs):
+        raise AssertionError('Real network access forbidden in offline tests')
+    monkeypatch.setattr('urllib.request.urlopen', deny_network)

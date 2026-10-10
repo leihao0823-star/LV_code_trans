@@ -102,6 +102,31 @@ def test_config_summary_whitelist_and_credential_guard(runs, conversation):
     assert error.value.code == WorkbenchErrorCode.invalid_argument
 
 
+def test_acceptance_run_user_and_association_are_atomic(store, runs, conversation):
+    from lv_trans.workbench.models import MAX_MESSAGE_PAYLOAD_BYTES
+    request = CreateRunInput(conversation_id=conversation.id, idempotency_key="accepted", request_digest="explicit")
+    with pytest.raises(WorkbenchError):
+        runs.create_run(request, user_text="x" * (MAX_MESSAGE_PAYLOAD_BYTES + 1))
+    assert store.execute(lambda conn: [conn.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                                      for table in ("runs", "messages", "run_events", "run_acceptances")]) == [0, 0, 0, 0]
+    first = runs.create_run(request, user_text="hello")
+    second = runs.create_run(request, user_text="ignored-on-retry")
+    assert first.created and not second.created
+    assert first.record.request_id == second.record.request_id
+    assert store.execute(lambda conn: [conn.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                                      for table in ("runs", "messages", "run_events", "run_acceptances")]) == [1, 1, 1, 1]
+    assert store.execute(lambda conn: conn.execute("SELECT m.payload_json FROM messages m JOIN run_acceptances a ON a.user_message_id=m.id WHERE a.request_id=?", (first.record.request_id,)).fetchone()[0]) == '{"role":"user","content":"hello"}'
+
+
+def test_safe_config_summary_drops_private_nested_material():
+    from lv_trans.workbench.runs import filter_config_summary
+    summary = filter_config_summary({"agent_mode": "plan", "effective_config_digest": "hash",
+        "supplemental_prompt": "PRIVATE PROMPT", "base_url": "PRIVATE URL", "approved_paths": ["PRIVATE PATH"],
+        "skill_versions": [{"id": "vi-inspection", "version": "1", "digest": "hash", "content": "PRIVATE SKILL"}]})
+    assert summary == {"agent_mode": "plan", "effective_config_digest": "hash",
+                       "skill_versions": [{"id": "vi-inspection", "version": "1", "digest": "hash"}]}
+
+
 def test_one_active_run_per_conversation(runs, conversation):
     _create(runs, conversation, key="a")
     with pytest.raises(WorkbenchError) as error:
@@ -131,6 +156,25 @@ def test_create_run_requires_existing_conversation(runs):
     with pytest.raises(WorkbenchError) as error:
         _create(runs, Missing())
     assert error.value.code == WorkbenchErrorCode.conversation_not_found
+
+
+def test_batch_active_summaries_and_exact_key_lookup(store, runs, conversation):
+    other = ConversationRepository(store).create("other")
+    first = _create(runs, conversation, key="same-key")
+    second = _create(runs, other, key="same-key")
+    summaries = runs.active_run_summaries([conversation.id, other.id, "missing"])
+    assert summaries == {
+        conversation.id: {"request_id": first.record.request_id, "status": "preparing", "phase": "", "last_sequence": 1},
+        other.id: {"request_id": second.record.request_id, "status": "preparing", "phase": "", "last_sequence": 1},
+    }
+    assert runs.active_run_summaries([]) == {}
+    assert runs.get_run_by_idempotency_key(conversation.id, "same-key") == first.record
+    assert runs.get_run_by_idempotency_key(other.id, "same-key") == second.record
+    assert runs.get_run_by_idempotency_key("missing", "same-key") is None
+    assert runs.get_run_by_idempotency_key(conversation.id, "unknown") is None
+    runs.set_status(first.record.request_id, RunStatus.failed)
+    assert set(runs.active_run_summaries([conversation.id, other.id])) == {other.id}
+    assert runs.get_run_by_idempotency_key(conversation.id, "same-key").status == "failed"
 
 
 # -- transition table -------------------------------------------------------------

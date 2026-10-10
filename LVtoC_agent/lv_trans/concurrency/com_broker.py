@@ -7,6 +7,7 @@ used by ordinary request and parser threads.
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -60,6 +61,16 @@ class ComExtractionBroker:
         self._failed = 0
         self._active = 0
         self._max_active = 0
+
+    @property
+    def session_valid(self) -> bool:
+        with self._lock:
+            return self._client is None or bool(getattr(self._client, "session_valid", True))
+
+    @property
+    def allow_process_restart(self) -> bool:
+        with self._lock:
+            return bool(getattr(self._client, "allow_process_restart", False))
 
     def start(self) -> "ComExtractionBroker":
         with self._lock:
@@ -256,7 +267,9 @@ class ComExtractionBroker:
                 self._queue.put(_STOP)
                 thread = self._thread
         if wait and thread is not None and thread is not threading.current_thread():
-            thread.join()
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                logging.getLogger(__name__).warning("COM broker remains active after bounded close; no replacement owner")
 
     def stats(self) -> ComBrokerStats:
         with self._lock:
@@ -404,6 +417,14 @@ class BrokeredAdvisorClient:
     def __init__(self, broker: ComExtractionBroker):
         self._broker = broker
         self._cancel_event: Any = threading.Event()
+
+    @property
+    def session_valid(self) -> bool:
+        return self._broker.session_valid
+
+    @property
+    def allow_process_restart(self) -> bool:
+        return self._broker.allow_process_restart
 
     @property
     def cancel_requested(self) -> bool:

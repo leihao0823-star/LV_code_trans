@@ -11,6 +11,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..ir.type_codec import type_from_dict, type_from_dtype, type_to_dict
+from ..ir.types import LvType
+
 
 def rewrite_renamed_references(code: str, renamed: dict[str, str]) -> str:
     """按改名映射重写代码中的标识符引用（整词匹配，Mode 不会误伤 Mode_2）。"""
@@ -33,6 +36,11 @@ class ParamSignature:
     type_name: str = "ANY"
     default_value: Any = None
     is_indicator: bool = False  # True=输出指示器；False=输入控件
+    type_details: dict | None = None
+
+    @property
+    def lv_type(self) -> LvType:
+        return type_from_dict(self.type_details) if self.type_details is not None else type_from_dtype(self.type_name)
 
 
 @dataclass
@@ -45,6 +53,10 @@ class SubVISignature:
     returns: list[ParamSignature] = field(default_factory=list)
     enums: dict[str, dict[str, int]] = field(default_factory=dict)  # 该 VI 局部枚举快照
     clusters: dict[str, dict[str, str]] = field(default_factory=dict)  # 字段名 → 类型名
+    declaration_status: str = "inferred"
+    output_slots: dict[str, int] = field(default_factory=dict)
+    signature_schema: int = 2
+    target_abis: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -91,13 +103,17 @@ class SDKLibrary:
         key = str(Path(path).resolve()).lower()
         # Prefer the resolved-path entry written by add_converted_vi (codegen order).
         hit = self.subvi_signatures.get(key)
-        if hit is not None and (hit.params or hit.returns):
+        if hit is not None and (hit.params or hit.returns or hit.declaration_status == "declared"):
             return hit
         stem = Path(path).stem.lower()
         matches: list[SubVISignature] = []
         for k, sig in self.subvi_signatures.items():
             if k.lower() == key or Path(k).stem.lower() == stem:
+                if sig.declaration_status == "declared" and str(Path(sig.path).resolve()).lower() != key:
+                    continue
                 matches.append(sig)
+        if len({str(Path(sig.path).resolve()).lower() for sig in matches}) > 1:
+            return None
         if matches:
             # Prefer non-empty params (converted VI) over COM/inferred placeholders.
             matches.sort(
@@ -105,17 +121,29 @@ class SDKLibrary:
                 reverse=True,
             )
             return matches[0]
-        ir = self.converted_functions.get(key) or self.converted_functions.get(path)
-        if ir is None:
-            # Keys restored from disk may be file stems rather than full paths.
-            stem_norm = stem.replace(" ", "_")
-            for k, cand in self.converted_functions.items():
-                if Path(k).stem.lower().replace(" ", "_") == stem_norm:
-                    ir = cand
-                    break
-        if ir:
+        ir = self.get_converted_function(path)
+        if ir is not None:
             return self._ir_to_signature(path, ir)
         return None
+
+    def get_converted_function(self, path: str) -> dict[str, Any] | None:
+        """Resolve exact identity first; stem fallback is legacy and unambiguous only."""
+        key = str(Path(path).resolve()).lower()
+        for candidate in (key, path):
+            if candidate in self.converted_functions:
+                return self.converted_functions[candidate]
+        stem = Path(path).stem.lower().replace(" ", "_")
+        matches = []
+        for candidate, metadata in self.converted_functions.items():
+            candidate_key = str(Path(candidate).resolve()).lower()
+            if candidate_key == key:
+                return metadata
+            if Path(candidate).stem.lower().replace(" ", "_") != stem:
+                continue
+            if metadata.get("interface_status") in ("declared", "failed"):
+                continue
+            matches.append(metadata)
+        return matches[0] if len(matches) == 1 else None
 
     def get_or_create_enum(self, label: str, names: list[str], values: list[int]) -> str:
         """内容相同则复用已有枚举名；否则 sanitize 后去重命名，保证稳定标识符。"""
@@ -154,7 +182,7 @@ class SDKLibrary:
         sig = self._ir_to_signature(path, ir)
         # Never clobber a richer signature with an empty IR-derived one.
         existing = self.subvi_signatures.get(key)
-        if sig.params or sig.returns or existing is None:
+        if sig.params or sig.returns or sig.declaration_status == "declared" or existing is None:
             self.subvi_signatures[key] = sig
         elif existing is not None:
             self.subvi_signatures[key] = existing
@@ -382,6 +410,10 @@ class SDKLibrary:
                     returns=[ParamSignature(**p) for p in v.get("returns", [])],
                     enums=v.get("enums", {}),
                     clusters=v.get("clusters", {}),
+                    declaration_status=v.get("declaration_status", "inferred"),
+                    output_slots=v.get("output_slots", {}),
+                    signature_schema=v.get("signature_schema", 1),
+                    target_abis=v.get("target_abis", {}),
                 )
         if (root / "enums.json").exists():
             sdk.enums = json.loads((root / "enums.json").read_text(encoding="utf-8"))
@@ -453,6 +485,26 @@ class SDKLibrary:
     @staticmethod
     def _ir_to_signature(path: str, ir: dict[str, Any]) -> SubVISignature:
         """从已转换 IR 反推签名；lookup 命中 converted_functions 但无独立签名表时用。"""
-        params = [ParamSignature(name=p.get("name", ""), type_name=p.get("type", "ANY")) for p in ir.get("params", [])]
-        returns = [ParamSignature(name=r.get("name", ""), is_indicator=True) for r in ir.get("returns", [])]
-        return SubVISignature(path=path, params=params, returns=returns)
+        inputs = ir.get("params")
+        outputs = ir.get("returns")
+        if inputs is None:
+            inputs = [t for t in ir.get("terminals", []) if t.get("direction") in ("input", "input_output")]
+        if outputs is None:
+            outputs = [t for t in ir.get("terminals", []) if t.get("direction") in ("output", "input_output")]
+
+        def parameter(item, indicator=False):
+            details = item.get("type_details")
+            if details is not None:
+                details = type_to_dict(type_from_dict(details))
+            return ParamSignature(
+                name=item.get("name", ""), label=item.get("label", item.get("name", "")),
+                type_name=item.get("type", "ANY"), is_indicator=indicator,
+                default_value=item.get("default"), type_details=details,
+            )
+
+        return SubVISignature(
+            path=path, params=[parameter(p) for p in inputs],
+            returns=[parameter(r, True) for r in outputs],
+            declaration_status=ir.get("interface_status", "inferred"),
+            output_slots=ir.get("output_slots", {}), target_abis=ir.get("target_abis", {}),
+        )

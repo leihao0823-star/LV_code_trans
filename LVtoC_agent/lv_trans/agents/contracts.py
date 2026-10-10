@@ -169,6 +169,7 @@ class ViCallNode(JsonContract):
     source_fingerprint: dict[str, Any] = field(default_factory=dict)
     extraction_record: ArtifactRef | None = None
     extraction_status: str = AgentStatus.PENDING.value
+    extraction_diagnostics: list[dict[str, Any]] = field(default_factory=list)
     parse_status: str = AgentStatus.PENDING.value
     analysis_status: str = AgentStatus.PENDING.value
     conversion_status: dict[str, str] = field(default_factory=dict)

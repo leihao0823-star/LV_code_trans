@@ -48,6 +48,19 @@ def test_create_and_get_roundtrip(repository):
     assert state.approved_vi_paths == ()
 
 
+def test_acceptance_echo_uses_authoritative_association_with_legacy_fallback(repository, store):
+    conversation = repository.create()
+    runs = RunRepository(store)
+    accepted = runs.create_run(CreateRunInput(conversation_id=conversation.id, idempotency_key="new", request_digest="d"), user_text="accepted")
+    original = repository.get_user_message(conversation.id, accepted.record.request_id)
+    repository.append_message(conversation.id, request_id=accepted.record.request_id,
+        role=MessageRole.user, kind=MessageKind.message, body={"content": "duplicate"})
+    assert repository.get_user_message(conversation.id, accepted.record.request_id).id == original.id
+    legacy = repository.append_message(conversation.id, request_id="historical", role=MessageRole.user,
+        kind=MessageKind.message, body={"content": "legacy user"})
+    assert repository.get_user_message(conversation.id, "historical").id == legacy.id
+
+
 def test_rename_cas_success_and_stale_revision(repository):
     summary = repository.create()
     renamed = repository.rename(summary.id, "新标题", summary.revision)
@@ -235,6 +248,75 @@ def test_append_message_rejects_oversized_payload(repository):
             body={"content": "x" * (512 * 1024 + 1)},
         )
     assert error.value.code == WorkbenchErrorCode.invalid_argument
+
+
+@pytest.mark.parametrize("count", [0, 199, 200, 201, 401])
+def test_latest_before_pages_ascending_and_complete(repository, count):
+    conversation = repository.create()
+    for index in range(count):
+        repository.append_message(
+            conversation.id, request_id="r", role=MessageRole.user,
+            kind=MessageKind.message, body={"content": str(index)},
+        )
+    records, after, before = repository.list_message_page(conversation.id, latest=True)
+    assert after is None
+    assert [item.ordinal for item in records] == list(range(max(1, count - 199), count + 1))
+    assert before == (count - 199 if count > 200 else None)
+    seen = list(records)
+    while before is not None:
+        page, after, before = repository.list_message_page(
+            conversation.id, before_ordinal=before
+        )
+        assert after is None
+        assert [item.ordinal for item in page] == sorted(item.ordinal for item in page)
+        seen = page + seen
+    assert [item.ordinal for item in seen] == list(range(1, count + 1))
+    assert len({item.id for item in seen}) == count
+    forward, cursor, previous = repository.list_message_page(conversation.id)
+    assert [item.ordinal for item in forward] == list(range(1, min(count, 200) + 1))
+    assert cursor == (200 if count >= 200 else None)
+    assert previous is None
+
+
+@pytest.mark.parametrize("options", [
+    {"latest": True, "after_ordinal": 0},
+    {"before_ordinal": 2, "after_ordinal": 0},
+    {"latest": True, "before_ordinal": 2},
+    {"before_ordinal": 0},
+    {"after_ordinal": -1},
+])
+def test_message_page_rejects_incompatible_cursors(repository, options):
+    conversation = repository.create()
+    with pytest.raises(WorkbenchError) as error:
+        repository.list_message_page(conversation.id, **options)
+    assert error.value.code is WorkbenchErrorCode.invalid_argument
+
+
+def test_backwards_page_anchor_stays_stable_on_concurrent_append(repository):
+    conversation = repository.create()
+    for index in range(6):
+        repository.append_message(
+            conversation.id, request_id="r", role=MessageRole.user,
+            kind=MessageKind.message, body={"content": str(index)},
+        )
+    tail, _, anchor = repository.list_message_page(conversation.id, latest=True, limit=3)
+    repository.append_message(
+        conversation.id, request_id="new", role=MessageRole.user,
+        kind=MessageKind.message, body={"content": "new"},
+    )
+    older, _, anchor = repository.list_message_page(conversation.id, before_ordinal=anchor, limit=3)
+    assert [item.ordinal for item in older + tail] == list(range(1, 7))
+    assert anchor is None
+
+
+@pytest.mark.parametrize("options", [{}, {"latest": True}, {"before_ordinal": 4}])
+def test_message_page_requires_visible_conversation(repository, options):
+    conversation = repository.create()
+    repository.delete(conversation.id, conversation.revision)
+    for conversation_id in (conversation.id, "missing"):
+        with pytest.raises(WorkbenchError) as error:
+            repository.list_message_page(conversation_id, **options)
+        assert error.value.code is WorkbenchErrorCode.conversation_not_found
 
 
 def test_append_message_missing_conversation(repository):

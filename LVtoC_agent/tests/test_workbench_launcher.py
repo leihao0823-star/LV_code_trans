@@ -59,6 +59,18 @@ from lv_trans.workbench.service import (
 )
 from workbench_api_support import FakeScheduler, ScriptedClient
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_secret_lookup(tmp_path, monkeypatch):
+    from lv_trans import desktop_client
+    from lv_trans.llm import model_settings, secrets
+    monkeypatch.setenv("APPDATA", str(tmp_path / "isolated-appdata"))
+    def forbidden():
+        pytest.fail("workbench must not access a global secret store")
+    for module in (desktop_client, model_settings, secrets):
+        monkeypatch.setattr(module, "get_secret_store", forbidden)
+    monkeypatch.setattr(model_settings, "app_data_dir", lambda: tmp_path / "isolated-model-settings")
+
+
 START_TIMEOUT = 20.0
 JOIN_TIMEOUT = 25.0
 
@@ -174,7 +186,7 @@ def test_project_model_request_tool_memory_role_defaults_to_system():
 
 
 class MemoryWritingClient:
-    """第一轮把工具记忆写进消息列表（模拟 client upsert 行为）。"""
+    """Explicit versioned memory outputs; input history is never an output channel."""
 
     def __init__(self):
         self.memory_entries = [
@@ -193,8 +205,9 @@ class MemoryWritingClient:
     def agent_stream(
         self, messages, stop_event, tool_registry, on_tool=None, on_reasoning=None
     ):
-        for entry in self.memory_entries:
-            messages.append(dict(entry))
+        from lv_trans.agent.contracts import RunMemoryUpdate
+        self.memory_updates = tuple(RunMemoryUpdate(entry["memory_key"], 1, entry)
+                                    for entry in self.memory_entries)
         self.calls.append([dict(item) for item in messages])
         for chunk in ("完成",):
             if stop_event.is_set():
@@ -252,6 +265,132 @@ def test_send_message_projects_full_history_beyond_page_limit(tmp_path):
         assert projected[-1] == {"role": "user", "content": "新一轮"}
         assert projected[0]["content"] == "历史 0"
     finally:
+        service.close()
+
+
+class OfflineProviderResponse:
+    def __init__(self, message=None, *, streaming=False):
+        self.headers = {"Content-Type": "text/event-stream" if streaming else "application/json"}
+        self.body = json.dumps({"choices": [{"message": message or {}, "finish_reason": "stop"}]}).encode("utf-8")
+        self.closed = threading.Event()
+        self.reading = threading.Event()
+    def read(self):
+        return self.body
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.close()
+    def close(self):
+        self.closed.set()
+    def __iter__(self):
+        self.reading.set()
+        assert self.closed.wait(5), "blocked fake transport was not closed"
+        return
+        yield b""
+
+
+def _real_production_service(tmp_path):
+    from lv_trans.workbench.production import make_client_factory
+    class Secrets:
+        def load(self, identity):
+            return "test-only-key"
+        def save(self, identity, value):
+            pass
+        def clear(self, identity):
+            pass
+    secrets = Secrets()
+    scheduler = FakeScheduler()
+    cell = {}
+    service = WorkbenchService.open(tmp_path / "production.db", launch_session="offline-production",
+        client_factory=make_client_factory(settings_reader=lambda: pytest.fail("settings re-read"), secret_store=secrets),
+        registry_factory=lambda: WorkbenchToolRegistry(com_broker=object(),
+            conversations=cell["service"].conversations, output_root=tmp_path / "outputs"),
+        scheduler_factory=lambda: scheduler, secret_store=secrets)
+    cell["service"] = service
+    return service, scheduler
+
+
+def test_real_production_client_two_turn_memory_and_frozen_identity(tmp_path, monkeypatch):
+    from lv_trans import desktop_tools
+    monkeypatch.setattr(desktop_tools, "log_event", lambda *args, **kwargs: None)
+    vi = tmp_path / "approved.vi"
+    vi.write_bytes(b"offline VI")
+    monkeypatch.setattr(WorkbenchToolRegistry, "_inspect_vi", lambda *args, **kwargs: {
+        "tool": "inspect_vi", "ok": True, "vi_path": str(vi), "pseudo_code": "value = 1", "subvi_paths": [], "errors": []})
+    def tool(call):
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": call, "type": "function",
+            "function": {"name": "inspect_vi", "arguments": json.dumps({"vi_path": str(vi)})}}]}
+    responses = iter([OfflineProviderResponse(tool("one")), OfflineProviderResponse({"role": "assistant", "content": "Grounded one"}),
+                      OfflineProviderResponse(tool("two")), OfflineProviderResponse({"role": "assistant", "content": "Grounded two"})])
+    calls = []
+    def opener(request, **kwargs):
+        calls.append(json.loads(request.data.decode("utf-8")))
+        return next(responses)
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    service, scheduler = _real_production_service(tmp_path)
+    try:
+        conversation = service.create_conversation()
+        from dataclasses import replace
+        state = service.get_conversation_state(conversation.id)
+        service.save_conversation_state(conversation.id, state.revision,
+            replace(state, agent_mode="plan", approved_vi_paths=(str(vi),)))
+        service.conversations.append_message(conversation.id, request_id="", role=MessageRole.user,
+            kind=MessageKind.message, body={"content": "本地文件：" + json.dumps(str(vi))})
+        first = service.send_message(conversation.id, "检查批准材料结构", skill_ids=["vi-inspection"])
+        execution = service.get_execution(first.request_id)
+        assert execution.client.run_configuration.digest == first.config_summary["effective_config_digest"]
+        scheduler.run_next()
+        assert service.get_run(conversation.id, first.request_id).status == "completed", execution.client.termination
+        memories = [m for m in service.list_messages(conversation.id) if m.kind == "tool_memory"]
+        assert len(memories) == 1 and memories[0].payload["memory_version"] == 1
+        assert memories[0].payload["local_path"] == str(vi), memories[0].payload
+        service.send_message(conversation.id, "核对批准材料结构", skill_ids=["vi-inspection"])
+        scheduler.run_next()
+        memories = [m for m in service.list_messages(conversation.id) if m.kind == "tool_memory"]
+        assert [m.payload["memory_version"] for m in memories] == [1, 2]
+        assert memories[0].payload["memory_key"] == memories[1].payload["memory_key"]
+        assert all(not tool["function"]["name"].startswith("convert") for request in calls for tool in request.get("tools", []))
+        projected = project_model_request(service.list_messages(conversation.id), "next")
+        assert [m["memory_version"] for m in projected if m.get("kind") == "tool_memory"] == [2]
+    finally:
+        service.close()
+
+
+def test_real_production_client_budget_exhaustion_is_traced_terminal(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("context budget must fail before HTTP")
+    monkeypatch.setattr("urllib.request.urlopen", forbidden)
+    service, scheduler = _real_production_service(tmp_path)
+    try:
+        conversation = service.create_conversation()
+        service.update_settings("agent", 0, {"context_budget_chars": 16000})
+        record = service.send_message(conversation.id, "x" * 20000)
+        scheduler.run_next()
+        terminal = service.get_run(conversation.id, record.request_id)
+        assert terminal.status == "failed"
+        assert "[context_budget]" in terminal.projection["error"]
+        assert len([e for e in service.get_run_events(conversation.id, record.request_id) if e.type.value == "run.terminal"]) == 1
+    finally:
+        service.close()
+
+
+def test_real_production_cancel_closes_active_sse_without_force(tmp_path, monkeypatch):
+    response = OfflineProviderResponse(streaming=True)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: response)
+    service, scheduler = _real_production_service(tmp_path)
+    try:
+        conversation = service.create_conversation()
+        record = service.send_message(conversation.id, "hello")
+        worker = scheduler.run_next_async()
+        assert response.reading.wait(5)
+        service.cancel_run(conversation.id, record.request_id)
+        worker.join(5)
+        assert response.closed.is_set() and not worker.is_alive()
+        terminal = service.get_run(conversation.id, record.request_id)
+        assert terminal.status == "canceled"
+        assert not any(e.type.value == "run.force_cancel_requested" for e in service.get_run_events(conversation.id, record.request_id))
+    finally:
+        response.close()
         service.close()
 
 
@@ -490,7 +629,9 @@ def _registry_with_state(state):
     )
 
 
-def test_registry_attach_context_freezes_policy():
+@pytest.mark.parametrize("mode", ["auto", "plan", "edit", "manual"])
+def test_registry_attach_context_freezes_policy(mode):
+    from lv_trans.agent.config import EffectiveRunConfig
     state = ConversationState(
         conversation_id="c1", revision=1, approved_vi_paths=(r"D:\proj\A.vi",)
     )
@@ -498,17 +639,19 @@ def test_registry_attach_context_freezes_policy():
     execution = SimpleNamespace(
         context=SimpleNamespace(conversation_id="c1"),
         config_summary={"action": "convert"},
+        run_configuration=EffectiveRunConfig(agent_mode=mode, approved_paths=state.approved_vi_paths),
         request_approval=None,
     )
     registry.attach_context(execution)
     assert registry.permission_mode == state.vi_permission_mode
     assert registry._approved_vi_paths == {_path_key(Path(r"D:\proj\A.vi"))}
     assert registry._approved_vi_folders == set()
-    # convert 显式动作 → 本轮 edit 模式；未指定动作保持默认 AUTO
-    assert registry.action_policy.mode is AgentMode.EDIT
+    # An explicit conversion action can never override the captured mode.
+    assert registry.action_policy.mode is AgentMode(mode)
 
 
 def test_registry_bridge_approval_relays_summary_and_result():
+    from lv_trans.agent.config import EffectiveRunConfig
     registry = _registry_with_state(
         ConversationState(conversation_id="c1", revision=1)
     )
@@ -522,6 +665,7 @@ def test_registry_bridge_approval_relays_summary_and_result():
         SimpleNamespace(
             context=SimpleNamespace(conversation_id="c1"),
             config_summary={},
+            run_configuration=EffectiveRunConfig(),
             request_approval=approver,
         )
     )
@@ -1110,15 +1254,27 @@ def test_console_and_all_bat_branches_share_launcher():
     assert len(probes) == 3
     for line in probes:
         assert all(name in line for name in ("pythoncom", "win32com.client", "fastapi", "uvicorn"))
-        assert "-32" in line or "struct.calcsize('P') == 4" in line
-    branches = [line.strip() for line in bat.splitlines() if " -B " in line]
+        assert "struct.calcsize('P') * 8 == %LV_TRANS_LABVIEW_BITNESS%" in line
+        assert " -B -c " in line
+    branches = [line.strip() for line in bat.splitlines() if " -B scripts\\run_desktop_agent.py" in line]
     assert branches == [
         '".venv\\Scripts\\python.exe" -B scripts\\run_desktop_agent.py',
-        'py -%%V-32 -B scripts\\run_desktop_agent.py',
+        'py -%%V-%LV_TRANS_LABVIEW_BITNESS% -B scripts\\run_desktop_agent.py',
         'python -B scripts\\run_desktop_agent.py',
     ]
     assert bat.count("goto :finish") == 3
     assert "tkinter" not in bat.lower()
+
+
+def test_contract_export_uses_project_venv_without_bytecode():
+    root = Path(__file__).resolve().parents[1]
+    package = json.loads((root / "web" / "package.json").read_text(encoding="utf-8"))
+    command = package["scripts"]["contracts:openapi"]
+    assert command == (
+        "cd .. && .venv\\Scripts\\python.exe -B "
+        "-m lv_trans.workbench.api.export_schema --out web/openapi.workbench.json"
+    )
+    assert "py -" not in command
 
 
 @pytest.mark.parametrize("code", [0, 2, 3, 4])

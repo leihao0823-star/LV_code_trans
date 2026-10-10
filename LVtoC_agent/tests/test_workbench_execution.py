@@ -226,6 +226,250 @@ def _events_of(harness, conversation_id, request_id):
 # -- 基本执行流 ------------------------------------------------------------------
 
 
+def test_queued_snapshot_and_idempotency_ignore_later_global_changes(tmp_path):
+    from dataclasses import replace
+    harness = _Harness(tmp_path)
+    seen = []
+    def factory(configuration):
+        seen.append(configuration)
+        return ScriptedClient()
+    harness.configure(factory)
+    conversation = harness.new_conversation()
+    try:
+        first = harness.send(conversation.id, "inspect", idempotency_key="same", skill_ids=["vi-inspection"],
+                             config_summary={"provider": "GLM", "chat_revision": 0})
+        before = first.config_summary["effective_config_digest"]
+        harness.service.update_settings("chat", 0, {"provider": "DeepSeek"})
+        harness.service.update_settings("agent", 0, {"supplemental_prompt": "changed", "enabled_skill_ids": []})
+        state = harness.service.get_conversation_state(conversation.id)
+        harness.service.save_conversation_state(conversation.id, state.revision, replace(state, agent_mode="manual"))
+        retry = harness.send(conversation.id, "inspect", idempotency_key="same", skill_ids=["vi-inspection"],
+                             config_summary={"provider": "DeepSeek", "chat_revision": 1})
+        assert retry.request_id == first.request_id and len(seen) == 1
+        assert retry.config_summary["effective_config_digest"] == before
+        assert seen[0].agent_mode == "auto" and seen[0].chat_fields["provider"] == "GLM"
+        assert seen[0].agent_fields["supplemental_prompt"] == ""
+        assert len(harness.service.list_messages(conversation.id)) == 1
+        with pytest.raises(WorkbenchError) as error:
+            harness.send(conversation.id, "different", idempotency_key="same", skill_ids=["vi-inspection"])
+        assert error.value.code.value == "idempotency_conflict"
+        harness.scheduler.run_next()
+    finally:
+        harness.close()
+
+
+def test_cancel_during_initialization_is_terminal_and_not_queued(tmp_path):
+    harness = _Harness(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    client = ScriptedClient()
+    canceled = []
+    client.cancel = lambda: canceled.append(True)
+    def factory(configuration):
+        entered.set()
+        assert release.wait(5)
+        return client
+    harness.configure(factory)
+    conversation = harness.new_conversation()
+    accepted, errors = [], []
+    def submit():
+        try:
+            accepted.append(harness.send(conversation.id, idempotency_key="initializing"))
+        except Exception as error:
+            errors.append(error)
+    thread = threading.Thread(target=submit)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        record = harness.service.get_run_by_idempotency_key(conversation.id, "initializing")
+        harness.service.cancel_run(conversation.id, record.request_id)
+        release.set()
+        thread.join(5)
+        assert not errors and accepted[0].status == "canceled"
+        assert canceled and not harness.scheduler.pending()
+        assert len(harness.service.list_messages(conversation.id)) == 1
+    finally:
+        release.set()
+        thread.join(5)
+        harness.close()
+
+
+def test_transport_exception_after_cancel_finishes_canceled_not_stuck(tmp_path):
+    harness = _Harness(tmp_path)
+    entered, closed = threading.Event(), threading.Event()
+    class BrokenStreamClient(ScriptedClient):
+        def cancel(self):
+            closed.set()
+        def agent_stream(self, messages, stop_event, tool_registry, **kwargs):
+            entered.set()
+            assert closed.wait(5)
+            raise ConnectionResetError("fake transport closed")
+            yield ""
+    harness.configure(lambda: BrokenStreamClient())
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id)
+        worker = harness.scheduler.run_next_async()
+        assert entered.wait(5)
+        harness.service.cancel_run(conversation.id, record.request_id)
+        worker.join(5)
+        assert not worker.is_alive()
+        assert harness.service.get_run(conversation.id, record.request_id).status == "canceled"
+        assert _events_of(harness, conversation.id, record.request_id).count(EventType.run_terminal) == 1
+    finally:
+        closed.set()
+        harness.close()
+
+
+def test_cancel_closes_generator_before_final_memory_capture(tmp_path):
+    from lv_trans.agent.contracts import RunMemoryUpdate
+    harness = _Harness(tmp_path)
+    class ClosingClient(ScriptedClient):
+        memory_updates = ()
+        def agent_stream(self, messages, stop_event, tool_registry, **kwargs):
+            try:
+                stop_event.set()
+                yield "canceled chunk"
+            finally:
+                self.memory_updates = (RunMemoryUpdate("finally", 1, {"content": "finalized"}),)
+    harness.configure(lambda: ClosingClient())
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id)
+        harness.scheduler.run_next()
+        assert harness.service.get_run(conversation.id, record.request_id).status == "canceled"
+        memory = [m for m in harness.service.list_messages(conversation.id) if m.kind == "tool_memory"]
+        assert len(memory) == 1 and memory[0].payload["memory_key"] == "finally"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("reason,status", [("completed", "completed"), ("cancelled", "canceled"),
+    ("failed", "failed"), ("deadline", "failed"), ("round_budget", "failed"),
+    ("tool_budget", "failed"), ("context_budget", "failed")])
+def test_runtime_termination_reason_is_terminal_and_detail_is_private(tmp_path, reason, status):
+    from lv_trans.agent.contracts import TurnTermination, TerminationReason
+    harness = _Harness(tmp_path)
+    client = ScriptedClient(chunks=("partial synthesis",))
+    client.termination = TurnTermination(TerminationReason(reason), "PRIVATE provider detail secret-path")
+    harness.configure(lambda: client)
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id)
+        harness.scheduler.run_next()
+        record = harness.service.get_run(conversation.id, record.request_id)
+        assert record.status == status
+        if status == "failed":
+            assert "[{}]".format(reason) in record.projection["error"]
+        assert "PRIVATE" not in repr(record.projection)
+        terminal = [e for e in harness.service.get_run_events(conversation.id, record.request_id) if e.type is EventType.run_terminal]
+        assert len(terminal) == 1
+        assert "PRIVATE" not in repr([e.payload for e in terminal])
+    finally:
+        harness.close()
+
+
+def test_keyword_only_snapshot_client_factory(tmp_path):
+    harness = _Harness(tmp_path)
+    snapshots = []
+    def factory(*, run_configuration):
+        snapshots.append(run_configuration)
+        return ScriptedClient()
+    harness.configure(factory)
+    conversation = harness.new_conversation()
+    try:
+        harness.send(conversation.id)
+        assert len(snapshots) == 1 and snapshots[0].agent_mode == "auto"
+        harness.scheduler.run_next()
+    finally:
+        harness.close()
+
+
+def test_factory_internal_typeerror_is_terminal_not_retried(tmp_path):
+    harness = _Harness(tmp_path)
+    calls = []
+    def factory(configuration):
+        calls.append(configuration)
+        raise TypeError("private initialization details")
+    harness.configure(factory)
+    conversation = harness.new_conversation()
+    try:
+        with pytest.raises(WorkbenchError) as error:
+            harness.send(conversation.id, "hi", idempotency_key="init")
+        assert error.value.code.value == "internal"
+        record = harness.service.get_run_by_idempotency_key(conversation.id, "init")
+        assert record.status == "failed" and len(calls) == 1
+        retry = harness.send(conversation.id, "hi", idempotency_key="init")
+        assert retry.request_id == record.request_id and len(calls) == 1
+        assert len(harness.service.list_messages(conversation.id)) == 1
+        assert "private initialization" not in repr(record.projection)
+    finally:
+        harness.close()
+
+
+def test_ordinary_cancel_closes_only_matching_client_without_force(tmp_path):
+    harness = _Harness(tmp_path)
+    clients = []
+    class CancelClient(ScriptedClient):
+        def __init__(self):
+            super().__init__()
+            self.cancel_calls = 0
+        def cancel(self):
+            self.cancel_calls += 1
+    def factory():
+        client = CancelClient()
+        clients.append(client)
+        return client
+    harness.configure(factory)
+    first, second = harness.new_conversation(), harness.new_conversation()
+    try:
+        a, b = harness.send(first.id), harness.send(second.id)
+        with pytest.raises(WorkbenchError):
+            harness.service.cancel_run(second.id, a.request_id)
+        assert [c.cancel_calls for c in clients] == [0, 0]
+        harness.service.cancel_run(first.id, a.request_id)
+        assert [c.cancel_calls for c in clients] == [1, 0]
+        assert harness.service.get_run(second.id, b.request_id).status == "queued"
+        assert EventType.run_force_cancel_requested not in _events_of(harness, first.id, a.request_id)
+    finally:
+        harness.close()
+
+
+def test_explicit_memory_versions_finalize_and_project_latest(tmp_path):
+    from lv_trans.agent.contracts import RunMemoryUpdate
+    harness = _Harness(tmp_path)
+    clients = []
+    class MemoryClient(ScriptedClient):
+        memory_updates = ()
+        def agent_stream(self, messages, stop_event, tool_registry, **kwargs):
+            self.calls.append(messages)
+            messages.append({"kind": "tool_memory", "memory_key": "mutation", "content": "must not persist"})
+            try:
+                yield "ok"
+            finally:
+                self.memory_updates = (RunMemoryUpdate("same", len(clients), {"content": "latest", "subvi_paths": ["D:/child.vi"]}),)
+    def factory():
+        client = MemoryClient()
+        clients.append(client)
+        return client
+    harness.configure(factory)
+    conversation = harness.new_conversation()
+    try:
+        harness.send(conversation.id, "one")
+        harness.scheduler.run_next()
+        harness.send(conversation.id, "two")
+        harness.scheduler.run_next()
+        memory = [m for m in harness.service.list_messages(conversation.id) if m.kind == "tool_memory"]
+        assert [m.payload["memory_version"] for m in memory] == [1, 2]
+        assert all(m.payload["memory_key"] == "same" for m in memory)
+        harness.send(conversation.id, "three")
+        harness.scheduler.run_next()
+        selected = [m for m in clients[-1].calls[0] if m.get("memory_key") == "same"]
+        assert len(selected) == 1 and selected[0]["memory_version"] == 2
+        assert selected[0]["subvi_paths"] == ["D:/child.vi"]
+    finally:
+        harness.close()
+
+
 def test_submit_completes_with_events_and_messages(tmp_path):
     harness = _Harness(tmp_path)
     clients = []
@@ -503,7 +747,8 @@ def test_worker_exception_marks_failed(tmp_path):
         harness.scheduler.run_next()
         final = harness.service.get_run(conversation.id, record.request_id)
         assert final.status == RunStatus.failed.value
-        assert "模型崩溃" in final.projection["error"]
+        assert final.projection["error"] == "请求执行失败，请检查本地诊断"
+        assert "模型崩溃" not in repr(final.projection)
         messages = harness.service.list_messages(conversation.id)
         assert messages[-1].payload["status"] == "failed"
         assert messages[-1].payload["content"] == "部分"
@@ -736,6 +981,7 @@ def test_force_challenge_issue_and_consume(tmp_path):
 def test_force_challenge_rejects_wrong_identity(tmp_path):
     gate = threading.Event()
     captured = {}
+    force_calls = []
 
     def build():
         return ScriptedClient(chunks=("慢",), gate=gate, captured=captured)
@@ -744,6 +990,9 @@ def test_force_challenge_rejects_wrong_identity(tmp_path):
     harness.configure(build)
     conversation = harness.new_conversation()
     other = harness.new_conversation("other")
+    harness.service.engine._hooks_factory = lambda stop_event: CancelHooks(
+        request=lambda: True, force=lambda: force_calls.append(True) or True
+    )
     try:
         record = harness.send(conversation.id, "长请求")
         worker = harness.scheduler.run_next_async()
@@ -771,6 +1020,7 @@ def test_force_challenge_rejects_wrong_identity(tmp_path):
             with pytest.raises(WorkbenchError) as exc_info:
                 harness.service.consume_force_challenge(confirmed=True, **kwargs)
             assert exc_info.value.code.value == "force_challenge_invalid"
+        assert force_calls == []
         gate.set()
         worker.join(timeout=5)
     finally:
@@ -793,6 +1043,7 @@ def test_force_challenge_expired(tmp_path):
         scheduler=FakeScheduler(),
         client_factory=lambda: ScriptedClient(chunks=("x",)),
         registry_factory=lambda: object(),
+        hooks_factory=lambda stop_event: CancelHooks(request=lambda: True, force=lambda: True),
         force_ttl_seconds=-1.0,  # 立即过期
     )
     conversation = conversations.create()
@@ -826,6 +1077,63 @@ def test_force_challenge_expired(tmp_path):
         store.close()
 
 
+def test_no_safe_force_hook_cannot_issue_challenge_or_change_run(tmp_path):
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient())
+    harness.service.engine._hooks_factory = lambda event: CancelHooks(request=lambda: True, force=None)
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "queued")
+        with pytest.raises(WorkbenchError) as caught:
+            harness.service.issue_force_challenge(conversation.id, record.request_id)
+        assert caught.value.code.value == "forbidden"
+        assert harness.service.engine._challenges == {}
+        assert harness.service.get_run(conversation.id, record.request_id).status == RunStatus.queued.value
+        assert EventType.run_force_cancel_requested not in _events_of(harness, conversation.id, record.request_id)
+        harness.service.cancel_run(conversation.id, record.request_id)
+        assert harness.service.get_run(conversation.id, record.request_id).status == RunStatus.canceled.value
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("outcome", ["false", "raise", "unavailable"])
+def test_failed_force_hook_never_reports_success(tmp_path, outcome):
+    gate, captured, actions = threading.Event(), {}, []
+    def force():
+        actions.append("force")
+        if outcome == "raise":
+            raise RuntimeError("unsafe process identity")
+        return False
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient(gate=gate, captured=captured))
+    harness.service.engine._hooks_factory = lambda event: CancelHooks(request=lambda: True, force=force)
+    conversation = harness.new_conversation()
+    worker = None
+    try:
+        record = harness.send(conversation.id, "long")
+        worker = harness.scheduler.run_next_async()
+        assert _wait_until(lambda: "stop_event" in captured)
+        challenge = harness.service.issue_force_challenge(conversation.id, record.request_id)
+        if outcome == "unavailable":
+            harness.service.engine._handles[record.request_id].execution.force_cancel = None
+        with pytest.raises(WorkbenchError) as caught:
+            harness.service.consume_force_challenge(challenge_id=challenge.challenge_id,
+                conversation_id=conversation.id, request_id=record.request_id, confirmed=True)
+        assert caught.value.code.value == "forbidden"
+        assert actions == ([] if outcome == "unavailable" else ["force"])
+        assert captured["stop_event"].is_set() == (outcome != "unavailable")
+        with pytest.raises(WorkbenchError) as caught:
+            harness.service.consume_force_challenge(challenge_id=challenge.challenge_id,
+                conversation_id=conversation.id, request_id=record.request_id, confirmed=True)
+        assert caught.value.code.value == "force_challenge_invalid"
+    finally:
+        gate.set()
+        if worker is not None:
+            worker.join(5)
+            assert not worker.is_alive()
+        harness.close()
+
+
 # -- 重启语义 --------------------------------------------------------------------
 
 
@@ -851,3 +1159,488 @@ def test_open_marks_stale_runs_interrupted(tmp_path):
         )
     finally:
         reopened.close()
+
+
+# -- U4 trusted tool results / artifact delivery (all offline) ------------------
+
+
+class TrustedRegistryClient:
+    """Fake provider; executes the production registry, not forged callbacks."""
+
+    def __init__(self, tool_name, arguments, *, repeat=1, after_execute=None):
+        self.tool_name = tool_name
+        self.arguments = arguments
+        self.repeat = repeat
+        self.after_execute = after_execute
+        self.registry = None
+        self.on_tool = None
+
+    def agent_stream(self, messages, stop_event, tool_registry, on_tool=None, on_reasoning=None):
+        self.registry = tool_registry
+        self.on_tool = on_tool
+        tool_registry.authorize_from_messages(messages)
+        for _ in range(self.repeat):
+            on_tool("start", self.tool_name, self.arguments)
+            result = tool_registry.execute(self.tool_name, self.arguments)
+            on_tool("done", self.tool_name, result)
+            on_tool("done", self.tool_name, result)  # duplicate done is ignored
+        if self.after_execute:
+            self.after_execute(tool_registry)
+        yield "工具已返回；生成不代表编译或行为验证。"
+
+
+def _trusted_setup(tmp_path, monkeypatch, *, name, result, target="", repeat=1, grant=True):
+    from lv_trans import desktop_tools
+    from lv_trans.workbench.production import WorkbenchToolRegistry
+    from lv_trans.workbench.service import ATTACHMENT_GRANT_PURPOSE
+
+    monkeypatch.setattr(desktop_tools, "log_event", lambda *args, **kwargs: None)
+    method = {"inspect_vi": "_inspect_vi", "convert_vi": "_convert_dependency_closure"}[name]
+    monkeypatch.setattr(WorkbenchToolRegistry, method, lambda *args, **kwargs: result)
+    root = tmp_path / "out"
+    root.mkdir(exist_ok=True)
+    vi_file = tmp_path / "Main.vi"
+    vi_file.write_bytes(b"fake VI; never extracted")
+    arguments = {"vi_path": str(vi_file)}
+    if target:
+        arguments["target"] = target
+    client = TrustedRegistryClient(name, arguments, repeat=repeat)
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: client, lambda: WorkbenchToolRegistry(
+        com_broker=object(), conversations=harness.service.conversations, output_root=root,
+    ))
+    conversation = harness.new_conversation()
+    if grant:
+        issued = harness.service.grants.issue(conversation_id=conversation.id,
+            purpose=ATTACHMENT_GRANT_PURPOSE, kind="file", path=str(vi_file))
+        harness.service.apply_grants_to_policy(conversation.id, attachment_grant_ids=[issued.grant_id])
+    text = '转换为 {} "{}"'.format(target, vi_file) if target else '解析 "{}"'.format(vi_file)
+    return harness, conversation, client, text
+
+
+def _proof(path, *, target="python", status="succeeded", **extra):
+    return dict(target=target, generated=True, source_file=str(path), status=status,
+                contract="passed", lowering="SUCCESS", syntax="passed" if target == "python" else "not_run",
+                compile="not_run", runtime="not_run", behavior="not_run", **extra)
+
+
+def test_trusted_production_inspect_artifact_before_terminal_and_replay(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "logic_tree.json"
+    report.write_text('{"schema_version":2}', encoding="utf-8")
+    result = {"tool": "inspect_vi", "ok": True, "degraded": False, "errors": [],
+              "logic_tree": {"logic_tree_file": str(report)}, "pseudo_code": "secret-pseudo"}
+    harness, conversation, client, text = _trusted_setup(
+        tmp_path, monkeypatch, name="inspect_vi", result=result, repeat=2)
+    try:
+        subscription = harness.service.subscribe_events()
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        events = harness.service.get_run_events(conversation.id, record.request_id)
+        terminal = events[-1]
+        registered = harness.service.list_run_artifacts(conversation.id, record.request_id)
+        assert len(registered) == 1  # identical trusted paths dedup across tool calls
+        artifact = registered[0]
+        assert artifact.kind == "report" and artifact.target == ""
+        assert artifact.manifest["output_root"] == str(root.resolve())
+        artifact_events = [e for e in events if e.type in {EventType.artifact_updated, EventType.artifact_report_available}]
+        assert len(artifact_events) == 2
+        assert all(e.sequence < terminal.sequence for e in artifact_events)
+        assert terminal.type is EventType.run_terminal
+        live = subscription.drain()
+        assert [e.to_dict() for e in live] == [e.to_dict() for e in events]
+        assert sum(e.type is EventType.tool_completed for e in events) == 2
+        assert "secret-pseudo" not in repr([e.payload for e in events])
+        assert str(root) not in repr([e.payload for e in artifact_events])
+        assert harness.service.preview_artifact(conversation.id, record.request_id, artifact.artifact_id).text == '{"schema_version":2}'
+        revealed = []
+        harness.service.reveal_artifact(conversation.id, record.request_id, artifact.artifact_id, adapter=revealed.append)
+        assert revealed == [str(root.resolve())]
+        other = harness.new_conversation("other")
+        with pytest.raises(WorkbenchError):
+            harness.service.preview_artifact(other.id, record.request_id, artifact.artifact_id)
+        # A real late execute still cannot publish after terminal, nor can callbacks.
+        client.registry.execute("inspect_vi", client.arguments)
+        client.on_tool("start", "inspect_vi", {})
+        client.on_tool("done", "inspect_vi", result)
+        assert len(harness.service.list_run_artifacts(conversation.id, record.request_id)) == 1
+        assert harness.service.get_run(conversation.id, record.request_id).last_sequence == terminal.sequence
+        report.write_text("changed", encoding="utf-8")
+        with pytest.raises(WorkbenchError) as exc:
+            harness.service.preview_artifact(conversation.id, record.request_id, artifact.artifact_id)
+        assert exc.value.code.value == "artifact_changed"
+    finally:
+        harness.close()
+
+
+def test_trusted_c_generated_python_and_c_proofs_stay_separate(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    root.mkdir()
+    python_file = root / "main.py"
+    c_file = root / "main.c"
+    header = root / "main.h"
+    report = root / "main.c.json"
+    for file in (python_file, c_file, header, report):
+        file.write_text("fake generated fixture", encoding="utf-8")
+    python_proof = _proof(python_file)
+    c_proof = _proof(c_file, target="c", status="not_verified", header_file=str(header), report_file=str(report))
+    c_proof["contract"] = {"status": "passed", "violations": [], "internal": "secret-contract-details"}
+    result = {"tool": "convert_vi", "target": "c", "ok": True, "degraded": True,
+              "source_file": str(python_file), "requested_artifact": c_proof,
+              "requested_target_status": "not_verified", "errors": [],
+              "validation": {"syntax_ok": True, "result_ok": True,
+                             "artifacts": {"python": python_proof, "c": c_proof},
+                             "c_files": [str(c_file), str(header)]},
+              "generated_source": "secret-source", "c_sources": {str(c_file): "secret-source"}}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="convert_vi", result=result, target="c")
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        artifacts = harness.service.list_run_artifacts(conversation.id, record.request_id)
+        assert len(artifacts) == 4
+        codes = [a for a in artifacts if a.kind == "code"]
+        assert [a.target for a in codes].count("c") == 2
+        assert [a.target for a in codes].count("python") == 1
+        for artifact in codes:
+            proof = artifact.manifest["proof"]
+            assert proof["generated"] is True
+            assert proof["contract"] == "passed"
+            assert "secret-contract" not in repr(artifact.manifest)
+            assert proof["compile"] == proof["runtime"] == proof["behavior"] == "not_run"
+            assert proof["syntax"] == ("passed" if artifact.target == "python" else "not_run")
+        events = harness.service.get_run_events(conversation.id, record.request_id)
+        completed = [e for e in events if e.type is EventType.tool_completed]
+        assert completed[0].payload["ok"] is False
+        assert any(e.payload.get("phase") == "degraded" for e in events)
+        assert events[-1].payload["status"] == "completed"  # conversation delivery, not conversion success
+        assert "secret-source" not in repr([e.payload for e in events])
+        assert all(e.sequence < events[-1].sequence for e in events if e.type is EventType.artifact_updated)
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"ok": False}, "failed"),
+    ({"ok": True, "errors": ["private-path/secret-provider-response"]}, "failed"),
+    ({"ok": True, "error": "api_key=secret"}, "failed"),
+    ({"ok": True, "degraded": True}, "degraded"),
+    ({"ok": True, "canceled": True}, "canceled"),
+    ({}, "failed"),
+])
+def test_tool_callback_status_normalization_and_sanitization(tmp_path, result, expected):
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient(tool_script=[("start", "inspect_vi", {}), ("done", "inspect_vi", result)]))
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "parse")
+        harness.scheduler.run_next()
+        final = harness.service.get_run(conversation.id, record.request_id)
+        tool = final.projection["tools"][0]
+        if expected == "failed":
+            assert tool["status"] == "failed"
+            assert tool["error"] == "工具执行失败，请查看产物报告"
+        else:
+            assert tool["ok"] is False and tool["phase"] == expected
+        blob = repr([e.payload for e in harness.service.get_run_events(conversation.id, record.request_id)])
+        assert "secret-provider" not in blob and "api_key" not in blob
+    finally:
+        harness.close()
+
+
+def test_markdown_and_forged_tool_paths_never_register(tmp_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    source = root / "result.py"
+    source.write_text("x=1", encoding="utf-8")
+    harness = _Harness(tmp_path)
+    # on_tool is provider-facing: even a perfectly shaped result isn't trusted.
+    harness.configure(lambda: ScriptedClient(chunks=("[result]({})".format(source),), tool_script=[
+        ("start", "convert_vi", {"vi_path": "secret.vi"}),
+        ("done", "convert_vi", {"ok": True, "target": "python", "source_file": str(source),
+                                  "requested_artifact": _proof(source), "requested_target_status": "succeeded"}),
+    ]))
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "convert python")
+        harness.scheduler.run_next()
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        assert EventType.artifact_updated not in _events_of(harness, conversation.id, record.request_id)
+    finally:
+        harness.close()
+
+
+def test_trusted_execute_preserves_path_permission_gate(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "tree.json"
+    report.write_text("{}", encoding="utf-8")
+    result = {"ok": True, "logic_tree": {"logic_tree_file": str(report)}}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi", result=result, grant=False)
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        assert harness.service.get_run(conversation.id, record.request_id).status == "failed"
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("bad_path", ["outside", "missing"])
+def test_trusted_registration_uses_frozen_policy_root_not_result_root(tmp_path, monkeypatch, bad_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    file = tmp_path / "outside.py" if bad_path == "outside" else root / "missing.py"
+    if bad_path == "outside":
+        file.write_text("x=1", encoding="utf-8")
+    proof = _proof(file)
+    result = {"ok": True, "target": "python", "source_file": str(file), "requested_artifact": proof,
+              "requested_target_status": "succeeded", "output_dir": str(tmp_path), "errors": []}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="convert_vi", result=result, target="python")
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        final = harness.service.get_run(conversation.id, record.request_id)
+        assert final.projection["tools"][0]["status"] == "failed"
+        assert str(file) not in repr(final.projection["tools"])
+    finally:
+        harness.close()
+
+
+def test_batch_and_dependency_allowlist_and_target_failure(tmp_path):
+    from lv_trans.workbench.tool_results import adapt_tool_result, normalize_tool_status
+
+    root = tmp_path / "out"
+    source = root / "one.py"
+    proof = _proof(source)
+    member = {"ok": True, "target": "python", "source_file": str(source), "requested_artifact": proof,
+              "requested_target_status": "succeeded", "record_file": str(root / "extract.json"),
+              "agent_parse": {"ir_file": str(root / "ir.json"), "summary_file": str(root / "summary.json")}}
+    for field, name in (("results", "convert_vi_batch"), ("dependency_results", "convert_vi")):
+        result = {"ok": True, "target": "python", field: [member], "report_file": str(root / "batch.json"),
+                  "raw": {"source_file": str(root / "forged.py")}, "text": "[fake]({})".format(root / "fake.py")}
+        if name == "convert_vi":
+            result.update(requested_artifact=proof, requested_target_status="succeeded")
+        adapted = adapt_tool_result(name, result, output_root=str(root), target="python")
+        assert adapted.status == "succeeded"
+        paths = {a.backend_path for a in adapted.artifacts}
+        assert paths == {str(source), str(root / "extract.json"), str(root / "ir.json"), str(root / "summary.json"), str(root / "batch.json")}
+        member["requested_target_status"] = "failed"
+        assert normalize_tool_status(name, result) == "failed"
+        member["requested_target_status"] = "succeeded"
+    for name in ("inspect_vi_batch", "inspect_vi_folder"):
+        value = {"ok": True, "results": [member], "agent_report_file": str(root / "agent.json")}
+        paths = {a.backend_path for a in adapt_tool_result(name, value, output_root=str(root)).artifacts}
+        assert str(source) not in paths
+        assert str(root / "agent.json") in paths
+    # Forged success cannot borrow Python's syntax/result_ok for a C target.
+    assert normalize_tool_status("convert_vi", {"ok": True, "target": "c", "validation": {"syntax_ok": True, "result_ok": True}}) == "failed"
+    assert adapt_tool_result("unknown", {"report_file": str(root / "secret.json")}, output_root=str(root)).artifacts == ()
+
+
+def test_trusted_artifact_and_event_committed_before_publication(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "tree.json"
+    report.write_text("{}", encoding="utf-8")
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi",
+        result={"ok": True, "logic_tree": {"logic_tree_file": str(report)}})
+    original = harness.service._hub.publish
+    observed = []
+
+    def publish(envelope):
+        if envelope.type is EventType.artifact_updated:
+            artifact = harness.service.get_artifact(conversation.id, envelope.request_id, envelope.payload["artifact_id"])
+            assert artifact.request_id == envelope.request_id
+            replay = harness.service.get_run_events(conversation.id, envelope.request_id)
+            assert any(event.sequence == envelope.sequence and event.payload == envelope.payload for event in replay)
+            assert harness.service.get_run(conversation.id, envelope.request_id).status == "running"
+            observed.append(artifact.artifact_id)
+        original(envelope)
+
+    monkeypatch.setattr(harness.service._hub, "publish", publish)
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        assert len(observed) == 1
+        assert harness.service.get_run(conversation.id, record.request_id).status == "completed"
+    finally:
+        harness.close()
+
+
+def test_trusted_regeneration_does_not_reuse_stale_file_proof(tmp_path, monkeypatch):
+    from lv_trans.workbench.production import WorkbenchToolRegistry
+
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "tree.json"
+    result = {"ok": True, "logic_tree": {"logic_tree_file": str(report)}}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi", result=result, repeat=2)
+    calls = []
+
+    def regenerate(*args):
+        calls.append(True)
+        report.write_text(str(len(calls)), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(WorkbenchToolRegistry, "_inspect_vi", regenerate)
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        artifacts = harness.service.list_run_artifacts(conversation.id, record.request_id)
+        assert len(artifacts) == 2
+        old, new = artifacts
+        with pytest.raises(WorkbenchError):
+            harness.service.preview_artifact(conversation.id, record.request_id, old.artifact_id)
+        assert harness.service.preview_artifact(conversation.id, record.request_id, new.artifact_id).text == "2"
+        assert sum(e.type is EventType.artifact_updated for e in harness.service.get_run_events(conversation.id, record.request_id)) == 2
+    finally:
+        harness.close()
+
+
+def test_cancellation_before_backend_result_blocks_registration(tmp_path, monkeypatch):
+    from lv_trans.workbench.production import WorkbenchToolRegistry
+
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "tree.json"
+    report.write_text("{}", encoding="utf-8")
+    result = {"ok": True, "logic_tree": {"logic_tree_file": str(report)}}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi", result=result)
+    try:
+        record = harness.send(conversation.id, text)
+
+        def canceled_backend(*args):
+            harness.service.cancel_run(conversation.id, record.request_id)
+            return result
+
+        monkeypatch.setattr(WorkbenchToolRegistry, "_inspect_vi", canceled_backend)
+        harness.scheduler.run_next()
+        assert harness.service.get_run(conversation.id, record.request_id).status == "canceled"
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        assert _events_of(harness, conversation.id, record.request_id).count(EventType.run_terminal) == 1
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("request_target", ["", "python"])
+def test_trusted_execute_cannot_change_current_requested_target(tmp_path, monkeypatch, request_target):
+    root = tmp_path / "out"
+    root.mkdir()
+    source = root / "wrong.c"
+    source.write_text("int x;", encoding="utf-8")
+    result = {"ok": True, "target": "c", "requested_artifact": _proof(source, target="c"), "requested_target_status": "succeeded"}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="convert_vi", result=result, target="c")
+    text = '解析 "{}"'.format(client.arguments["vi_path"]) if not request_target else '转换为 python "{}"'.format(client.arguments["vi_path"])
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        assert harness.service.get_run(conversation.id, record.request_id).status == "failed"
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("decision", [ApprovalDecision.approved, ApprovalDecision.denied])
+def test_trusted_conversion_preserves_manual_action_approval(tmp_path, monkeypatch, decision):
+    root = tmp_path / "out"
+    root.mkdir()
+    source = root / "main.py"
+    source.write_text("x=1", encoding="utf-8")
+    result = {"ok": True, "target": "python", "source_file": str(source),
+              "requested_artifact": _proof(source), "requested_target_status": "succeeded"}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="convert_vi", result=result, target="python")
+    from dataclasses import replace
+    state = harness.service.get_conversation_state(conversation.id)
+    harness.service.save_conversation_state(conversation.id, state.revision, replace(state, agent_mode="manual"))
+    try:
+        record = harness.send(conversation.id, text)
+        worker = harness.scheduler.run_next_async()
+        assert _wait_until(lambda: harness.service.pending_approvals(conversation.id, record.request_id))
+        pending = harness.service.pending_approvals(conversation.id, record.request_id)
+        assert pending[0].kind == "action"
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        harness.service.decide_approval(pending[0].approval_id, decision,
+            conversation_id=conversation.id, request_id=record.request_id)
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        artifacts = harness.service.list_run_artifacts(conversation.id, record.request_id)
+        assert len(artifacts) == (1 if decision is ApprovalDecision.approved else 0)
+    finally:
+        harness.close()
+
+
+def test_result_adapter_fail_closed_missing_proof_target_and_progress(tmp_path):
+    from lv_trans.workbench.tool_results import adapt_tool_result, normalize_tool_status, proof_summary
+
+    file = tmp_path / "one.py"
+    proof = _proof(file)
+    result = {"ok": True, "target": "python", "requested_artifact": proof, "requested_target_status": "succeeded"}
+    assert adapt_tool_result("convert_vi", result, output_root=str(tmp_path), target="c").artifacts == ()
+    assert adapt_tool_result("convert_vi", result, output_root=str(tmp_path), target="c").status == "failed"
+    assert normalize_tool_status("convert_vi", {"ok": True, "target": "python"}) == "failed"
+    assert normalize_tool_status("inspect_vi_batch", {"ok": True, "results": [{"ok": False}]}) == "failed"
+    assert normalize_tool_status("read_vi_section", {"section_text": "raw"}) == "failed"
+    assert normalize_tool_status("read_vi_section", {"total_chars": 2, "section_text": "raw"}) == "succeeded"
+    assert proof_summary(dict(proof, error="secret", runtime="private-path", source="raw", compile="passed")) == {
+        "generated": True, "status": "succeeded", "contract": "passed", "lowering": "success",
+        "syntax": "passed", "compile": "passed", "behavior": "not_run",
+    }
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient(tool_script=[
+        ("start", "inspect_vi", {}),
+        ("progress", "inspect_vi", {"stage": "extract", "vi_path": "secret-path"}),
+        ("progress", "inspect_vi", {"phase": "secret-prompt", "error": "raw-error"}),
+        ("done", "inspect_vi", {"ok": True}),
+    ]))
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "parse")
+        harness.scheduler.run_next()
+        events = harness.service.get_run_events(conversation.id, record.request_id)
+        progress = [e.payload["phase"] for e in events if e.type is EventType.tool_progress]
+        assert progress == ["extract", ""]
+        assert "secret" not in repr([e.payload for e in events])
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("rebound", ["root", "file"])
+def test_trusted_resolution_rebinding_fails_closed(tmp_path, monkeypatch, rebound):
+    from pathlib import Path
+    from lv_trans.workbench.production import WorkbenchToolRegistry
+
+    root = tmp_path / "out"
+    root.mkdir()
+    report = root / "tree.json"
+    report.write_text("{}", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    escaped = outside / "tree.json"
+    escaped.write_text("outside", encoding="utf-8")
+    result = {"ok": True, "logic_tree": {"logic_tree_file": str(report)}}
+    harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi", result=result)
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        # Deterministic fake of a Windows junction/symlink rebound after attach.
+        if rebound == "root" and path == root:
+            return outside
+        if rebound == "file" and path == report:
+            return escaped
+        return original(path, *args, **kwargs)
+
+    def backend(*args):
+        monkeypatch.setattr(Path, "resolve", resolve)
+        return result
+
+    monkeypatch.setattr(WorkbenchToolRegistry, "_inspect_vi", backend)
+    try:
+        record = harness.send(conversation.id, text)
+        harness.scheduler.run_next()
+        assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        assert harness.service.get_run(conversation.id, record.request_id).projection["tools"][0]["status"] == "failed"
+    finally:
+        monkeypatch.setattr(Path, "resolve", original)
+        harness.close()

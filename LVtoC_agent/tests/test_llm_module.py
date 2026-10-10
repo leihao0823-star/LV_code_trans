@@ -177,3 +177,32 @@ def test_compatible_chat_client_mock():
         assert resp.content == "Hello world!"
         assert resp.reasoning == "Thinking..."
         assert resp.usage.total_tokens > 0
+
+
+@pytest.fixture(autouse=True)
+def _offline_model_storage(monkeypatch, tmp_path):
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata'))
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path / 'home'))
+    monkeypatch.setattr('lv_trans.llm.secrets.get_secrets_dir', lambda: tmp_path)
+    class Store:
+        def get_api_key(self, *args, **kwargs):
+            return ''
+    for module in ('lv_trans.llm.secrets', 'lv_trans.llm.model_settings',
+                   'lv_trans.llm.compatible_client', 'lv_trans.llm.profiles'):
+        monkeypatch.setattr(module + '.get_secret_store', lambda: Store())
+    def deny(*args, **kwargs):
+        raise AssertionError('Real HTTP forbidden in tests')
+    monkeypatch.setattr('urllib.request.urlopen', deny)
+
+
+def test_explicit_secret_store_does_not_read_global_legacy(tmp_path, monkeypatch):
+    def deny():
+        raise AssertionError('Explicit secret path must not use global directory')
+    monkeypatch.setattr('lv_trans.llm.secrets.get_secrets_dir', deny)
+    (tmp_path / 'settings.json').write_text(json.dumps({
+        'provider': 'GLM', 'base_url': 'https://example.test', 'api_key': 'enc-isolated'}), encoding='utf-8')
+    with patch('lv_trans.llm.secrets.unprotect_secret', side_effect=lambda x: x.replace('enc-', '')), \
+         patch('lv_trans.llm.secrets.protect_secret', side_effect=lambda x: 'enc-' + x):
+        store = SecretStore(secrets_path=tmp_path / 'secrets.json')
+        assert store.get_api_key('GLM', 'https://example.test') == 'isolated'

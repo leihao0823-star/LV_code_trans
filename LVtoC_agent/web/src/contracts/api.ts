@@ -1,11 +1,7 @@
 /**
- * API wire 契约（手写首版，设计 §7.1/§7.2、§10.3）。
- *
- * 字段与 lv_trans/workbench/api/{schemas,routes} 的 DTO 逐一对应。
- * 依赖安装后 `npm run contracts:generate` 用 openapi-typescript 从
- * Python 端导出的 OpenAPI 生成 src/contracts/schema.d.ts 并做
- * deterministic no-diff 检查（contracts:check）；在此之前以本手写文件
- * 为准，不得凭空添加后端不存在的字段。
+ * API wire 契约。具体会话、消息、提交与详情 DTO 派生自生成的 OpenAPI；
+ * 未建模的窄响应保留显式字段，不凭 UI 推测增加服务端字段。
+ * 契约再生成的确定性须比较当前工作树字节，而非把 HEAD 差异当作漂移。
  */
 
 import type { components } from "./schema";
@@ -31,24 +27,12 @@ export interface CapabilitiesResponse {
   features: Record<string, boolean>;
 }
 
-export interface ConversationSummaryDto {
-  id: string;
-  title: string;
-  created_at: string;
-  updated_at: string;
-  revision: number;
-  deleted: boolean;
-}
-
-export interface ConversationDetailDto extends ConversationSummaryDto {
-  draft_text: string;
-  vi_permission_mode: string;
-}
-
-export interface ConversationListResponse {
-  items: ConversationSummaryDto[];
-  next_cursor: string | null;
-}
+export type ActiveRunDto = components["schemas"]["ActiveRunSummaryResponse"];
+export type ConversationSummaryDto = components["schemas"]["ConversationSummaryResponse"];
+export type ConversationDetailDto = components["schemas"]["ConversationDetailResponse"];
+export type AgentMode = ConversationDetailDto["agent_mode"];
+export type ViPermissionMode = ConversationDetailDto["vi_permission_mode"];
+export type ConversationListResponse = components["schemas"]["ConversationListResponse"];
 
 export interface ConversationCreateRequest {
   title?: string;
@@ -59,60 +43,19 @@ export interface ConversationRenameRequest {
   expected_revision: number;
 }
 
-export interface DraftUpdateRequest {
-  text: string;
-  expected_revision: number;
-}
+export type MessageQuoteDto = components["schemas"]["QuotedMessageResponse"];
+export type DraftUpdateRequest = components["schemas"]["DraftUpdateRequest"];
 
-export interface PolicyUpdateRequest {
-  agent_mode?: string | null;
-  vi_permission_mode?: string | null;
-  conversion_target?: string | null;
-  expected_revision: number;
-}
+export type PolicyUpdateRequest = components["schemas"]["PolicyUpdateRequest"];
 
-export interface MessageRecordDto {
-  id: string;
-  conversation_id: string;
-  ordinal: number;
-  request_id: string;
-  role: string;
-  kind: string;
-  payload_version: number;
-  payload: Record<string, unknown>;
-}
+export type MessageRecordDto = components["schemas"]["MessageResponse"];
+export type MessagesResponse = components["schemas"]["MessageListResponse"];
+export type RunProjectionDto = components["schemas"]["RunProjectionResponse"];
+export type RunRecordDto = Omit<components["schemas"]["RunSubmissionResponse"], "user_message">;
+export type RunSubmissionDto = components["schemas"]["RunSubmissionResponse"];
+export type RunDetailDto = components["schemas"]["RunResponse"];
 
-export interface MessagesResponse {
-  items: MessageRecordDto[];
-  next_after_ordinal: number | null;
-}
-
-export interface RunRecordDto {
-  request_id: string;
-  conversation_id: string;
-  status: string;
-  phase: string;
-  idempotency_key: string | null;
-  request_digest: string;
-  config_summary: Record<string, unknown>;
-  last_sequence: number;
-  projection: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
-  terminal_at: string | null;
-}
-
-export interface RunDetailDto extends RunRecordDto {
-  high_water: number;
-}
-
-export interface RunCreateRequest {
-  message: string;
-  action?: string | null;
-  target?: string | null;
-  attachment_grant_ids?: string[];
-  idempotency_key?: string | null;
-}
+export type RunCreateRequest = components["schemas"]["RunCreateRequest"];
 
 export interface ForceChallengeResponse {
   challenge_id: string;
@@ -166,24 +109,8 @@ export interface GrantRedeemResult {
   canonical_path: string;
 }
 
-export interface ArtifactDto {
-  artifact_id: string;
-  request_id: string;
-  target: string;
-  kind: string;
-  display_name: string;
-  revision: number;
-  updated_at: string;
-}
-
-export interface ArtifactPreviewDto {
-  artifact_id: string;
-  display_name: string;
-  text: string;
-  truncated: boolean;
-  size_bytes: number;
-  revision: number;
-}
+export type ArtifactDto = components["schemas"]["ArtifactResponse"];
+export type ArtifactPreviewDto = components["schemas"]["ArtifactPreviewResponse"];
 
 export type ChatSettingsFields = components["schemas"]["ChatFields"];
 export type SettingsScope = components["schemas"]["SettingsSnapshotResponse"]["scope"];
@@ -191,11 +118,19 @@ export type SettingsProtocol = ChatSettingsFields["protocol"];
 export type SettingsEffort = ChatSettingsFields["reasoning_effort"];
 export type SettingsCatalogDto = components["schemas"]["SettingsCatalog"];
 
-// Keep indexed field access for the retained legacy dialog while deriving the
-// actual DTO (including catalog, capabilities and provenance) from OpenAPI.
-export type SettingsSnapshotDto = components["schemas"]["SettingsSnapshotResponse"] & {
-  fields: Record<string, string | number | boolean | null>;
-};
+export type SettingsSnapshotDto = components["schemas"]["SettingsSnapshotResponse"];
+export type ChatSettingsSnapshotDto = SettingsSnapshotDto & { scope: "chat"; fields: ChatSettingsFields };
+export function isChatSettings(snapshot: SettingsSnapshotDto): snapshot is ChatSettingsSnapshotDto {
+  return snapshot.scope === "chat" && "provider" in snapshot.fields && "model" in snapshot.fields && "thinking_enabled" in snapshot.fields;
+}
+export function isAgentSettings(snapshot: SettingsSnapshotDto): snapshot is AgentSettingsSnapshotDto {
+  const fields = snapshot.fields;
+  return snapshot.scope === "agent" && "supplemental_prompt" in fields && typeof fields.supplemental_prompt === "string" &&
+    Array.isArray(fields.enabled_skill_ids) && fields.enabled_skill_ids.every((id) => typeof id === "string") &&
+    typeof fields.max_agent_rounds === "number" && Number.isInteger(fields.max_agent_rounds) &&
+    typeof fields.max_tool_calls === "number" && Number.isInteger(fields.max_tool_calls) &&
+    typeof fields.context_budget_chars === "number" && Number.isInteger(fields.context_budget_chars);
+}
 export type SettingsUpdateRequest = components["schemas"]["SettingsUpdateRequest"];
 
 export interface ChatSettingsUpdateRequest {
@@ -236,8 +171,15 @@ export interface DraftUpdateResponse {
 
 export interface PolicyUpdateResponse {
   revision: number;
-  vi_permission_mode: string;
+  vi_permission_mode: ViPermissionMode;
+  agent_mode: AgentMode;
 }
+
+export type SkillMetadataDto = components["schemas"]["SkillMetadataResponse"];
+export type SkillsResponse = components["schemas"]["SkillCatalogResponse"];
+export type AgentSettingsFields = components["schemas"]["AgentFields"];
+export type AgentSettingsUpdateRequest = components["schemas"]["AgentSettingsUpdateRequest"];
+export type AgentSettingsSnapshotDto = SettingsSnapshotDto & { scope: "agent"; fields: AgentSettingsFields };
 
 export interface ConversationDeleteResponse {
   deleted: boolean;
@@ -260,9 +202,7 @@ export interface ApprovalsListResponse {
   items: ApprovalSnapshotDto[];
 }
 
-export interface ArtifactsListResponse {
-  items: ArtifactDto[];
-}
+export type ArtifactsListResponse = components["schemas"]["ArtifactListResponse"];
 
 export interface ArtifactRevealResponse {
   revealed: boolean;

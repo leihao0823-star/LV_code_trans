@@ -97,13 +97,13 @@ class BaseProviderAdapter:
 
 
 # GLM thinking 推理 token 预算分档：effort 级别 → budget_tokens。
-# 原先 LOW/MEDIUM/HIGH/XHIGH 四档都坍缩成 {"type":"enabled"}，effort 选择形同
-# 虚设（"退化"）。这里用 budget_tokens 把四档拉开，未命中时回退到 MEDIUM。
+# 用 budget_tokens 区分五档；MAX 延续本地预算映射，未命中时回退到 MEDIUM。
 _GLM_THINKING_BUDGETS: Dict[EffortLevel, int] = {
     EffortLevel.LOW: 2048,
     EffortLevel.MEDIUM: 4096,
     EffortLevel.HIGH: 8192,
     EffortLevel.XHIGH: 16384,
+    EffortLevel.MAX: 32768,
 }
 
 
@@ -121,7 +121,7 @@ class GLMProviderAdapter(BaseProviderAdapter):
     ) -> None:
         if effort == EffortLevel.OFF:
             return
-        # 用 budget_tokens 区分 effort 级别，避免四档坍缩成同一个 enabled。
+        # 用 budget_tokens 区分 effort 级别。
         budget = _GLM_THINKING_BUDGETS.get(effort, _GLM_THINKING_BUDGETS[EffortLevel.MEDIUM])
         payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
 
@@ -142,7 +142,7 @@ class DeepSeekProviderAdapter(BaseProviderAdapter):
         if effort != EffortLevel.OFF:
             payload["reasoning_effort"] = (
                 "low" if effort == EffortLevel.LOW
-                else "max" if effort == EffortLevel.XHIGH else "high"
+                else "max" if effort in (EffortLevel.XHIGH, EffortLevel.MAX) else "high"
             )
 
     def parse_sse_delta(
@@ -171,7 +171,8 @@ class GPTProviderAdapter(BaseProviderAdapter):
         # OpenAI reasoning_effort field for reasoning models (low, medium, high)
         if effort in (EffortLevel.LOW, EffortLevel.MEDIUM, EffortLevel.HIGH):
             payload["reasoning_effort"] = effort.value
-        elif effort == EffortLevel.XHIGH:
+        elif effort in (EffortLevel.XHIGH, EffortLevel.MAX):
+            # 保持此适配器既有 wire 上限；抽象档位不代表服务商原生枚举。
             payload["reasoning_effort"] = "high"
 
 

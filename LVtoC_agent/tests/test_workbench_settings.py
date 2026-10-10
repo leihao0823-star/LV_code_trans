@@ -13,6 +13,18 @@ from lv_trans.workbench.settings import SettingsService
 from lv_trans.workbench.store import WorkbenchStore
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_secret_lookup(tmp_path, monkeypatch):
+    from lv_trans import desktop_client
+    from lv_trans.llm import model_settings, secrets
+    monkeypatch.setenv("APPDATA", str(tmp_path / "isolated-appdata"))
+    def forbidden():
+        pytest.fail("workbench must not access a global secret store")
+    for module in (desktop_client, model_settings, secrets):
+        monkeypatch.setattr(module, "get_secret_store", forbidden)
+    monkeypatch.setattr(model_settings, "app_data_dir", lambda: tmp_path / "isolated-model-settings")
+
+
 class FakeSecretStore:
     def __init__(self):
         self.values = {}
@@ -53,6 +65,70 @@ def test_initial_get_and_update_cas(store):
         service.update("chat", 0, {"provider": "other"})
     assert exc_info.value.code.value == "stale_revision"
     assert service.get("chat").fields["provider"] == "GLM"
+
+
+def test_agent_settings_are_typed_independent_and_cas(store):
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    agent = service.get("agent")
+    assert agent.revision == 0 and agent.fields["max_agent_rounds"] == 24
+    assert isinstance(agent.fields["enabled_skill_ids"], list)
+    updated = service.update("agent", 0, {"enabled_skill_ids": ["vi-inspection"],
+        "supplemental_prompt": "test instructions", "max_agent_rounds": 2})
+    assert updated.fields["enabled_skill_ids"] == ["vi-inspection"]
+    assert updated.revision == 1 and service.get("chat").revision == 0
+    assert not updated.has_secret and updated.capabilities == {"secret_write": False}
+    with pytest.raises(WorkbenchError) as error:
+        service.update("agent", 0, {"max_agent_rounds": 3})
+    assert error.value.code.value == "stale_revision"
+
+
+@pytest.mark.parametrize("patch", [
+    {"enabled_skill_ids": "vi-inspection"}, {"enabled_skill_ids": ["unknown"]},
+    {"enabled_skill_ids": ["vi-inspection", "vi-inspection"]}, {"enabled_skill_ids": [1]},
+    {"max_agent_rounds": True}, {"max_agent_rounds": 0}, {"max_agent_rounds": 25},
+    {"max_tool_calls": "32"}, {"max_tool_calls": 129}, {"context_budget_chars": 15999},
+    {"context_budget_chars": 120001}, {"supplemental_prompt": "x" * 8193}, {"api_key": "fake-key"},
+])
+def test_agent_invalid_fields_never_write(store, patch):
+    service = SettingsService(store)
+    with pytest.raises(WorkbenchError):
+        service.update("agent", 0, patch)
+    assert service.get("agent").revision == 0
+    assert store.execute(lambda conn: conn.execute("SELECT count(*) FROM settings_metadata").fetchone()[0]) == 0
+
+
+def test_capture_run_freezes_all_scopes_and_secret_identity(store):
+    from dataclasses import replace
+    from lv_trans.workbench.conversations import ConversationRepository
+    conversations = ConversationRepository(store)
+    conversation = conversations.create("snapshot")
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    service.set_secret("chat", "test-only-key")
+    service.update("agent", 0, {"enabled_skill_ids": ["vi-inspection"], "supplemental_prompt": "PRIVATE"})
+    state = conversations.get_state(conversation.id)
+    conversations.save_state(conversation.id, state.revision, replace(state, agent_mode="plan", approved_vi_paths=("D:/allowed.vi",)))
+    captured = service.capture_run(conversation.id, ["vi-inspection"])
+    service.update("chat", 0, {"provider": "DeepSeek"})
+    service.set_secret("chat", "other-key")
+    service.update("agent", 1, {"enabled_skill_ids": [], "supplemental_prompt": "changed"})
+    state = conversations.get_state(conversation.id)
+    conversations.save_state(conversation.id, state.revision, replace(state, agent_mode="manual", approved_vi_paths=()))
+    assert captured.agent_mode == "plan" and captured.approved_paths == ("D:/allowed.vi",)
+    assert captured.chat_fields["provider"] == "GLM" and captured.api_key == "test-only-key"
+    assert captured.agent_fields["supplemental_prompt"] == "PRIVATE"
+    assert captured.agent_fields["enabled_skill_ids"] == ("vi-inspection",)
+    assert captured.skills[0].id == "vi-inspection"
+    from lv_trans.workbench.production import build_model_settings, MODEL_EXECUTION_FIELDS
+    model = build_model_settings(dict(captured.chat_fields), captured.api_key)
+    assert all(getattr(model, field) == captured.chat_fields[field] for field in MODEL_EXECUTION_FIELDS)
+    assert captured.chat_fields["max_input_chars"] == 48000
+    assert captured.chat_fields["max_output_tokens"] == 32768
+    assert "max_input_chars" not in service.get("chat").fields
+    with pytest.raises(TypeError):
+        captured.agent_fields["max_agent_rounds"] = 9
+    rendered = repr(captured) + str(captured.summary())
+    assert all(private not in rendered for private in ("PRIVATE", "D:/allowed.vi", "test-only-key"))
 
 
 def test_scope_isolation(store):
@@ -132,7 +208,7 @@ def test_env_provenance_readonly_no_values(store, monkeypatch):
 
 @pytest.mark.parametrize("patch", [
     {"provider": "unknown"}, {"model": ""}, {"model": "x" * 257},
-    {"model": "gpt-5.2"}, {"protocol": "invalid"}, {"reasoning_effort": "max"},
+    {"model": "gpt-5.2"}, {"protocol": "invalid"}, {"reasoning_effort": "extreme"},
     {"thinking_enabled": 1}, {"thinking_enabled": "false"},
     {"base_url": "ftp://localhost/v1"}, {"base_url": "https://evil.example/v1"},
     {"base_url": "https://api.openai.com/v1"},
@@ -294,14 +370,18 @@ def test_factory_uses_matching_configuration_and_key_on_every_run(store, fake_dp
     from lv_trans import desktop_client
     monkeypatch.setattr(desktop_client, "apply_known_model", lambda *a: pytest.fail("global secret store accessed"))
     monkeypatch.setattr(desktop_client, "get_secret_store", lambda: pytest.fail("global secret store accessed"))
-    monkeypatch.setattr(fake_dpapi, "CompatibleChatClient", lambda settings: settings)
+    monkeypatch.setattr(fake_dpapi, "CompatibleChatClient", lambda settings, *, run_configuration: settings)
     service = SettingsService(store, secret_store=FakeSecretStore())
     factory = fake_dpapi.make_client_factory(settings_reader=lambda: service, secret_store=service._secret_store)
     service.set_secret("chat", "glm-key")
-    first = factory()
+    from lv_trans.workbench.conversations import ConversationRepository
+    conversation = ConversationRepository(store).create("factory")
+    first_config = service.capture_run(conversation.id, [])
     service.update("chat", 0, {"provider": "DeepSeek"})
     service.set_secret("chat", "deepseek-key")
-    second = factory()
+    second_config = service.capture_run(conversation.id, [])
+    first = factory(first_config)
+    second = factory(second_config)
     assert (first.provider, first.model, first.api_key) == ("GLM", "glm-5.3", "glm-key")
     assert (second.provider, second.model, second.base_url, second.api_key) == (
         "DeepSeek", "deepseek-v4-flash", "https://api.deepseek.com", "deepseek-key")

@@ -12,10 +12,21 @@ class ExtractErrorCode(str, Enum):
     LV_PASSWORD = "LV_PASSWORD"
     LV_EMPTY_RESULT = "LV_EMPTY_RESULT"
     LV_BROKEN = "LV_BROKEN"
+    LV_BUSY = "LV_BUSY"
+    LV_STATE_UNKNOWN = "LV_STATE_UNKNOWN"
+    LV_STATE_PROBE_FAILED = "LV_STATE_PROBE_FAILED"
+    LV_UNSUPPORTED_TYPE = "LV_UNSUPPORTED_TYPE"
+    LV_POLYMORPHIC = "LV_POLYMORPHIC"
+    LV_SESSION_UNHEALTHY = "LV_SESSION_UNHEALTHY"
     VI_NOT_FOUND = "VI_NOT_FOUND"
     MISSING_DEPENDENCY = "MISSING_DEPENDENCY"
     COM_TIMEOUT = "COM_TIMEOUT"
     COM_DISCONNECTED = "COM_DISCONNECTED"
+    COM_ATTACH_UNAVAILABLE = "COM_ATTACH_UNAVAILABLE"
+    COM_BINDING_FAILED = "COM_BINDING_FAILED"
+    COM_INSTANCE_AMBIGUOUS = "COM_INSTANCE_AMBIGUOUS"
+    COM_INSTANCE_UNVERIFIED = "COM_INSTANCE_UNVERIFIED"
+    COM_BINDING_MISMATCH = "COM_BINDING_MISMATCH"
     UNKNOWN = "UNKNOWN"
 
 
@@ -25,10 +36,21 @@ _ERROR_POLICY: dict[ExtractErrorCode, dict[str, bool]] = {
     ExtractErrorCode.LV_PASSWORD: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.LV_EMPTY_RESULT: {"retryable": True, "recoverable": True, "session_valid": True},
     ExtractErrorCode.LV_BROKEN: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_BUSY: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_STATE_UNKNOWN: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_STATE_PROBE_FAILED: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_UNSUPPORTED_TYPE: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_POLYMORPHIC: {"retryable": False, "recoverable": False, "session_valid": True},
+    ExtractErrorCode.LV_SESSION_UNHEALTHY: {"retryable": False, "recoverable": False, "session_valid": False},
     ExtractErrorCode.VI_NOT_FOUND: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.MISSING_DEPENDENCY: {"retryable": False, "recoverable": True, "session_valid": True},
     ExtractErrorCode.COM_TIMEOUT: {"retryable": False, "recoverable": False, "session_valid": False},
     ExtractErrorCode.COM_DISCONNECTED: {"retryable": True, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.COM_ATTACH_UNAVAILABLE: {"retryable": False, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.COM_BINDING_FAILED: {"retryable": False, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.COM_INSTANCE_AMBIGUOUS: {"retryable": False, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.COM_INSTANCE_UNVERIFIED: {"retryable": False, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.COM_BINDING_MISMATCH: {"retryable": False, "recoverable": False, "session_valid": False},
     ExtractErrorCode.UNKNOWN: {"retryable": False, "recoverable": False, "session_valid": True},
 }
 

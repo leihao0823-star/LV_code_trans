@@ -14,7 +14,8 @@
  * （§7.4 末段）。
  */
 
-import type { AnyEventEnvelope, SseFrame } from "../contracts/events";
+import { isEventEnvelope, isSequence, type SseFrame } from "../contracts/events";
+import { ApiError } from "./http";
 import { currentToken } from "./http";
 
 export interface SseStreamOptions {
@@ -22,7 +23,8 @@ export interface SseStreamOptions {
   requestId: string;
   /** 初始 cursor（重连时为最后应用的 sequence；初次为 null）。 */
   cursor: number | null;
-  onFrame: (frame: SseFrame) => void;
+  /** Return the actual applied sequence; the wire watermark alone never advances cursor. */
+  onFrame: (frame: SseFrame) => number | void;
   signal: AbortSignal;
   /** 测试注入：自定义 fetch。 */
   fetchImpl?: typeof fetch;
@@ -62,10 +64,12 @@ export class SseParser {
 
 function parseBlock(block: string): SseFrame | null {
   let data = "";
+  let id: string | undefined;
   for (const line of block.split("\r\n")) {
     if (line === "" || line.startsWith(":")) {
-      continue; // 注释/心跳行；event/id 行无需读出（kind 在 data 内）
+      continue; // 注释/心跳；kind 在 data 内，id 行提供 ready 的 run 身份
     }
+    if (line.startsWith("id:")) id = line.slice(3).trimStart();
     if (line.startsWith("data:")) {
       data += line.slice("data:".length).trimStart();
     }
@@ -85,33 +89,22 @@ function parseBlock(block: string): SseFrame | null {
   const body = parsed as Record<string, unknown>;
   const kind = body["kind"];
   const watermark = body["watermark"];
-  if (typeof kind !== "string" || typeof watermark !== "number") {
-    return null;
-  }
+  if (typeof kind !== "string" || !isSequence(watermark)) return null;
+  if (id !== undefined && sequenceFromId(id) !== watermark) return null;
+  const requestId = id === undefined ? undefined : id.slice(0, id.lastIndexOf(":"));
   if (kind === "event") {
     const event = body["event"];
-    if (typeof event !== "object" || event === null) {
-      return null;
-    }
-    return {
-      kind: "event",
-      watermark,
-      event: event as AnyEventEnvelope,
-    };
+    if (!isEventEnvelope(event) || event.sequence !== watermark ||
+        (requestId !== undefined && event.request_id !== requestId)) return null;
+    return { kind: "event", watermark, requestId, event };
   }
   if (kind === "ready") {
     const snapshot = body["snapshot"];
-    return {
-      kind: "ready",
-      watermark,
-      snapshot:
-        typeof snapshot === "object" && snapshot !== null
-          ? (snapshot as Record<string, unknown>)
-          : {},
-    };
+    if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return null;
+    return { kind: "ready", watermark, requestId, snapshot: snapshot as Record<string, unknown> };
   }
   if (kind === "complete" || kind === "closed") {
-    return { kind, watermark };
+    return { kind, watermark, requestId };
   }
   return null;
 }
@@ -126,7 +119,8 @@ export function sequenceFromId(id: string): number | null {
   if (!/^\d+$/.test(tail)) {
     return null;
   }
-  return Number.parseInt(tail, 10);
+  const sequence = Number(tail);
+  return isSequence(sequence) ? sequence : null;
 }
 
 export type StreamOutcome = "complete" | "closed" | "aborted" | "eof";
@@ -146,10 +140,9 @@ export async function openRunStream(
   let outcome: StreamOutcome = "eof";
 
   const applyFrame = (frame: SseFrame): void => {
-    if (frame.kind === "event") {
-      lastSequence = Math.max(lastSequence ?? 0, frame.event.sequence);
-    }
-    onFrame(frame);
+    if (signal.aborted) { outcome = "aborted"; return; }
+    const applied = onFrame(frame);
+    if (isSequence(applied)) lastSequence = Math.max(lastSequence ?? 0, applied);
     if (frame.kind === "complete" || frame.kind === "closed") {
       outcome = frame.kind;
     }
@@ -171,23 +164,36 @@ export async function openRunStream(
       encodeURIComponent(requestId),
       "/events",
     ) + (cursor === null ? "" : "?after=".concat(String(cursor)));
-  const response = await doFetch(url, {
-    method: "GET",
-    headers,
-    signal,
-    cache: "no-store",
+  const stopped = (): SseStreamHandle => ({
+    lastSequence: () => lastSequence, done: () => false, wait: async () => "aborted",
   });
-  if (!response.ok || response.body === null) {
-    return {
-      lastSequence: () => lastSequence,
-      done: () => false,
-      wait: async () => "eof",
-    };
+  if (signal.aborted) return stopped();
+  let response: Response;
+  try {
+    response = await doFetch(url, { method: "GET", headers, signal, cache: "no-store" });
+  } catch {
+    if (signal.aborted) return stopped();
+    throw new ApiError(0, { code: "network_error", message: "无法连接本地服务", retryable: true, request_id: requestId });
   }
+  if (signal.aborted) { await response.body?.cancel().catch(() => undefined); return stopped(); }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    // Never copy an upstream body (or credentials) into a connection error.
+    const code = response.status === 401 || response.status === 403 ? "auth_failed" :
+      response.status === 429 ? "stream_limit" : response.status === 410 ? "cursor_invalid" :
+      response.status === 404 ? "run_not_found" : "stream_http_error";
+    throw new SseHttpError(response.status, code, retryDelay(response.headers.get("Retry-After")));
+  }
+  if (response.body === null) throw new SseHttpError(response.status, "stream_empty", null);
 
   const parser = new SseParser();
   const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder("utf-8");
+  const abortReader = () => {
+    outcome = "aborted";
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", abortReader, { once: true });
   const pump = (async (): Promise<void> => {
     try {
       for (;;) {
@@ -203,15 +209,19 @@ export async function openRunStream(
           }
         }
       }
-      for (const frame of parser.finish()) {
-        applyFrame(frame);
+      if (!signal.aborted) {
+        for (const frame of parser.push(decoder.decode())) applyFrame(frame);
+        for (const frame of parser.finish()) applyFrame(frame);
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+      if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
         outcome = "aborted";
         return;
       }
       // 网络中断：outcome 保持 eof，由上层按游标重连。
+    } finally {
+      signal.removeEventListener("abort", abortReader);
+      reader.releaseLock();
     }
   })();
 
@@ -225,4 +235,19 @@ export async function openRunStream(
   };
 }
 
-/** 带重连/快照替换的订阅驱动见 features/transcript/useRunStream.ts。 */
+export class SseHttpError extends ApiError {
+  readonly retryAfterMs: number | null;
+  constructor(status: number, code: string, retryAfterMs: number | null) {
+    super(status, { code, message: "运行连接暂不可用", retryable: status === 429 || status >= 500 || status === 0, request_id: null });
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function retryDelay(value: string | null): number | null {
+  if (value === null) return null;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(250, Math.min(30000, ms)) : null;
+}
+
+/** Application-owned reconnect driver lives in app/runtime/RunRuntime.tsx. */

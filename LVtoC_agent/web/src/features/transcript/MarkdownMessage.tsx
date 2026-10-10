@@ -33,21 +33,18 @@ export const MarkdownMessage = memo(function MarkdownMessage({
               </a>
             );
           },
-          code({ className, children, ...rest }) {
-            const isBlock = typeof className === "string" && className.startsWith("language-");
-            if (!isBlock) {
-              return (
-                <code className="wb-inline-code" {...rest}>
-                  {children}
-                </code>
-              );
-            }
-            const language = className.slice("language-".length);
-            const raw = childrenToText(children);
-            return <CodeBlock code={raw} language={language} />;
+          code({ children }) {
+            return <code className="wb-inline-code">{children}</code>;
           },
-          pre({ children }) {
-            return <>{children}</>; // pre 由 CodeBlock 自带
+          pre({ node, children }) {
+            // A block is identified by its pre parent, not by language-* (which a plain fence lacks).
+            const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
+            if (code?.type !== "element") return <CodeBlock code={childrenToText(children)} language="text" />;
+            const classes = code.properties.className;
+            const languageClass = Array.isArray(classes) ? classes.find((value) => typeof value === "string" && value.startsWith("language-")) : undefined;
+            const language = typeof languageClass === "string" ? languageClass.slice("language-".length) : "text";
+            const raw = code.children.map((child) => "value" in child ? child.value : "").join("");
+            return <CodeBlock code={raw} language={language} />;
           },
         }}
       >

@@ -996,6 +996,36 @@ def test_run_audit_closes_client_on_session_stop(tmp_path):
     assert data["status"] == "PARTIAL"
 
 
+@pytest.mark.parametrize("phase", ["header", "first_vi"])
+def test_binding_failure_stops_audit_without_repeated_vi_probes(tmp_path, phase):
+    from lv_trans.common.exceptions import ExtractError, ExtractErrorCode
+    target = tmp_path / "proj"
+    target.mkdir()
+    for name in ("a.vi", "b.vi"):
+        (target / name).write_bytes(b"RSRC")
+    error = ExtractError(ExtractErrorCode.COM_ATTACH_UNAVAILABLE, "ROT unavailable", details={
+        "stage": "active_object", "hresult_hex": "0x800401E3", "binding_mode": "attach_existing_only",
+    })
+    client = FakeClient({target / "a.vi": error, target / "b.vi": error})
+    if phase == "header":
+        def failed_header():
+            raise error
+        client.probe_application_info = failed_header
+    result = run_audit(target, output=tmp_path / "out", client_factory=lambda: client)
+    assert result.status == "PARTIAL"
+    assert result.stopped_reason and client.closed
+    assert len(client.probe_calls) == (0 if phase == "header" else 1)
+    remaining = [node for node in result.graph.nodes.values() if not node.probe_attempted]
+    # A session-rejected first probe has no usable VI metadata; the established
+    # report contract marks that root, as well as queued roots, unscanned.
+    assert len(remaining) == 2
+    assert sum(bool(node.probe_error) for node in remaining) == (0 if phase == "header" else 1)
+    assert all(node.skip_reason == SkipReason.NOT_SCANNED_STOPPED for node in remaining)
+    data = json.loads(result.json_path.read_text(encoding="utf-8"))
+    assert data["status"] == "PARTIAL"
+    assert result.xlsx_path.is_file()
+
+
 def test_run_audit_rejects_bad_targets(tmp_path):
     with pytest.raises(ValueError):
         run_audit(tmp_path / "missing.vi", output=tmp_path / "out")
@@ -1034,6 +1064,94 @@ def test_run_audit_uses_unique_timestamped_dirs(tmp_path):
     assert first.output_dir != second.output_dir
     assert first.output_dir.is_dir() and second.output_dir.is_dir()
     assert DEFAULT_MAX_VIS == 1000
+
+
+# ===== scripts/build_reentrancy_audit_exe.py 离线构建前置检查 =====
+
+@pytest.fixture
+def audit_build_module():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "build_reentrancy_audit_exe.py"
+    spec = importlib.util.spec_from_file_location("audit_build_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    original_path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = original_path
+    return module
+
+
+@pytest.mark.parametrize("target,actual", [(32, 64), (64, 32)])
+def test_audit_build_rejects_bitness_mismatch_before_output(
+    audit_build_module, monkeypatch, capsys, target, actual,
+):
+    module = audit_build_module
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", str(target))
+    monkeypatch.setattr(module, "current_python_bitness", lambda: actual)
+    monkeypatch.setattr(Path, "is_file", lambda self: pytest.fail("must reject before filesystem/build"))
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert f"必须用 {target} 位 Python 构建（当前 {actual} 位）" in message
+
+
+@pytest.mark.parametrize("target", [None, "32", "64"])
+def test_audit_build_accepts_default64_and_explicit_targets(
+    audit_build_module, monkeypatch, capsys, target,
+):
+    module = audit_build_module
+    if target is None:
+        monkeypatch.delenv("LV_TRANS_LABVIEW_BITNESS", raising=False)
+    else:
+        monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", target)
+    monkeypatch.setattr(module, "current_python_bitness", lambda: int(target or "64"))
+    # Stop safely immediately after the bitness gate: no PyInstaller or outputs.
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 1
+    assert "入口脚本不存在" in capsys.readouterr().err
+
+
+def test_audit_build_rejects_invalid_target(audit_build_module, monkeypatch, capsys):
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "auto")
+    with pytest.raises(SystemExit) as error:
+        audit_build_module.main()
+    assert error.value.code == 1
+    assert "LV_TRANS_LABVIEW_BITNESS must be 32 or 64" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["PyInstaller", "openpyxl"])
+def test_audit_build_missing_dependencies_use_current_interpreter(
+    audit_build_module, monkeypatch, capsys, missing,
+):
+    from types import ModuleType
+
+    module = audit_build_module
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", "64")
+    monkeypatch.setattr(module, "current_python_bitness", lambda: 64)
+    monkeypatch.setitem(sys.modules, "PyInstaller", ModuleType("PyInstaller"))
+    monkeypatch.setitem(sys.modules, missing, None)
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert f"缺少 {missing}" in message
+    assert f'"{sys.executable}" -B -m pip install' in message
+
+
+@pytest.mark.parametrize("bits", [32, 64])
+def test_audit_build_readme_reports_actual_package_bitness(audit_build_module, bits):
+    readme = audit_build_module.README_TEMPLATE.format(
+        name="", timestamp="test", python_version="3.10", bits=bits,
+        pyinstaller_version="fake", openpyxl_version="fake",
+    )
+    assert f"本包 {bits} 位 LabVIEW 2020" in readme
+    assert "默认目标为 64 位" in readme
+    assert "LV_TRANS_LABVIEW_BITNESS=32" in readme
 
 
 # ===== scripts/run_reentrancy_audit.py 主窗口界面 =====

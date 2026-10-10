@@ -13,6 +13,7 @@ class EffortLevel(str, Enum):
     MEDIUM = "medium"
     HIGH = "high"
     XHIGH = "xhigh"
+    MAX = "max"
 
     @classmethod
     def parse(cls, value: Optional[str], default: "EffortLevel" = OFF) -> "EffortLevel":
@@ -51,10 +52,11 @@ class ModelDescriptor:
             EffortLevel.MEDIUM,
             EffortLevel.HIGH,
             EffortLevel.XHIGH,
+            EffortLevel.MAX,
         ]
     )
-    supports_thinking: bool = True
-    supports_tools: bool = True
+    supports_thinking: Optional[bool] = True
+    supports_tools: Optional[bool] = True
 
 
 KNOWN_MODELS: Dict[str, ModelDescriptor] = {
@@ -142,6 +144,8 @@ def resolve_model_descriptor(raw_name: str, provider_hint: Optional[str] = None)
         display_name=raw_name or "Custom-Model",
         wire_id=raw_name or "custom-model",
         provider=p_type,
+        supports_thinking=None,
+        supports_tools=None,
     )
 
 
@@ -187,6 +191,7 @@ class LLMRequest:
     provider_override: Optional[str] = None
     base_url: Optional[str] = None
     api_key: Optional[str] = None
+    api_protocol: str = "openai"
 
 
 @dataclass

@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { delay, http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SettingsPage } from "../../src/features/settings/SettingsPage";
-import type { SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
+import type { AgentSettingsSnapshotDto, AgentSettingsUpdateRequest, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
 import { useUiStore } from "../../src/stores/ui";
-import { API, chatSnapshot, server, settingsHandlers } from "./msw";
+import { API, agentSnapshot, chatSnapshot, server, settingsHandlers } from "./msw";
 
 function mount(cached?: SettingsSnapshotDto): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
@@ -19,6 +19,51 @@ const click = (name: string): void => { fireEvent.click(screen.getByRole("button
 beforeEach(() => {
   server.use(...settingsHandlers());
   useUiStore.setState({ page: "settings", selectedConversationId: "conv-1" });
+});
+
+describe("Agent 独立配置与限制", () => {
+  it("loads typed limits and skill directory, keeps secrets exclusively in chat, saves numeric wire types", async () => {
+    const client = mount(); await screen.findByLabelText("服务商");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Agent 与技能" })).toBeEnabled());
+    click("Agent 与技能");
+    expect(await screen.findByLabelText("Agent 轮次预算")).toHaveValue(24);
+    expect(screen.getByLabelText("工具调用预算")).toHaveValue(128);
+    expect(screen.queryByLabelText("新 API 密钥")).not.toBeInTheDocument();
+    expect(screen.getByText(/预算是全局绝对上限/)).toHaveTextContent("普通 8 轮 / 32 调用");
+    change("补充提示词", "只读说明"); change("Agent 轮次预算", "8"); change("工具调用预算", "32");
+    click("返回工作区");
+    expect(useUiStore.getState().page).toBe("settings");
+    expect(useUiStore.getState().pendingNavigation).toEqual({ page: "workspace" });
+    act(() => useUiStore.getState().dismissNavigation());
+    fireEvent.click(screen.getByRole("checkbox", { name: /C 转换/ }));
+    click("保存 Agent 配置");
+    expect(screen.getByRole("button", { name: "返回工作区" })).toBeDisabled();
+    await screen.findByText("Agent 配置已保存，所有会话下一轮生效。");
+    expect(client.getQueryData<AgentSettingsSnapshotDto>(["settings", "agent"])?.fields).toMatchObject({ supplemental_prompt: "只读说明", max_agent_rounds: 8, max_tool_calls: 32 });
+    expect(client.getQueryData<AgentSettingsSnapshotDto>(["settings", "agent"])?.fields.enabled_skill_ids).not.toContain("c-conversion");
+    click("聊天模型"); expect(screen.getByLabelText("推理强度")).toHaveValue("high");
+  });
+
+  it("CAS409 never overwrites agent draft; explicit refresh/reapply captures latest revision", async () => {
+    let latest = agentSnapshot(); const writes: AgentSettingsUpdateRequest[] = [];
+    server.use(http.get(`${API}/settings/agent`, () => HttpResponse.json(latest)), http.patch(`${API}/settings/agent`, async ({ request }) => {
+      const body = await request.json() as AgentSettingsUpdateRequest; writes.push(body);
+      if (writes.length === 1) { latest = { ...latest, revision: 5 }; return HttpResponse.json({ error: { code: "stale_revision", message: "并发", retryable: false, request_id: null } }, { status: 409 }); }
+      return HttpResponse.json({ ...latest, revision: 6, fields: { ...latest.fields, ...body.fields } });
+    }));
+    mount(); await screen.findByLabelText("服务商");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Agent 与技能" })).toBeEnabled()); click("Agent 与技能");
+    change("补充提示词", "保留我的选择"); click("保存 Agent 配置");
+    await screen.findByText(/Agent 配置已在其他窗口更新/);
+    expect(screen.getByLabelText("补充提示词")).toHaveValue("保留我的选择");
+    expect(screen.getByRole("button", { name: "重新应用 Agent 草稿" })).toBeDisabled();
+    click("刷新 Agent 配置");
+    await waitFor(() => expect(screen.getByRole("button", { name: "重新应用 Agent 草稿" })).toBeEnabled());
+    expect(screen.getByLabelText("补充提示词")).toHaveValue("保留我的选择");
+    click("重新应用 Agent 草稿"); expect(writes).toHaveLength(1);
+    click("保存 Agent 配置"); await screen.findByText(/Agent 配置已保存/);
+    expect(writes[1]).toMatchObject({ expected_revision: 5, fields: { supplemental_prompt: "保留我的选择" } });
+  });
 });
 
 describe("一级设置中心", () => {
@@ -138,6 +183,14 @@ describe("一级设置中心", () => {
     click("外观"); change("主题", "dark");
     expect(useUiStore.getState().theme).toBe("dark");
     click("返回工作区");
+    expect(useUiStore.getState().page).toBe("settings");
+    expect(useUiStore.getState().pendingNavigation).toEqual({ page: "workspace" });
+    act(() => useUiStore.getState().dismissNavigation());
+    expect(screen.getByLabelText("主题")).toHaveValue("dark");
+    click("聊天模型");
+    expect(screen.getByLabelText("推理强度")).toHaveValue("low");
+    click("返回工作区");
+    act(() => useUiStore.getState().confirmNavigation());
     expect(useUiStore.getState().page).toBe("workspace");
     expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
   });

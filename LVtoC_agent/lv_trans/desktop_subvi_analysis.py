@@ -491,6 +491,7 @@ class SubVIAnalysisRunner:
 
     def _run_job(self, job: SubVIAnalysisJob, stop_event: Any, cyclic: bool) -> SubVIAnalysisOutcome:
         client = None
+        timer = None
         try:
             if self._stopped(stop_event):
                 return SubVIAnalysisOutcome(job=job, status="canceled", error="用户停止")
@@ -498,6 +499,11 @@ class SubVIAnalysisRunner:
             self._thread_client.value = client
             with self._clients_lock:
                 self._active_clients[id(client)] = client
+            cancel = getattr(client, 'cancel', None)
+            if callable(cancel):
+                timer = threading.Timer(max(0.0, self.timeout_seconds), cancel)
+                timer.daemon = True
+                timer.start()
             outcome = self.analyze_one(job, stop_event=stop_event, use_cache=False)
             if cyclic and outcome.status in {"succeeded", "degraded"}:
                 outcome.status = "degraded"
@@ -510,6 +516,8 @@ class SubVIAnalysisRunner:
                 error="{}: {}".format(type(exc).__name__, exc),
             )
         finally:
+            if timer is not None:
+                timer.cancel()
             if client is not None:
                 with self._clients_lock:
                     self._active_clients.pop(id(client), None)
@@ -547,6 +555,9 @@ class SubVIAnalysisRunner:
                 self._emit_done(cached)
                 return cached
 
+        # Every isolated VI owns one absolute model-attempt budget across all
+        # phases, correction/length continuations and routing retries.
+        self._thread_client.model_attempts = 0
         try:
             (
                 grounded,
@@ -833,6 +844,7 @@ class SubVIAnalysisRunner:
     ) -> str | None:
         """Create one bounded page note, correcting one invalid response."""
 
+        self._set_client_phase('analysis')
         assistant = self._ask_with_retry(messages, stop_event, deadline)
         content = str(assistant.get("content") or "")
         if self._valid_note(assistant, content):
@@ -886,6 +898,7 @@ class SubVIAnalysisRunner:
                     )
         body += "\n\n" + _SYNTHESIS_PROMPT_TAIL
         messages.append({"role": "user", "content": body})
+        self._set_client_phase('synthesis')
         return self._ask_with_continuation(messages, stop_event, deadline)
 
     def _polish_round(
@@ -909,6 +922,7 @@ class SubVIAnalysisRunner:
                 ),
             },
         ]
+        self._set_client_phase('refinement')
         assistant = self._ask_with_retry(messages, stop_event, deadline)
         content = str(assistant.get("content") or "")
         truncated = bool(assistant.get("truncated")) or str(
@@ -993,12 +1007,25 @@ class SubVIAnalysisRunner:
                     raise _Interrupted("canceled", "用户停止") from exc
         raise _Interrupted("failed", "模型调用失败：{}".format(last_error))
 
+    def _set_client_phase(self, phase):
+        client = getattr(self._thread_client, 'value', None) or self.client
+        setter = getattr(client, 'set_phase', None)
+        if callable(setter):
+            setter(phase)
+
     def _ask_once(
         self,
         messages: List[Dict[str, object]],
         stop_event: Any,
     ) -> Dict[str, Any]:
         client = getattr(self._thread_client, "value", None) or self.client
+        configuration = getattr(client, 'run_configuration', None)
+        if configuration is not None:
+            limit = int(configuration.agent_fields['max_agent_rounds'])
+            attempts = getattr(self._thread_client, 'model_attempts', 0)
+            if attempts >= limit:
+                raise _Interrupted('failed', '独立 VI 模型轮次预算耗尽（{}）'.format(limit))
+            self._thread_client.model_attempts = attempts + 1
         turn = client._stream_turn(  # noqa: SLF001 - reuse provider-neutral router
             messages,
             stop_event,

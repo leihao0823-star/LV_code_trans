@@ -282,6 +282,8 @@ class SingleVIPipeline:
                 "generated": True, "source_file": str(c_dir / f"{c_fn}.c"),
                 "header_file": str(c_dir / f"{c_fn}.h"), "files": result.validation["c_files"],
                 "syntax": "not_run",
+                "abi": (c_quality or {}).get("abi", "legacy-scalar-v1"),
+                "runtime_delivery": (c_quality or {}).get("runtime_delivery", "legacy"),
                 "readability": (c_quality or {}).get("readability", {}),
                 "contract": (c_quality or {}).get("readability", {}).get("contract", {}),
                 "lowering": c_lowering.status if c_lowering else "not_verified",
@@ -386,16 +388,17 @@ class SingleVIPipeline:
         fn_name = vi_to_function_name(vi_path, TargetLanguage.PYTHON)
         # Persist connector order used by codegen so callers can align args.
         from ..ir.types import TerminalDirection
+        from ..ir.type_codec import terminal_to_dict
 
         params = [
-            {"name": t.name, "type": t.lv_type.kind.value}
+            terminal_to_dict(t)
             for t in module.terminals
-            if t.direction == TerminalDirection.INPUT
+            if t.direction != TerminalDirection.OUTPUT
         ]
         returns = [
-            {"name": t.name, "type": t.lv_type.kind.value}
+            terminal_to_dict(t)
             for t in module.terminals
-            if t.direction == TerminalDirection.OUTPUT
+            if t.direction != TerminalDirection.INPUT
         ]
         if source_identity is not None:
             try:
@@ -405,7 +408,12 @@ class SingleVIPipeline:
             if not unchanged:
                 result.errors.append("source_changed_during_generation")
                 extraction_file = None
-        if not result.errors:
+        target_abis = {"python": "scalar-or-ordered-tuple-v1"}
+        c_artifact = result.validation["artifacts"].get("c", {})
+        if c_artifact.get("abi") and c_artifact.get("lowering") == "SUCCESS":
+            target_abis["c"] = c_artifact["abi"]
+        if not result.errors and (module.interface_status != "declared" or
+                                  (module.dataflow_status == "complete" and not (lowering and lowering.has_unlowered))):
             self.sdk.add_converted_vi(
                 str(vi_path),
                 {
@@ -415,6 +423,13 @@ class SingleVIPipeline:
                     "ops": result.ast_ops,
                     "params": params,
                     "returns": returns,
+                    "interface_status": module.interface_status,
+                    "interface_diagnostics": list(module.interface_diagnostics),
+                    "output_slots": dict(module.output_slots),
+                    "signature_schema": 2,
+                    "target_abis": target_abis,
+                    "c_source_file": c_artifact.get("source_file", ""),
+                    "c_header_file": c_artifact.get("header_file", ""),
                 },
                 source,
             )

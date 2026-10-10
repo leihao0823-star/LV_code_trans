@@ -19,7 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lv_trans.codegen.c_gen import CGenerator
-from lv_trans.ir.nodes import IrModule, IrNodeKind, TypedIrNode
+from lv_trans.ir.nodes import IrModule
+from lv_trans.ir.serialize import module_from_dict
 
 # 注释兜底行的归因规则（顺序匹配）
 _REASONS = [
@@ -58,25 +59,10 @@ def _classify(comment: str) -> str:
 def load_module(fp: Path) -> IrModule | None:
     try:
         data = json.loads(fp.read_text(encoding="utf-8"))
-        body = [
-            TypedIrNode(
-                IrNodeKind(n["kind"]),
-                attrs=n.get("attrs", {}),
-                source_line=n.get("source_line"),
-            )
-            for n in data.get("body", [])
-        ]
-    except (OSError, ValueError, KeyError):
+        module = module_from_dict(data)
+    except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not body:
-        return None
-    name = data.get("vi_name", fp.stem)
-    return IrModule(
-        vi_path=f"D:/corpus/{name}.vi",
-        vi_name=name,
-        mode=data.get("mode", "function"),
-        body=body,
-    )
+    return module if module.body else None
 
 
 def module_from_pseudo(fp: Path) -> IrModule | None:

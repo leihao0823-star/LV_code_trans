@@ -1,0 +1,34 @@
+.wb-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+}
+
+.wb-context-menu {
+  position: fixed;
+  width: 180px;
+  max-width: calc(100vw - 32px);
+  padding: var(--space-1);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 24px #0003;
+}
+
+.wb-context-menu button {
+  display: block;
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-context-menu button:hover,
+.wb-context-menu button:focus-visible {
+  background: var(--surface-hover);
+}

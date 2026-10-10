@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+C_VALUE_ABI = "lv-typed-values-v1"
+
 
 class LvTypeKind(str, Enum):
     """LabVIEW scalar / aggregate kinds used across interface, IR, and codegen."""
@@ -20,6 +22,8 @@ class LvTypeKind(str, Enum):
     VARIANT = "Variant"
     PATH = "Path"
     ENUM = "Enum"
+    TIMESTAMP = "Timestamp"
+    WAVEFORM = "Waveform"
     UNKNOWN = "Unknown"
 
 
@@ -38,6 +42,8 @@ class LvType:
     kind: LvTypeKind = LvTypeKind.UNKNOWN
     element_type: LvType | None = None
     fields: list[tuple[str, LvType]] = field(default_factory=list)
+    rank: int | None = None
+    shape: list[int | None] = field(default_factory=list)
 
 
 @dataclass

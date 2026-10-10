@@ -15,23 +15,31 @@ class InternalFormat:
     vi_name: str
     pseudo: str              # cleaned block-diagram pseudo-Python
     subvi_info: str          # raw connector / terminal text from advisor
-    connector_pane: list[dict] = field(default_factory=list)  # parsed terminals
+    connector_pane: list[dict] = field(default_factory=list)  # legacy kind-only projection
     source: str = "unknown"  # AdvisorSource value — for debug / version forks
     diagram_image: str | None = None
     terminal_image: str | None = None
     compat_version: int = 2  # connector parsing and evidence-preserving pseudo cleanup
+    connector_contract: dict = field(default_factory=dict)  # complete recursive interface facts
 
 
 def normalize_advisor_output(raw: RawAdvisorOutput) -> InternalFormat:
     pseudo = _normalize_pseudo(raw.pseudo)
     subvi_info = _normalize_subvi_info(raw.subvi_info)
-    connector = _extract_connector_pane(subvi_info)
+    from ..graph.interface_parser import parse_interface
+
+    iface = parse_interface(subvi_info)
+    connector = [
+        {"direction": t.direction.value, "name": t.name, "type": t.lv_type.kind.value}
+        for t in iface.terminals
+    ]
     return InternalFormat(
         vi_path=raw.vi_path,
         vi_name=raw.vi_name,
         pseudo=pseudo,
         subvi_info=subvi_info,
         connector_pane=connector,
+        connector_contract=iface.to_dict(),
         source=raw.source.value,
         diagram_image=raw.diagram_image,
         terminal_image=raw.terminal_image,
@@ -64,10 +72,6 @@ def _extract_connector_pane(subvi_info: str) -> list[dict]:
     from ..graph.interface_parser import parse_interface
 
     return [
-        {
-            "direction": terminal.direction.value,
-            "name": terminal.name,
-            "type": terminal.lv_type.kind.value,
-        }
+        {"direction": terminal.direction.value, "name": terminal.name, "type": terminal.lv_type.kind.value}
         for terminal in parse_interface(subvi_info).terminals
     ]

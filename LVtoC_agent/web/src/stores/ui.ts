@@ -22,6 +22,18 @@ interface UiPrefs {
 
 interface UiStore extends UiPrefs {
   page: WorkbenchPage;
+  selectedRunId: string | null;
+  settingsDirty: boolean;
+  settingsBusy: boolean;
+  pendingNavigation: { page: WorkbenchPage; conversationId?: string | null } | null;
+  transcriptViews: Record<string, { top: number; pinned: boolean }>;
+  rememberTranscript: (id: string, top: number, pinned: boolean) => void;
+  forgetTranscript: (id: string) => void;
+  setSettingsGuard: (dirty: boolean, busy: boolean) => void;
+  confirmNavigation: () => void;
+  dismissNavigation: () => void;
+  selectRun: (id: string | null) => void;
+  persistPaneWidth: () => void;
   setPage: (page: WorkbenchPage) => void;
   setTheme: (theme: ThemeMode) => void;
   setDensity: (density: Density) => void;
@@ -101,7 +113,39 @@ export const useUiStore = create<UiStore>((set, get) => {
     ...initial,
     // 页面导航只保留在内存，重开工作台仍进入会话。
     page: "workspace",
-    setPage: (page) => { set({ page }); },
+    selectedRunId: null,
+    settingsDirty: false,
+    settingsBusy: false,
+    pendingNavigation: null,
+    transcriptViews: {},
+    rememberTranscript: (id, top, pinned) => {
+      // Presentation-only, bounded and never persisted to browser storage.
+      const entries = Object.entries(get().transcriptViews).filter(([key]) => key !== id).slice(-63);
+      set({ transcriptViews: { ...Object.fromEntries(entries), [id]: { top, pinned } } });
+    },
+    forgetTranscript: (id) => {
+      const remaining = { ...get().transcriptViews };
+      delete remaining[id];
+      set({ transcriptViews: remaining });
+    },
+    setSettingsGuard: (settingsDirty, settingsBusy) => set({ settingsDirty, settingsBusy }),
+    dismissNavigation: () => set({ pendingNavigation: null }),
+    confirmNavigation: () => {
+      const pending = get().pendingNavigation;
+      if (!pending || get().settingsBusy) return;
+      set({ page: pending.page, ...(pending.conversationId !== undefined ? { selectedConversationId: pending.conversationId, selectedRunId: null } : {}),
+        pendingNavigation: null, settingsDirty: false });
+      savePrefs(get());
+    },
+    selectRun: (id) => { set({ selectedRunId: id, rightPaneOpen: true }); },
+    persistPaneWidth: () => { savePrefs({ ...get() }); },
+    setPage: (page) => {
+      if (get().page === "settings" && page !== "settings") {
+        if (get().settingsBusy) return;
+        if (get().settingsDirty) { set({ pendingNavigation: { ...get().pendingNavigation, page } }); return; }
+      }
+      set({ page });
+    },
     setTheme: (theme) => {
       set({ theme });
       savePrefs({ ...get(), theme });
@@ -116,10 +160,13 @@ export const useUiStore = create<UiStore>((set, get) => {
     },
     setRightPaneWidth: (width) => {
       set({ rightPaneWidth: clampPaneWidth(width) });
-      savePrefs({ ...get() });
     },
     selectConversation: (id) => {
-      set({ selectedConversationId: id });
+      if (get().page === "settings") {
+        if (get().settingsBusy) return;
+        if (get().settingsDirty) { set({ pendingNavigation: { page: "workspace", conversationId: id } }); return; }
+      }
+      set({ selectedConversationId: id, selectedRunId: null });
       savePrefs({ ...get() });
     },
   };

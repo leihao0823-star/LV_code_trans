@@ -147,9 +147,18 @@ def _statements_checksum(statements: Sequence[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
+# Keep v1 byte-for-byte: old databases verify its original checksum.
+_MIGRATION_V2_STATEMENTS: Tuple[str, ...] = (
+    "ALTER TABLE conversation_state ADD COLUMN agent_mode TEXT NOT NULL"
+    " DEFAULT 'auto' CHECK (agent_mode IN ('auto', 'plan', 'edit', 'manual'))",
+    "CREATE TABLE run_acceptances (request_id TEXT PRIMARY KEY REFERENCES runs(request_id),"
+    " user_message_id TEXT NOT NULL UNIQUE REFERENCES messages(id))",
+)
+
 # (version, statements, checksum); append-only, never edit an applied entry.
 MIGRATIONS: Tuple[Tuple[int, Tuple[str, ...], str], ...] = (
     (1, _MIGRATION_V1_STATEMENTS, _statements_checksum(_MIGRATION_V1_STATEMENTS)),
+    (2, _MIGRATION_V2_STATEMENTS, _statements_checksum(_MIGRATION_V2_STATEMENTS)),
 )
 
 
@@ -226,7 +235,11 @@ class WorkbenchStore:
                 WorkbenchErrorCode.internal,
                 "无法打开工作台数据库: {}".format(error),
             ) from error
-        self._apply_migrations()
+        try:
+            self._apply_migrations()
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def _apply_pragmas(connection: sqlite3.Connection) -> None:

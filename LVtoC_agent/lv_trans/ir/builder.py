@@ -27,7 +27,7 @@ def build_ir(
     body, pseudo_params = _parse_body(pseudo)
   # Prefer connector pane from subvi_info; pseudo def params drive codegen signature.
     terminals = iface.terminals
-    if not terminals and pseudo_params:
+    if not terminals and pseudo_params and iface.declaration_status not in ("declared", "failed"):
         terminals = [
             Terminal(name=p, direction=TerminalDirection.INPUT, lv_type=LvType(kind=LvTypeKind.UNKNOWN))
             for p in pseudo_params
@@ -40,9 +40,12 @@ def build_ir(
         terminals=terminals,
         callees=[],
         body=body,
-        pseudo_params=pseudo_params,
+        pseudo_params=pseudo_params if iface.declaration_status not in ("declared", "failed") else [],
         scc_strategy=scc_strategy,
-        ir_version=4,
+        ir_version=5,
+        interface_status=iface.declaration_status,
+        interface_diagnostics=list(iface.diagnostics),
+        output_slots=dict(iface.output_slots),
     )
     return canonicalize_module_control_flow(module)
 

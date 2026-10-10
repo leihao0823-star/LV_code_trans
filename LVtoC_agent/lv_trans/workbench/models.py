@@ -16,7 +16,7 @@ from uuid import uuid4
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids an import cycle
     from .events import EventEnvelope
 
-DB_SCHEMA_VERSION = 1
+DB_SCHEMA_VERSION = 2
 EVENT_SCHEMA_VERSION = 1
 MESSAGE_PAYLOAD_VERSION = 1
 
@@ -34,7 +34,8 @@ MAX_ARTIFACT_MANIFEST_BYTES = 256 * 1024
 MAX_ARTIFACT_HASH_BYTES = 64 * 1024 * 1024
 
 # Settings metadata bounds (design §7.2): non-secret fields only.
-SETTINGS_SCOPES = frozenset({"chat", "conversion"})
+SETTINGS_SCOPES = frozenset({"chat", "agent", "conversion"})
+AGENT_MODES = frozenset({"auto", "plan", "edit", "manual"})
 MAX_SETTINGS_METADATA_BYTES = 256 * 1024
 
 # Field-NAME pattern for suspected credentials (design §5.3 step 4).  It is
@@ -149,6 +150,8 @@ class ConversationState:
     approved_vi_paths: Tuple[str, ...] = ()
     approved_vi_folders: Tuple[str, ...] = ()
     legacy_extras: Dict[str, Any] = field(default_factory=dict)
+    agent_mode: str = "auto"
+    draft_quote: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)

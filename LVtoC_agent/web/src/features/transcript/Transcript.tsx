@@ -13,7 +13,13 @@ import {
   Loader2,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMessages } from "../../app/queries";
+import { useUiStore } from "../../stores/ui";
+import { composerController, useComposerStore } from "../composer/ComposerController";
+import { MessageActions } from "./MessageActions";
+import { MessageQuote, messageText, quoteFromMessage, readMessageQuote } from "./MessageQuote";
+import { Button } from "../../components/Button";
 import { api } from "../../transport/client";
 import type { ApprovalSnapshotDto, MessageRecordDto } from "../../contracts/api";
 import { useRunsStore, type RunTail, type ToolEntry } from "../../stores/runs";
@@ -37,26 +43,14 @@ export function Transcript({
     activeRequestId === null ? undefined : state.tails[activeRequestId],
   );
 
-  const messages = useQuery({
-    queryKey: ["messages", conversationId],
-    queryFn: async ({ signal }) => {
-      const collected: MessageRecordDto[] = [];
-      let after = 0;
-      for (;;) {
-        const page = await api.listMessages(
-          conversationId,
-          { after_ordinal: after, limit: 200 },
-          signal,
-        );
-        collected.push(...page.items);
-        if (page.next_after_ordinal === null) {
-          break;
-        }
-        after = page.next_after_ordinal;
-      }
-      return collected;
-    },
-  });
+  const messages = useMessages(conversationId);
+  const submission = useComposerStore((state) => state.entries[conversationId]?.submission);
+  const history = useMemo(() => {
+    const byId = new Map<string, MessageRecordDto>();
+    for (const page of messages.data?.pages ?? []) for (const message of page.items) byId.set(message.id, message);
+    if (submission?.userMessage) byId.set(submission.userMessage.id, submission.userMessage);
+    return [...byId.values()].sort((a, b) => a.ordinal - b.ordinal);
+  }, [messages.data, submission]);
 
   // run 终态后刷新完成历史（用户消息由服务端落库）
   const terminal = tail?.projection.terminal === true;
@@ -79,10 +73,20 @@ export function Transcript({
   });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [pinned, setPinned] = useState(true);
+  const [savedView] = useState(() => useUiStore.getState().transcriptViews[conversationId]);
+  const [pinned, setPinned] = useState(savedView?.pinned ?? true);
+  const restoredView = useRef(false);
+  useLayoutEffect(() => {
+    if (restoredView.current || messages.isPending) return;
+    const el = containerRef.current;
+    if (el) {
+      el.scrollTop = savedView && !savedView.pinned ? savedView.top : el.scrollHeight;
+      restoredView.current = true;
+    }
+  }, [messages.isPending, savedView]);
 
   const contentSignature = String(
-    messages.data?.map((m) => m.ordinal).join(",") ?? "",
+    history.map((m) => m.ordinal).join(","),
   ).concat(
     "|",
     tail?.projection.text.length.toString() ?? "0",
@@ -105,11 +109,30 @@ export function Transcript({
     if (el === null) {
       return;
     }
+    // 用户已选择阅读位置时，迟到的首屏历史不得再执行初始定位。
+    restoredView.current = true;
     const atBottom =
       el.scrollHeight - el.scrollTop - el.clientHeight < PIN_THRESHOLD_PX;
     setPinned(atBottom);
-  }, []);
+    useUiStore.getState().rememberTranscript(conversationId, el.scrollTop, atBottom);
+  }, [conversationId]);
 
+  const olderAnchor = useRef<{ height: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (messages.isFetchingNextPage) return;
+    const el = containerRef.current;
+    const anchor = olderAnchor.current;
+    if (el && anchor) {
+      el.scrollTop = anchor.top + el.scrollHeight - anchor.height;
+      olderAnchor.current = null;
+    }
+  }, [messages.data, messages.isFetchingNextPage]);
+  const loadOlder = () => {
+    const el = containerRef.current;
+    if (el) olderAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    setPinned(false);
+    void messages.fetchNextPage();
+  };
   const prevSignatureRef = useRef(contentSignature);
   useEffect(() => {
     const grew = contentSignature.length >= prevSignatureRef.current.length;
@@ -134,11 +157,28 @@ export function Transcript({
         tabIndex={0}
         aria-label="会话记录"
       >
-        {messages.data?.map((message) => (
-          <HistoryMessage key={message.id} message={message} />
+        {messages.isPending && <p role="status" className="wb-hint">加载最近消息…</p>}
+        {messages.isError && <p role="alert">消息加载失败。<Button onClick={() => { void messages.refetch(); }}>重试</Button></p>}
+        {messages.hasNextPage && <Button className="wb-load-older" busy={messages.isFetchingNextPage} onClick={loadOlder}>加载更早消息</Button>}
+        {history.filter((message) =>
+          message.kind !== "tool_memory" &&
+          !(tail !== undefined && tail.projection.text !== "" && message.request_id === activeRequestId && message.role === "assistant"),
+        ).map((message) => (
+          <HistoryMessage key={message.id} message={message} conversationId={conversationId} />
         ))}
+        {submission !== undefined && submission !== null && submission.status !== "accepted" && (
+          <article className="wb-message" data-role="user" data-submission={submission.status}>
+            <header className="wb-message-role">你 · {submission.status === "submitting" ? "发送中" : submission.status === "uncertain" ? "待核对" : "未发送"}</header>
+            <div className="wb-message-body">
+              {submission.quote && <MessageQuote quote={submission.quote} />}
+              <p className="wb-submission-text">{submission.message}</p>
+              {submission.attachments.map((item) => <span className="wb-chip" key={item.grant_id}>{item.display_name}</span>)}
+            </div>
+            <MessageActions text={submission.message} />
+          </article>
+        )}
         {tail !== undefined && <ActiveTail tail={tail} approvals={approvals.data?.items ?? []} />}
-        {messages.data?.length === 0 && tail === undefined && (
+        {history.length === 0 && tail === undefined && !submission && (
           <p className="wb-transcript-empty">开始新对话，或从下方输入第一条消息。</p>
         )}
       </div>
@@ -149,6 +189,7 @@ export function Transcript({
           onClick={() => {
             setSeenSignature(contentSignature);
             setPinned(true);
+            useUiStore.getState().forgetTranscript(conversationId);
             const el = containerRef.current;
             if (el !== null) {
               el.scrollTop = el.scrollHeight;
@@ -166,23 +207,28 @@ export function Transcript({
   );
 }
 
-function HistoryMessage({ message }: { message: MessageRecordDto }): JSX.Element {
+const HistoryMessage = memo(function HistoryMessage({ message, conversationId }: { message: MessageRecordDto; conversationId: string }): JSX.Element {
+  const selectRun = useUiStore((state) => state.selectRun);
   const isUser = message.role === "user";
+  const text = messageText(message);
+  const sourceQuote = quoteFromMessage(message);
+  const savedQuote = readMessageQuote(message.payload["quoted_message"]);
   return (
     <article className="wb-message" data-role={message.role} data-kind={message.kind}>
-      <header className="wb-message-role">{isUser ? "你" : "助手"}</header>
+      <header className="wb-message-role">{isUser ? "你" : "助手"}
+        {message.request_id && <button type="button" className="wb-run-link" onClick={() => selectRun(message.request_id)}>查看本轮</button>}
+      </header>
       <div className="wb-message-body">
-        <MarkdownMessage
-          text={typeof message.payload["text"] === "string"
-            ? (message.payload["text"] as string)
-            : JSON.stringify(message.payload)}
-        />
+        {savedQuote && <MessageQuote quote={savedQuote} />}
+        <MarkdownMessage text={text} />
       </div>
+      {(message.role === "user" || message.role === "assistant") && <MessageActions text={text}
+        onQuote={sourceQuote ? () => composerController.setQuote(conversationId, sourceQuote) : undefined} />}
     </article>
   );
-}
+});
 
-function ActiveTail({
+export function ActiveTail({
   tail,
   approvals,
 }: {
@@ -197,15 +243,20 @@ function ActiveTail({
 
   return (
     <section className="wb-active-run" aria-label="进行中的回复">
+      {tail.connectionError && <p className="wb-connection-notice" role="status">{tail.connectionError}
+        {tail.stream === "error" && <Button onClick={() => useRunsStore.getState().markStream(tail.requestId, "connecting")}>重试连接 / 刷新历史</Button>}
+      </p>}
       {projection.reasoning !== "" && (
         <details className="wb-reasoning">
           <summary>思考过程</summary>
           <div className="wb-reasoning-body">{projection.reasoning}</div>
         </details>
       )}
-      {projection.tools.map((tool) => (
-        <ToolRow key={tool.tool_call_id} tool={tool} />
-      ))}
+      {projection.tools.filter((tool) => tool.status !== "completed" || tool.ok !== true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
+      {projection.tools.some((tool) => tool.status === "completed" && tool.ok === true) && <details className="wb-completed-activity">
+        <summary>已完成活动 · {projection.tools.filter((tool) => tool.status === "completed" && tool.ok === true).length}</summary>
+        {projection.tools.filter((tool) => tool.status === "completed" && tool.ok === true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
+      </details>}
       {pending !== undefined && <ApprovalCard approval={pending} />}
       {projection.text !== "" && (
         <article className="wb-message" data-role="assistant" data-active="true">
@@ -213,6 +264,7 @@ function ActiveTail({
           <div className="wb-message-body">
             <MarkdownMessage text={projection.text} />
           </div>
+          <MessageActions text={projection.text} />
         </article>
       )}
       <RunStatusRow tail={tail} />
@@ -226,8 +278,9 @@ function ActiveTail({
   );
 }
 
-function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
-  const icon =
+export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
+  const incomplete = tool.status === "completed" && tool.ok !== true;
+  const icon = incomplete ? <AlertTriangle size={14} aria-hidden /> :
     tool.status === "completed" ? (
       <CheckCircle2 size={14} aria-hidden />
     ) : tool.status === "failed" ? (
@@ -236,13 +289,13 @@ function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
       <Loader2 size={14} aria-hidden className="wb-spin" />
     );
   return (
-    <div className="wb-tool-row" data-status={tool.status}>
+    <div className="wb-tool-row" data-status={incomplete ? "degraded" : tool.status}>
       {icon}
       <code>{tool.tool_name}</code>
       <span className="wb-hint">
         {tool.status === "progress"
           ? (tool.phase ?? "进行中")
-          : statusLabel(tool.status)}
+          : incomplete ? (tool.phase || "未完整完成 / 未验证") : statusLabel(tool.status)}
       </span>
       {tool.status === "failed" && tool.error !== undefined && (
         <span className="wb-error-text">{tool.error}</span>

@@ -107,3 +107,12 @@ class IrModule:
     pseudo_source: str = ""
     extraction_source: str = "vi_advisor"
     semantic_bindings: list[Any] = field(default_factory=list)
+    interface_status: str = "missing"
+    interface_diagnostics: list[str] = field(default_factory=list)
+    output_slots: dict[str, int] = field(default_factory=dict)
+    panel_terminals: list[Terminal] = field(default_factory=list)
+    control_bindings: dict[str, str] = field(default_factory=dict)
+    dataflow_status: str = "not_verified"
+    dataflow_diagnostics: list[dict[str, str]] = field(default_factory=list)
+    execution_outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    panel_defaults: dict[str, Any] = field(default_factory=dict)

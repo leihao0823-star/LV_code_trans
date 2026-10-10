@@ -179,3 +179,41 @@ def test_recursive_parse_resolves_children_outside_project_root(tmp_path: Path):
     assert set(nodes) == {"Main.vi", "External Child.vi"}
     assert nodes["External Child.vi"].depth == 1
     assert nodes["External Child.vi"].status == AgentStatus.SUCCEEDED.value
+
+
+def test_empty_cached_extraction_fails_without_retry_and_sibling_continues(tmp_path):
+    main = _make_vi(tmp_path, "Main.vi")
+    empty = _make_vi(tmp_path, "Empty.vi")
+    sibling = _make_vi(tmp_path, "Sibling.vi")
+
+    def forbidden_extract(path):
+        raise AssertionError("explicit cached extraction must not retry COM")
+
+    for pseudo in ("", " \r\n\t "):
+        request = RecursiveParseRequest(
+            main_vi_path=str(main), project_root=tmp_path, run_id="empty-cache",
+            pseudo_by_path={str(main): PSEUDO, str(empty): pseudo, str(sibling): PSEUDO},
+            subvi_by_path={str(main): _subvi_info(empty, sibling), str(empty): "", str(sibling): ""},
+            extract_fn=forbidden_extract,
+        )
+        tree = RecursiveParseCoordinator(tmp_path / "agent-output").parse_recursively(request)
+        nodes = {Path(node.vi_path).name: node for node in tree.nodes_by_path.values()}
+        assert nodes["Empty.vi"].extraction_status == "failed"
+        assert nodes["Empty.vi"].parse_status != "succeeded"
+        assert nodes["Empty.vi"].skipped_reason == "missing_extraction"
+        assert any("no pseudo code" in item for item in nodes["Empty.vi"].diagnostics)
+        assert nodes["Sibling.vi"].status == AgentStatus.SUCCEEDED.value
+
+
+def test_whitespace_fresh_extraction_is_not_cached(tmp_path):
+    from types import SimpleNamespace
+
+    main = _make_vi(tmp_path, "Main.vi")
+    pseudo_cache, info_cache = {}, {}
+    pseudo, info, error = RecursiveParseCoordinator._resolve_extraction(
+        main, pseudo_cache, info_cache,
+        lambda path: SimpleNamespace(ok=True, pseudo_code=" \n\t", subvi_info=""),
+    )
+    assert error and "no pseudo code" in error
+    assert not pseudo and not info
+    assert pseudo_cache == {} and info_cache == {}

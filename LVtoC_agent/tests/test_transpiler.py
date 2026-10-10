@@ -2948,7 +2948,7 @@ class _FakeComVI:
         object.__setattr__(self, name, value)
 
 
-def _fake_com_layer(monkeypatch, com_vis, app_properties=None):
+def _fake_com_layer(monkeypatch, fake_sta_binding, com_vis, app_properties=None):
     """Patch module-level COM entry points so probe_reentrancy needs no LabVIEW."""
 
     import types
@@ -2968,7 +2968,7 @@ def _fake_com_layer(monkeypatch, com_vis, app_properties=None):
         dynamic=types.SimpleNamespace(Dispatch=lambda obj: obj)
     )
     application = _FakeApplication()
-    monkeypatch.setattr(client_module, "_dispatch_labview_application", lambda: application)
+    fake_sta_binding(application)
     monkeypatch.setattr(client_module, "_win32com_client", lambda: fake_win32com)
     return client_module
 
@@ -2978,16 +2978,20 @@ def _count_com_init_pairs(monkeypatch):
 
     pythoncom = pytest.importorskip("pythoncom")
     calls = []
-    monkeypatch.setattr(pythoncom, "CoInitialize", lambda: calls.append("init"))
+    monkeypatch.setattr(pythoncom, "CoInitializeEx", lambda flag: calls.append("init"))
     monkeypatch.setattr(pythoncom, "CoUninitialize", lambda: calls.append("uninit"))
     return calls
 
 
-def _probe_client():
-    return ViAdvisorClient()
+def _probe_metadata(method, *args):
+    client = ViAdvisorClient()
+    try:
+        return getattr(client, method)(*args)
+    finally:
+        client.close()
 
 
-def test_probe_reentrancy_reads_full_metadata(monkeypatch, tmp_path):
+def test_probe_reentrancy_reads_full_metadata(monkeypatch, tmp_path, fake_sta_binding):
     """All properties present: raw flags stay raw, tuples become str lists."""
 
     vi_path = str(tmp_path / "demo.vi")
@@ -3002,10 +3006,10 @@ def test_probe_reentrancy_reads_full_metadata(monkeypatch, tmp_path):
             "_CalleesPaths": (str(tmp_path / "a.vi"), str(tmp_path / "b.vi")),
         }
     )
-    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+    _fake_com_layer(monkeypatch, fake_sta_binding, {vi_path: com_vi})
     com_calls = _count_com_init_pairs(monkeypatch)
 
-    info = _probe_client().probe_reentrancy(vi_path)
+    info = _probe_metadata("probe_reentrancy", vi_path)
 
     assert info["path"] == vi_path
     assert info["qualified_name"] == "demo.lvlib:demo.vi"
@@ -3022,7 +3026,7 @@ def test_probe_reentrancy_reads_full_metadata(monkeypatch, tmp_path):
     assert com_vi._public_writes == []
 
 
-def test_probe_reentrancy_survives_per_property_failures(monkeypatch, tmp_path):
+def test_probe_reentrancy_survives_per_property_failures(monkeypatch, tmp_path, fake_sta_binding):
     """A failing _CalleesPaths stays distinguishable from an empty list."""
 
     vi_path = str(tmp_path / "packed.vi")
@@ -3039,9 +3043,9 @@ def test_probe_reentrancy_survives_per_property_failures(monkeypatch, tmp_path):
             "ExecState": AttributeError("ExecState"),
         },
     )
-    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+    _fake_com_layer(monkeypatch, fake_sta_binding, {vi_path: com_vi})
 
-    info = _probe_client().probe_reentrancy(vi_path)
+    info = _probe_metadata("probe_reentrancy", vi_path)
 
     assert info["is_reentrant"] is True  # 整数 1 归一为布尔
     assert info["callee_paths"] is None  # 读失败 ≠ 空列表
@@ -3052,42 +3056,42 @@ def test_probe_reentrancy_survives_per_property_failures(monkeypatch, tmp_path):
     assert info["probe_error"] is None
 
 
-def test_probe_reentrancy_keeps_unknown_flag_values_unclassified(monkeypatch, tmp_path):
+def test_probe_reentrancy_keeps_unknown_flag_values_unclassified(monkeypatch, tmp_path, fake_sta_binding):
     """IsReentrant=2 / 缺失不能被悄悄折算成任一模式。"""
 
     vi_path = str(tmp_path / "weird.vi")
     com_vi = _FakeComVI(properties={"VIType": 1, "IsReentrant": 2, "ReentrancyType": 0})
-    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+    _fake_com_layer(monkeypatch, fake_sta_binding, {vi_path: com_vi})
 
-    info = _probe_client().probe_reentrancy(vi_path)
+    info = _probe_metadata("probe_reentrancy", vi_path)
 
     assert info["is_reentrant"] is None
     assert info["reentrancy_type"] == 0
     assert info["qualified_name"] is None  # Name 读取失败 → None + 记录
 
     missing = _FakeComVI(properties={"VIType": 1, "ReentrancyType": 1})
-    _fake_com_layer(monkeypatch, {vi_path: missing})
-    info2 = _probe_client().probe_reentrancy(vi_path)
+    _fake_com_layer(monkeypatch, fake_sta_binding, {vi_path: missing})
+    info2 = _probe_metadata("probe_reentrancy", vi_path)
     assert info2["is_reentrant"] is None
 
 
-def test_probe_reentrancy_forbidden_members_never_touched(monkeypatch, tmp_path):
+def test_probe_reentrancy_forbidden_members_never_touched(monkeypatch, tmp_path, fake_sta_binding):
     """读探测不得触发 Run/Save/Abort/SetControlValue 或任何属性写。"""
 
     vi_path = str(tmp_path / "guard.vi")
     com_vi = _FakeComVI(properties={"VIType": 1, "IsReentrant": False, "ReentrancyType": 1})
-    _fake_com_layer(monkeypatch, {vi_path: com_vi})
+    _fake_com_layer(monkeypatch, fake_sta_binding, {vi_path: com_vi})
 
-    info = _probe_client().probe_reentrancy(vi_path)
+    info = _probe_metadata("probe_reentrancy", vi_path)
 
     assert info["probe_error"] is None
     assert com_vi._public_writes == []
 
 
-def test_probe_application_info_is_guarded(monkeypatch):
-    client_module = _fake_com_layer(monkeypatch, {}, app_properties={"Version": "20.0.1f1"})
+def test_probe_application_info_is_guarded(monkeypatch, fake_sta_binding):
+    client_module = _fake_com_layer(monkeypatch, fake_sta_binding, {}, app_properties={"Version": "20.0.1f1"})
 
-    info = _probe_client().probe_application_info()
+    info = _probe_metadata("probe_application_info")
 
     assert info["labview_version"] == "20.0.1f1"
     assert "ApplicationDirectory" in info["property_errors"]
@@ -3875,6 +3879,61 @@ def test_signature_lookup_after_load(tmp_path):
     assert sig is not None
     assert [p.name for p in sig.params] == ["x"]
     assert [r.name for r in sig.returns] == ["y"]
+
+
+def test_declared_signature_persists_recursive_types_and_slots(tmp_path):
+    from lv_trans.ir.type_codec import array_type, terminal_to_dict
+    from lv_trans.ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
+
+    vi = str(tmp_path / "Child.vi")
+    array = array_type(LvType(LvTypeKind.I32), 2)
+    record = {
+        "interface_status": "declared",
+        "output_slots": {"result": 3},
+        "target_abis": {"python": "scalar-or-ordered-tuple-v1"},
+        "params": [terminal_to_dict(Terminal("data", TerminalDirection.INPUT, array))],
+        "returns": [terminal_to_dict(Terminal("result", TerminalDirection.OUTPUT, array))],
+    }
+    sdk = SDKLibrary()
+    sdk.add_converted_vi(vi, record, "# converted\n")
+    sdk.save(tmp_path / "sdk")
+    restored = SDKLibrary.load(tmp_path / "sdk").get_subvi_signature(vi)
+    assert restored.declaration_status == "declared"
+    assert restored.output_slots == {"result": 3}
+    assert restored.params[0].lv_type == array
+    assert restored.returns[0].lv_type == array
+    assert restored.target_abis == record["target_abis"]
+
+
+def test_declared_empty_signature_overrides_inferred_panel_signature(tmp_path):
+    vi = str(tmp_path / "Build Array.vi")
+    sdk = SDKLibrary()
+    sdk.add_converted_vi(vi, IR, CODE)
+    sdk.add_converted_vi(vi, {"interface_status": "declared", "params": [], "returns": []}, "# panel adapter\n")
+    signature = sdk.get_subvi_signature(vi)
+    assert signature.declaration_status == "declared"
+    assert signature.params == signature.returns == []
+
+
+def test_declared_dependency_cannot_bind_same_stem_other_path(tmp_path):
+    from lv_trans.ir.ast_builder import resolve_subvi_fn, subvis_from_sdk
+
+    first, second = str(tmp_path / "a" / "Util.vi"), str(tmp_path / "b" / "Util.vi")
+    sdk = SDKLibrary()
+    sdk.add_converted_vi(first, {**IR, "interface_status": "declared", "function_name": "a_util"}, CODE)
+    assert sdk.get_subvi_signature(second) is None
+    assert resolve_subvi_fn(second, sdk) == ("", False)
+    assert subvis_from_sdk(sdk, [second]) == []
+    sdk.add_converted_vi(second, {**IR, "interface_status": "declared", "function_name": "b_util"}, CODE)
+    assert resolve_subvi_fn(second, sdk) == ("b_util", True)
+    assert [r.function_name for r in subvis_from_sdk(sdk, [second])] == ["b_util"]
+
+
+def test_ambiguous_legacy_dependency_is_not_resolved_by_stem(tmp_path):
+    sdk = SDKLibrary()
+    for directory in ("a", "b"):
+        sdk.add_converted_vi(str(tmp_path / directory / "Util.vi"), IR, CODE)
+    assert sdk.get_subvi_signature(str(tmp_path / "c" / "Util.vi")) is None
 
 
 def test_signature_lookup_stem_fallback(tmp_path):

@@ -47,7 +47,7 @@ pre {
 
 /* 密度（§9.4）：compact 收紧行高与消息间距 */
 :root[data-density="compact"] body {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
 }
 

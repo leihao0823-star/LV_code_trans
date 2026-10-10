@@ -11,7 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src tests/spa vite.config.ts eslint.config.mjs",
-    "contracts:openapi": "cd .. && py -3.10-32 -B -m lv_trans.workbench.api.export_schema --out web/openapi.workbench.json",
+    "contracts:openapi": "cd .. && .venv\\Scripts\\python.exe -B -m lv_trans.workbench.api.export_schema --out web/openapi.workbench.json",
     "contracts:generate": "npm run contracts:openapi && openapi-typescript openapi.workbench.json -o src/contracts/schema.d.ts",
     "contracts:check": "npm run contracts:generate && git diff --exit-code -- src/contracts/schema.d.ts"
   },

@@ -11,6 +11,7 @@ interface ConfirmDialogProps {
   body: string;
   confirmLabel: string;
   cancelLabel?: string;
+  acknowledgementLabel?: string;
   danger?: boolean;
   busy?: boolean;
   onConfirm: () => void;
@@ -23,6 +24,7 @@ export function ConfirmDialog({
   body,
   confirmLabel,
   cancelLabel = "取消",
+  acknowledgementLabel = "我已了解此操作不可撤销",
   danger = false,
   busy = false,
   onConfirm,
@@ -70,7 +72,7 @@ export function ConfirmDialog({
               setAcknowledged(event.target.checked);
             }}
           />
-          我已了解此操作不可撤销
+          {acknowledgementLabel}
         </label>
       )}
     </Dialog>

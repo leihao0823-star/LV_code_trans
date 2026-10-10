@@ -31,11 +31,14 @@ from .models import (
     CreatedRun,
     RunRecord,
     RunStatus,
+    MAX_MESSAGE_PAYLOAD_BYTES,
+    MESSAGE_PAYLOAD_VERSION,
     looks_like_credential_field,
     new_id,
     utc_now_iso,
 )
 from .store import WorkbenchStore
+from .conversations import _require_json_payload
 
 RUN_TRANSITIONS: Dict[RunStatus, frozenset] = {
     RunStatus.preparing: frozenset(
@@ -73,6 +76,9 @@ CONFIG_SUMMARY_FIELDS = (
     "thinking_enabled",
     "action",
     "target",
+    "vi_permission_mode", "chat_revision", "agent_revision", "policy_revision",
+    "effective_config_digest", "prompt_version", "tool_contract_version", "phase", "skill_count",
+    "skill_versions",
 )
 
 _TERMINAL_VALUES = tuple(sorted(status.value for status in TERMINAL_RUN_STATUSES))
@@ -107,7 +113,14 @@ def filter_config_summary(config: Dict[str, Any]) -> Dict[str, Any]:
             )
         if key not in CONFIG_SUMMARY_FIELDS:
             continue
-        if value is None or isinstance(value, (str, int, float, bool)):
+        if key == "skill_versions":
+            if isinstance(value, list) and len(value) <= 5:
+                filtered[key] = [
+                    {field: item[field] for field in ("id", "version", "digest")
+                     if isinstance(item.get(field), str)}
+                    for item in value if isinstance(item, dict)
+                ]
+        elif value is None or isinstance(value, (str, int, float, bool)):
             filtered[key] = value
     return filtered
 
@@ -150,8 +163,13 @@ class RunRepository:
 
     # -- creation -----------------------------------------------------------
 
-    def create_run(self, input: CreateRunInput) -> CreatedRun:
-        """Idempotent creation: same key + digest returns the existing run."""
+    def create_run(self, input: CreateRunInput, user_text: Optional[str] = None,
+                   quoted_message: Optional[Dict[str, Any]] = None) -> CreatedRun:
+        """First acceptance binds run and its one user fact in one transaction.
+
+        Repository-only legacy callers can omit user_text; application accepts
+        always provide it. The second key check precedes every write.
+        """
 
         config_summary = filter_config_summary(input.config_summary)
         now = utc_now_iso()
@@ -263,6 +281,25 @@ class RunRepository:
                     request_id,
                 ),
             )
+            if user_text is not None:
+                body = {"role": "user", "content": user_text}
+                if quoted_message is not None:
+                    body["quoted_message"] = quoted_message
+                payload = _require_json_payload(body, limit_bytes=MAX_MESSAGE_PAYLOAD_BYTES)
+                message_id = new_id()
+                ordinal = connection.execute(
+                    "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM messages WHERE conversation_id = ?",
+                    (input.conversation_id,),
+                ).fetchone()[0]
+                connection.execute(
+                    "INSERT INTO messages (id, conversation_id, request_id, ordinal, role, kind,"
+                    " payload_version, payload_json) VALUES (?, ?, ?, ?, 'user', 'message', ?, ?)",
+                    (message_id, input.conversation_id, request_id, ordinal, MESSAGE_PAYLOAD_VERSION, payload),
+                )
+                connection.execute("INSERT INTO run_acceptances (request_id, user_message_id) VALUES (?, ?)",
+                                   (request_id, message_id))
+                connection.execute("UPDATE conversations SET updated_at = ? WHERE id = ?",
+                                   (now, input.conversation_id))
             record = self._get_record_in(connection, request_id)
             return CreatedRun(record=record, created=True, envelope=envelope)
 
@@ -278,6 +315,50 @@ class RunRepository:
             ).fetchone()
         )
         return _run_row_to_record(row) if row is not None else None
+
+    def get_run_by_idempotency_key(
+        self, conversation_id: str, idempotency_key: str
+    ) -> Optional[RunRecord]:
+        """Exact conversation/key lookup; this read never submits or retries."""
+
+        row = self._store.execute(
+            lambda connection: connection.execute(
+                "SELECT {} FROM runs WHERE conversation_id = ?"
+                " AND idempotency_key = ?".format(_RUN_COLUMNS),
+                (conversation_id, idempotency_key),
+            ).fetchone()
+        )
+        return _run_row_to_record(row) if row is not None else None
+
+    def active_run_summaries(
+        self, conversation_ids: Sequence[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        """Batch compact read for a bounded conversation page, no projections."""
+
+        if not conversation_ids:
+            return {}
+
+        def _op(connection: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
+            rows = connection.execute(
+                "SELECT conversation_id, request_id, status, phase, last_sequence"
+                " FROM runs WHERE conversation_id IN ({}) AND status IN ({})"
+                " ORDER BY created_at, request_id".format(
+                    ", ".join("?" for _ in conversation_ids),
+                    ", ".join("?" for _ in _ACTIVE_VALUES),
+                ),
+                (*conversation_ids, *_ACTIVE_VALUES),
+            ).fetchall()
+            return {
+                str(row[0]): {
+                    "request_id": str(row[1]),
+                    "status": str(row[2]),
+                    "phase": str(row[3]),
+                    "last_sequence": int(row[4]),
+                }
+                for row in rows
+            }
+
+        return self._store.execute(_op)
 
     def list_active_runs(self, conversation_id: str) -> List[RunRecord]:
         def _op(connection: sqlite3.Connection) -> List[RunRecord]:
@@ -629,9 +710,10 @@ class RunCommitter:
                 self._locks[key] = lock
             return lock
 
-    def create_run(self, input: CreateRunInput) -> CreatedRun:
+    def create_run(self, input: CreateRunInput, user_text: Optional[str] = None,
+                   quoted_message: Optional[Dict[str, Any]] = None) -> CreatedRun:
         with self._lock_for("conversation:{}".format(input.conversation_id)):
-            created = self._repository.create_run(input)
+            created = self._repository.create_run(input, user_text=user_text, quoted_message=quoted_message)
         if created.created and created.envelope is not None:
             self._hub.publish(created.envelope)
         return created

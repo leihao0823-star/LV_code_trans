@@ -82,6 +82,26 @@ def test_component_publication_has_one_durable_barrier(tmp_path, monkeypatch, fa
     assert len(calls) == (0 if failure == "second_member" else 1)
 
 
+@pytest.mark.parametrize('target', ['python', 'c'])
+def test_prior_generator_contract_evidence_cannot_be_reused(tmp_path, target):
+    from lv_trans.registry.hashing import GENERATOR_VERSION
+
+    vi, source, registration, current = package(tmp_path, target)
+    language = TargetLanguage.PYTHON if target == 'python' else TargetLanguage.C
+    registry = ConversionRegistry(tmp_path, language)
+    registry.register(vi, source, **registration)
+    assert registry.check_freshness(vi, **current).eligible
+    data = json.loads(registry._path.read_text(encoding='utf-8'))
+    data['entries'][0]['generator_version'] = GENERATOR_VERSION - 1
+    registry._path.write_text(json.dumps(data), encoding='utf-8')
+    loaded = ConversionRegistry(tmp_path, language)
+    freshness = loaded.check_freshness(vi, **current)
+    assert not freshness.eligible
+    assert 'generator_version_changed' in freshness.reasons
+    assert not loaded.qualified_keys
+    assert not sdk_from_registry(loaded).converted_python
+
+
 def test_target_partition_reload_and_sdk_qualification(tmp_path):
     vi, source, registration, current = package(tmp_path)
     python = ConversionRegistry(tmp_path, TargetLanguage.PYTHON)

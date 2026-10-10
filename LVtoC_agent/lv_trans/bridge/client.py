@@ -5,17 +5,15 @@ from __future__ import annotations
 import os
 import logging
 import subprocess
-import tempfile
 import threading
 import time
-import uuid
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ..common.exceptions import ComDisconnectedError, ComTimeoutError
+from ..common.exceptions import ComDisconnectedError, ComTimeoutError, ExtractError, ExtractErrorCode
+from .readiness import EXEC_BAD, EXEC_IDLE, EXEC_RUNNING, read_vi_readiness
 from ..common.polymorphic import instance_names, resolve_names_to_paths
-from . import labview_bitness
+from . import com_binding, labview_bitness
 from .config import OUTPUT_TERMINALS, OUTPUT_TERMINALS_LEGACY, TOOL_VIS
 
 
@@ -61,7 +59,7 @@ class BlockingDialogError(ViAdvisorError):
         self.session_valid = session_valid
 
 
-class PolymorphicViError(ViAdvisorError):
+class PolymorphicViError(ExtractError, ViAdvisorError):
     """Target VI is polymorphic; vi_advisor cannot extract a block diagram from it.
 
     A polymorphic VI is only an instance table — it has no panel or diagram of
@@ -77,6 +75,7 @@ class PolymorphicViError(ViAdvisorError):
         instances: list[str],
         *,
         ordered: bool = False,
+        stage: str = "advisory_type_probe",
     ) -> None:
         self.vi_path = vi_path
         self.instances = list(instances)
@@ -89,13 +88,22 @@ class PolymorphicViError(ViAdvisorError):
         else:
             listing = "\n".join(f"  - {item}" for item in self.instances)
         super().__init__(
+            ExtractErrorCode.LV_POLYMORPHIC,
             "{} 是多态 VI（VIType={}），本身没有程序框图，"
             "get_labview_vi_content 无法解析它。请改为解析它的实例 VI：\n{}{}".format(
                 vi_path,
                 _VITYPE_POLYMORPHIC,
                 listing or "  （未能读取实例列表）",
                 "" if self.ordered else "\n  （顺序未知，勿用于对应 selection 索引）",
-            )
+            ),
+            vi_path,
+            details={
+                "stage": stage,
+                "classification": "polymorphic",
+                "vi_type": _VITYPE_POLYMORPHIC,
+                "instances": self.instances,
+                "ordered": self.ordered,
+            },
         )
 
 
@@ -107,7 +115,7 @@ def _cancel_requested(cancel_event: Any | None) -> bool:
 
 
 def _com_timeout_seconds(default: float = 120.0) -> float:
-    """LV_TRANS_COM_TIMEOUT (seconds); default 120. Set 0 to disable."""
+    """Read the legacy timeout; STA operations normalize nonpositive/invalid values."""
     raw = os.environ.get("LV_TRANS_COM_TIMEOUT", str(default)).strip()
     try:
         return max(0.0, float(raw))
@@ -168,7 +176,8 @@ def _vi_type_probe_timeout_seconds(default: float = 20.0) -> float:
     """Metadata-only probe: GetVIReference plus two property reads."""
     raw = os.environ.get("LV_TRANS_VITYPE_TIMEOUT", str(default)).strip()
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
+        return value if 0 < value <= 60 else default
     except ValueError:
         return default
 
@@ -200,21 +209,16 @@ def _dispatch_labview_application() -> Any:
     bitness_problem = labview_bitness.labview_com_bitness_problem()
     if bitness_problem:
         raise ViAdvisorError(bitness_problem)
-    return _win32com_client().dynamic.Dispatch("LabVIEW.Application")
+    return com_binding.attach_existing_application().application
 
 
 def _isolated_com_enabled() -> bool:
-    """Use a temporary project application only when explicitly requested.
-
-    LabVIEW 2020 installations can crash during ``Main.OpenProject`` for a
-    synthetic project. The default recovery path therefore uses Main in one
-    COM STA and restarts the process only when that session becomes poisoned.
-    """
+    """Read the legacy flag; strict attachment rejects it rather than opening a project."""
     return os.environ.get("LV_TRANS_ISOLATED_COM", "0").strip().lower() not in _FALSE_ENV_VALUES
 
 
 def _auto_restart_enabled() -> bool:
-    """Restart LabVIEW after COM timeout/disconnect unless explicitly disabled."""
+    """Environment budget gate; process restart still requires explicit policy."""
     return os.environ.get("LV_TRANS_AUTO_RESTART", "1").strip().lower() not in _FALSE_ENV_VALUES
 
 
@@ -270,7 +274,18 @@ def _labview_process_image() -> str:
 
 
 def _is_com_disconnect_error(exc: BaseException) -> bool:
-    text = str(exc).lower()
+    seen = set()
+    messages = []
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if com_binding._hresult(current) in {
+            -2147023170, -2147023174, -2147221231, -2147417848, -2147418111,
+        }:
+            return True
+        messages.append(str(current))
+        current = current.__cause__ or current.__context__
+    text = "\n".join(messages).lower()
     return any(token in text for token in (
         "remote procedure call failed",
         "远程过程调用失败",
@@ -297,27 +312,8 @@ def _is_com_disconnect_error(exc: BaseException) -> bool:
 
 
 def _terminate_labview_process() -> None:
-    """Force-stop the registered LabVIEW process after a poisoned COM session."""
-    if os.name != "nt":
-        raise ViAdvisorError("Automatic LabVIEW process restart is supported only on Windows")
-    image = _labview_process_image()
-    try:
-        result = subprocess.run(
-            ["taskkill", "/IM", image, "/T", "/F"],
-            capture_output=True,
-            check=False,
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ViAdvisorError(f"Unable to terminate {image}: {exc}") from exc
-    # taskkill returns 128 when no matching process exists; starting a clean
-    # COM server is still the correct recovery action in that case.
-    if result.returncode not in (0, 128):
-        detail_bytes = (result.stderr or b"") + (result.stdout or b"")
-        detail = detail_bytes.decode(errors="replace").strip()
-        raise ViAdvisorError(
-            f"Unable to terminate {image} (taskkill={result.returncode}): {detail}"
-        )
+    """Compatibility rejection: no verified COM-to-PID process control."""
+    raise ViAdvisorError("Safe LabVIEW process termination is unavailable: COM-to-PID identity is unverified")
 
 
 def _labview_executable() -> Path:
@@ -370,53 +366,13 @@ def _labview_executable() -> Path:
 
 
 def _launch_labview_process() -> None:
-    """Launch LabVIEW as a persistent desktop process before probing COM."""
-    executable = _labview_executable()
-    try:
-        subprocess.Popen(
-            [str(executable)],
-            cwd=str(executable.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
-    except OSError as exc:
-        raise ViAdvisorError(f"Unable to start {executable}: {exc}") from exc
+    """Compatibility rejection: attachment never launches a server."""
+    raise ViAdvisorError("Strict attach-only binding cannot launch LabVIEW")
 
 
 def _start_labview_application(timeout_seconds: float | None = None) -> str:
-    """Launch a persistent LabVIEW process and wait for its COM server."""
-    timeout = _restart_timeout_seconds() if timeout_seconds is None else timeout_seconds
-    _launch_labview_process()
-
-    def _connect() -> str:
-        import pythoncom
-
-        pythoncom.CoInitialize()
-        try:
-            deadline = time.monotonic() + timeout
-            last_error: BaseException | None = None
-            while time.monotonic() < deadline:
-                try:
-                    application = _dispatch_labview_application()
-                    return str(application.Version)
-                except BaseException as exc:  # noqa: BLE001 - COM startup probe
-                    last_error = exc
-                    time.sleep(0.25)
-            raise ViAdvisorError(
-                f"LabVIEW process started but COM did not become ready: {last_error}"
-            )
-        finally:
-            try:
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
-
-    return str(call_with_timeout(
-        _connect,
-        timeout,
-        label="LabVIEW COM restart",
-    ))
+    """Retired startup probe; never activate/retry through this entry."""
+    raise ViAdvisorError("Strict attach-only binding cannot start LabVIEW")
 
 
 def _restart_labview_process(
@@ -424,76 +380,8 @@ def _restart_labview_process(
     *,
     observed_generation: int | None = None,
 ) -> tuple[str, bool]:
-    """Restart once globally, coalescing concurrent failures from batch workers."""
-    global _LABVIEW_RESTART_GENERATION
-
-    with _LABVIEW_RESTART_LOCK:
-        if (
-            observed_generation is not None
-            and observed_generation != _LABVIEW_RESTART_GENERATION
-        ):
-            return "", False
-        _LOG.warning("Restarting LabVIEW after COM failure: %s", reason)
-        _terminate_labview_process()
-        version = _start_labview_application()
-        _LABVIEW_RESTART_GENERATION += 1
-        return version, True
-
-
-_ISOLATED_PROJECT_XML = """<?xml version='1.0' encoding='UTF-8'?>
-<Project Type="Project" LVVersion="20008000">
-    <Item Name="My Computer" Type="My Computer">
-        <Property Name="server.app.propertiesEnabled" Type="Bool">true</Property>
-        <Property Name="server.control.propertiesEnabled" Type="Bool">true</Property>
-        <Property Name="server.tcp.enabled" Type="Bool">false</Property>
-        <Property Name="server.vi.callsEnabled" Type="Bool">true</Property>
-    </Item>
-</Project>
-"""
-
-
-@contextmanager
-def _labview_application_context(stage=None):
-    """Yield Main or a disposable project application instance.
-
-    Each temporary project target is an independent LabVIEW application
-    instance.  A blocked advisor VI therefore cannot reserve the same
-    non-reentrant tool VI used by the user's Main instance or the next call.
-    """
-    if not _isolated_com_enabled():
-        yield _dispatch_labview_application()
-        return
-
-    project_path = Path(tempfile.gettempdir()) / (
-        f"lv_trans_advisor_{os.getpid()}_{threading.get_ident()}_{uuid.uuid4().hex}.lvproj"
-    )
-    project_path.write_text(_ISOLATED_PROJECT_XML, encoding="utf-8")
-    project = None
-    try:
-        if stage:
-            stage("dispatch")
-        main = _dispatch_labview_application()
-        if stage:
-            stage("open_project")
-        raw_project = main.OpenProject(str(project_path))
-        project = _win32com_client().dynamic.Dispatch(raw_project)
-        if stage:
-            stage("project_application")
-        lv = _win32com_client().dynamic.Dispatch(project.Application)
-        yield lv
-    finally:
-        if project is not None:
-            try:
-                if stage:
-                    stage("close_project")
-                project.Close()
-            except Exception:
-                pass
-        try:
-            project_path.unlink(missing_ok=True)
-        except TypeError:  # Python 3.7 compatibility
-            if project_path.exists():
-                project_path.unlink()
+    """Retired restart entry: authorization is not proof of process identity."""
+    raise ViAdvisorError("Safe LabVIEW process restart is unavailable: COM-to-PID identity is unverified")
 
 
 def call_with_timeout(
@@ -504,8 +392,9 @@ def call_with_timeout(
     on_timeout=None,
     cancel_event=None,
     abort_condition=None,
+    deadline_provider=None,
 ):
-    """Run ``fn`` on a daemon thread; raise ComTimeoutError if it exceeds the limit."""
+    """Bound the caller's wait; timeout does not terminate a blocked COM thread."""
     if _cancel_requested(cancel_event):
         raise OperationCanceledError(
             f"{label} canceled before start",
@@ -530,7 +419,8 @@ def call_with_timeout(
     thread.start()
     deadline = time.monotonic() + timeout_seconds
     while not done.is_set():
-        remaining = deadline - time.monotonic()
+        stage_deadline = deadline_provider() if callable(deadline_provider) else None
+        remaining = min(deadline, stage_deadline if stage_deadline is not None else deadline) - time.monotonic()
         if remaining <= 0:
             if on_timeout is not None:
                 try:
@@ -585,6 +475,8 @@ def run_vi_async_with_polling(
     poll_interval: float = 0.05,
     cancel_event=None,
     abort_condition=None,
+    checkpoint=None,
+    vi_path: str = "",
 ) -> None:
     """Run and, if needed, abort a VI from the same COM apartment.
 
@@ -596,13 +488,14 @@ def run_vi_async_with_polling(
     """
     if _cancel_requested(cancel_event):
         raise OperationCanceledError()
-    if timeout_seconds <= 0:
-        vi.Run(False)
-        return
-
+    if checkpoint:
+        checkpoint()
     vi.Run(True)
-    deadline = time.monotonic() + timeout_seconds
+    # A disabled legacy timeout must not disable the mandatory readiness guard.
+    deadline = time.monotonic() + (timeout_seconds if timeout_seconds > 0 else 60.0)
     while True:
+        if checkpoint:
+            checkpoint()
         reason = abort_condition() if callable(abort_condition) else ""
         if reason:
             try:
@@ -619,9 +512,21 @@ def run_vi_async_with_polling(
                 vi.Abort()
             finally:
                 raise OperationCanceledError(session_valid=True)
-        state = int(vi.ExecState)
-        if state not in (2, 3):
+        try:
+            state = vi.ExecState
+        except Exception as exc:
+            raise ExtractError(ExtractErrorCode.LV_STATE_PROBE_FAILED, "无法确认 VI 已正常结束", vi_path,
+                               details={"stage": "tool_completion", "property_error": str(exc)[:2000]}) from exc
+        if checkpoint:
+            checkpoint()
+        if isinstance(state, int) and not isinstance(state, bool) and state == EXEC_IDLE:
             return
+        if not isinstance(state, int) or isinstance(state, bool) or state not in EXEC_RUNNING:
+            code = (ExtractErrorCode.LV_BROKEN if isinstance(state, int) and not isinstance(state, bool)
+                    and state == EXEC_BAD else ExtractErrorCode.LV_STATE_UNKNOWN)
+            raise ExtractError(code, "VI 未正常结束；不读取可能陈旧的输出", vi_path,
+                               details={"stage": "tool_completion", "raw_exec_state": repr(state)[:200],
+                                        "classification": "broken" if code == ExtractErrorCode.LV_BROKEN else "unknown"})
         if time.monotonic() >= deadline:
             vi.Abort()
             raise ComTimeoutError(
@@ -637,33 +542,48 @@ def run_vi_async_with_polling(
         time.sleep(max(0.001, poll_interval))
 
 
-def _close_vi_front_panel(vi: Any) -> None:
-    """Best-effort close for advisor/tool front panels opened during execution."""
+def _wrap_existing_vi(value: Any) -> Any:
+    if value is None or isinstance(value, (str, bytes)):
+        raise ViAdvisorError("GetVIReference must return an existing COM interface, not a ProgID")
+    return _win32com_client().dynamic.Dispatch(value)
 
+
+def _close_vi_front_panel(vi: Any, *, checkpoint=None) -> None:
+    """Only close this exact tool reference, never globally matched windows."""
     try:
+        if checkpoint:
+            checkpoint()
         vi.FPWinOpen = False
     except Exception:
         try:
+            if checkpoint:
+                checkpoint()
             vi._FlagAsMethod("CloseFrontPanel")
+            if checkpoint:
+                checkpoint()
             vi.CloseFrontPanel()
         except Exception:
             pass
-    try:
-        from .dialog_guard import close_advisor_tool_windows
-
-        close_advisor_tool_windows()
-    except Exception:
-        pass
 
 
 class ViAdvisorClient:
     """Invoke vi_advisor LabVIEW tool VIs through LabVIEW.Application COM."""
 
-    # 进程级共享弹窗守卫：损坏VI触发的报错对话框会阻塞COM调用，
-    # 守卫自动关闭（LV_TRANS_NO_DIALOG_GUARD=1 可禁用）
+    # Legacy diagnostic slot only: strict binding never starts a global guard.
     _dialog_guard = None
 
-    def __init__(self, tools_root: Path | None = None):
+    def __init__(self, tools_root: Path | None = None, *, allow_process_restart: bool = False,
+                 readiness_timeout_seconds: float = 10.0,
+                 expected_executable: Path | None = None):
+        # Kept for caller compatibility, not authority to activate/kill a server.
+        self.allow_process_restart = bool(allow_process_restart)
+        self._expected_executable = expected_executable
+        self._sta_session = com_binding.StaSession(
+            bind=lambda **kwargs: com_binding.attach_existing_application(
+                expected_executable=self._expected_executable, **kwargs),
+            cancel_error=OperationCanceledError, generic_error=ViAdvisorError,
+        )
+        self.readiness_timeout_seconds = readiness_timeout_seconds
         self._lv: Any | None = None
         self._com_owner_thread: int | None = None
         self._session_valid = True
@@ -680,99 +600,78 @@ class ViAdvisorClient:
             self._tool_vis = dict(TOOL_VIS)
 
     def _connect_once(self) -> str:
-        """Perform one COM dispatch while balancing this thread's apartment."""
+        """Compatibility alias; no caller-apartment COM reference is cached."""
+        return self.connect()
 
-        current_thread = threading.get_ident()
-        initialized_here = False
-        if self._com_owner_thread != current_thread:
-            import pythoncom
+    def _connection_probe_once(self) -> str:
+        def probe(lv, attempt):
+            attempt.set_stage("connect_readiness", self._readiness_timeout())
+            version = str(lv.Version)
+            attempt.checkpoint()
+            return version
+        return self._call_session(probe, self._readiness_timeout(), label="LabVIEW COM connection readiness")
 
-            pythoncom.CoInitialize()
-            self._com_owner_thread = current_thread
-            initialized_here = True
+    def _call_session(self, operation, timeout, *, label="LabVIEW COM", vi_path=""):
+        if not self.session_valid:
+            raise ExtractError(ExtractErrorCode.LV_SESSION_UNHEALTHY,
+                               "LabVIEW 会话失效；不重新附着", str(vi_path), details={"stage": "session_gate"})
+
+        def guarded(lv, attempt):
+            try:
+                return operation(lv, attempt)
+            except Exception as exc:
+                # Classify RPC errors while their cause still belongs to this STA.
+                if isinstance(exc, ExtractError) and not exc.session_valid:
+                    raise
+                if _is_com_disconnect_error(exc):
+                    error = ComDisconnectedError("LabVIEW COM disconnected: {}".format(exc), vi_path=str(vi_path))
+                    error.details.update(stage=attempt.stage, classification="disconnected")
+                    if isinstance(exc, ExtractError):
+                        error.details["probe_diagnostic"] = exc.to_dict()
+                    raise error from exc
+                raise
+
         try:
-            self._lv = _dispatch_labview_application()
-            self._session_valid = True
-            return str(self._lv.Version)
-        except Exception:
-            self._lv = None
-            self._session_valid = False
-            if initialized_here:
-                try:
-                    import pythoncom
-
-                    pythoncom.CoUninitialize()
-                finally:
-                    self._com_owner_thread = None
+            return self._sta_session.call(guarded, timeout, self._cancel_event, label=label,
+                                          binding_timeout=self._readiness_timeout())
+        except (ExtractError, OperationCanceledError) as exc:
+            if not exc.session_valid:
+                self._session_valid = False
+            if isinstance(exc, ExtractError) and not exc.vi_path:
+                exc.vi_path = str(vi_path)
+            if isinstance(exc, ExtractError) and exc.code == ExtractErrorCode.LV_POLYMORPHIC:
+                error = PolymorphicViError(exc.vi_path, exc.details.get("instances", []),
+                                           ordered=bool(exc.details.get("ordered")),
+                                           stage=exc.details.get("stage", "target_readiness"))
+                error.details = exc.details
+                raise error from exc
             raise
 
-    def connect(self) -> str:
-        """Connect to LabVIEW, restarting once after a poisoned COM server."""
+    def _readiness_timeout(self) -> float:
+        try:
+            value = float(self.readiness_timeout_seconds)
+            return value if 0 < value <= 60 else 10.0
+        except (TypeError, ValueError):
+            return 10.0
 
-        if self.cancel_requested:
-            raise OperationCanceledError()
-        restart_attempts = _com_restart_attempts() if _auto_restart_enabled() else 0
-        observed_generation = _LABVIEW_RESTART_GENERATION
-        for attempt in range(restart_attempts + 1):
-            settle_deadline = time.monotonic()
-            if attempt:
-                settle_deadline += _connect_settle_timeout_seconds()
-            last_error: BaseException | None = None
-            while True:
-                try:
-                    return self._connect_once()
-                except Exception as exc:
-                    if self.cancel_requested:
-                        raise OperationCanceledError(
-                            session_valid=False,
-                        ) from exc
-                    if not _is_com_disconnect_error(exc):
-                        raise
-                    self._session_valid = False
-                    if attempt and time.monotonic() < settle_deadline:
-                        waiter = getattr(self._cancel_event, "wait", None)
-                        if callable(waiter):
-                            waiter(0.25)
-                        else:
-                            time.sleep(0.25)
-                        continue
-                    last_error = exc
-                    break
-            assert last_error is not None
-            if attempt >= restart_attempts:
-                raise ComDisconnectedError(
-                    "LabVIEW COM connection failed after automatic recovery: "
-                    "{}".format(last_error)
-                ) from last_error
-            reason = "COM_DISCONNECTED during connect: {}".format(last_error)
-            try:
-                self.restart_labview(
-                    reason,
-                    observed_generation=observed_generation,
-                )
-            except Exception as restart_exc:
-                raise ViAdvisorError(
-                    "Automatic LabVIEW restart failed during connect after "
-                    "{}: {}".format(last_error, restart_exc)
-                ) from restart_exc
-            observed_generation = _LABVIEW_RESTART_GENERATION
-        raise AssertionError("unreachable LabVIEW COM connect retry state")
+    def connect(self) -> str:
+        """Attach once; probe the pinned Application without activation or retry."""
+        return self._connection_probe_once()
 
     def close(self) -> None:
-        """Release the cached COM reference and balance this thread's CoInitialize."""
-        self._lv = None
-        if self._com_owner_thread == threading.get_ident():
-            try:
-                import pythoncom
-
-                pythoncom.CoUninitialize()
-            finally:
-                self._com_owner_thread = None
+        """Release refs on the STA, waiting at most one second for blocked COM."""
+        self._session_valid = False
+        if not self._sta_session.close(1.0):
+            _LOG.warning("LabVIEW COM owner remains blocked after close; no process termination or replacement")
 
     @property
     def session_valid(self) -> bool:
         """Whether the latest COM call left the automation session reusable."""
-        return self._session_valid
+        return self._session_valid and self._sta_session.session_valid
+
+    @property
+    def binding_state(self) -> str:
+        return self._sta_session.state
 
     @property
     def restart_count(self) -> int:
@@ -798,12 +697,8 @@ class ViAdvisorClient:
             pass
 
     def force_cancel(self) -> None:
-        """Force-stop a COM process that did not observe cooperative cancel."""
-
-        self.request_cancel()
-        self._session_valid = False
-        self._lv = None
-        _terminate_labview_process()
+        """Authorization cannot replace a verified COM-to-PID mapping."""
+        raise ViAdvisorError("Safe LabVIEW force stop is unavailable: COM-to-PID identity is unverified")
 
     def restart_labview(
         self,
@@ -811,48 +706,17 @@ class ViAdvisorClient:
         *,
         observed_generation: int | None = None,
     ) -> str:
-        """Restart LabVIEW, clear stale COM references, and mark the session healthy."""
-        guard = type(self)._dialog_guard
-        if guard is not None:
-            guard.stop()
-        self._lv = None
-        self._session_valid = False
-        try:
-            version, restarted = _restart_labview_process(
-                reason,
-                observed_generation=observed_generation,
-            )
-            self._lv = None
-            self._session_valid = True
-            self._last_restart_reason = reason
-            if restarted:
-                self._restart_count += 1
-            return version
-        finally:
-            if guard is not None:
-                timer = threading.Timer(
-                    _restart_guard_delay_seconds(),
-                    guard.start,
-                )
-                timer.daemon = True
-                timer.start()
+        if not self.allow_process_restart:
+            raise ViAdvisorError("LabVIEW process restart is not authorized by this client policy")
+        raise ViAdvisorError("Safe LabVIEW process restart is unavailable: COM-to-PID identity is unverified")
 
     def _ensure_connected(self) -> Any:
-        if self._lv is None:
-            self.connect()
-        return self._lv
+        raise ViAdvisorError("COM references cannot leave the owning STA; use the session operation boundary")
 
     @classmethod
     def _ensure_dialog_guard(cls) -> None:
-        if os.environ.get("LV_TRANS_NO_DIALOG_GUARD"):
-            return
-        if cls._dialog_guard is None:
-            try:
-                from .dialog_guard import DialogGuard
-
-                cls._dialog_guard = DialogGuard().start()
-            except Exception:
-                cls._dialog_guard = None  # 非Windows或ctypes不可用时静默跳过
+        """No global window messages without verified ownership of a PID."""
+        return
 
     @classmethod
     def _dialog_checkpoint(cls) -> int:
@@ -879,73 +743,15 @@ class ViAdvisorClient:
         *,
         timeout_seconds: float | None = None,
     ) -> Any:
-        """Invoke a tool and recover once from poisoned COM process state."""
+        """Invoke once; no implicit recovery, activation or instance replacement."""
         if self.cancel_requested:
             raise OperationCanceledError()
-        restart_attempts = _com_restart_attempts() if _auto_restart_enabled() else 0
-        observed_generation = _LABVIEW_RESTART_GENERATION
-
-        if not self._session_valid and restart_attempts:
-            self.restart_labview(
-                "previous LabVIEW COM session is unhealthy",
-                observed_generation=observed_generation,
-            )
-            observed_generation = _LABVIEW_RESTART_GENERATION
-
-        for attempt in range(restart_attempts + 1):
-            try:
-                return self._invoke_tool_once(
-                    tool_name,
-                    inputs,
-                    output_terminal,
-                    timeout_seconds=timeout_seconds,
-                )
-            except OperationCanceledError as exc:
-                self._session_valid = exc.session_valid
-                if not exc.session_valid:
-                    try:
-                        self.force_cancel()
-                    except Exception as cleanup_exc:
-                        _LOG.warning(
-                            "Unable to terminate blocked LabVIEW after cancel: %s",
-                            cleanup_exc,
-                        )
-                raise
-            except BlockingDialogError as exc:
-                self._session_valid = exc.session_valid
-                if not exc.session_valid and _auto_restart_enabled():
-                    try:
-                        self.restart_labview(
-                            str(exc),
-                            observed_generation=observed_generation,
-                        )
-                    except Exception as restart_exc:
-                        raise ViAdvisorError(
-                            "Automatic LabVIEW restart failed after blocking "
-                            "dialog: {}".format(restart_exc)
-                        ) from restart_exc
-                raise
-            except (ComTimeoutError, ComDisconnectedError) as exc:
-                if self.cancel_requested:
-                    raise OperationCanceledError(
-                        session_valid=False,
-                    ) from exc
+        try:
+            return self._invoke_tool_once(tool_name, inputs, output_terminal, timeout_seconds=timeout_seconds)
+        except (ExtractError, OperationCanceledError, BlockingDialogError) as exc:
+            if not exc.session_valid:
                 self._session_valid = False
-                if attempt >= restart_attempts:
-                    raise
-                reason = f"{exc.code.value}: {exc}"
-                try:
-                    self.restart_labview(
-                        reason,
-                        observed_generation=observed_generation,
-                    )
-                except Exception as restart_exc:
-                    raise ViAdvisorError(
-                        f"Automatic LabVIEW restart failed after {reason}: {restart_exc}"
-                    ) from restart_exc
-                observed_generation = _LABVIEW_RESTART_GENERATION
-
-        raise AssertionError("unreachable LabVIEW COM retry state")
+            raise
 
     def _invoke_tool_once(
         self,
@@ -955,103 +761,44 @@ class ViAdvisorClient:
         *,
         timeout_seconds: float | None = None,
     ) -> Any:
-        self._ensure_dialog_guard()
-        dialog_checkpoint = self._dialog_checkpoint()
         tool_path = self._tool_vis.get(tool_name)
         if tool_path is None:
             raise ViAdvisorError(f"Unknown tool: {tool_name}")
         if not tool_path.exists():
             raise ViAdvisorError(f"Tool VI not found: {tool_path}")
+        timeout = com_binding.positive_timeout(_com_timeout_seconds() if timeout_seconds is None else timeout_seconds)
 
-        timeout = _com_timeout_seconds() if timeout_seconds is None else max(0.0, float(timeout_seconds))
-        if not self._session_valid and not _isolated_com_enabled():
-            raise ViAdvisorError(
-                "LabVIEW automation session is unhealthy after a pre-run COM timeout; "
-                "close or restart that LabVIEW session before retrying."
-            )
+        def operation(lv, attempt):
+            def stage(name):
+                attempt.set_stage(name, self._readiness_timeout() if name in
+                                  {"target_readiness", "target_recheck", "tool_readiness"} else None)
+            return self._invoke_tool_body(tool_name, tool_path, inputs, output_terminal,
+                                          lv=lv, run_timeout_seconds=timeout,
+                                          stage=stage, checkpoint=attempt.checkpoint,
+                                          cancel_event=attempt.cancel_event)
 
-        stage_box = {"name": "start"}
+        return self._call_session(operation, timeout + 2.0, label=f"LabVIEW COM {tool_name}",
+                                  vi_path=str(inputs.get("vi_path", "")))
 
-        def _stage(name: str) -> None:
-            stage_box["name"] = name
-
-        def _body() -> Any:
-            # COM STA: Dispatch + GetVIReference + Run must share one thread.
-            # Reusing self._lv from the caller thread causes GetVIReference to fail.
-            import pythoncom
-
-            pythoncom.CoInitialize()
+    @staticmethod
+    def _require_vi_idle(vi: Any, vi_path: str, stage: str, checkpoint=None) -> None:
+        check = checkpoint or (lambda: None)
+        metadata = read_vi_readiness(vi, vi_path, stage, checkpoint=check)
+        if metadata["classification"] == "polymorphic":
+            check()
             try:
-                with _labview_application_context(_stage) as lv:
-                    return self._invoke_tool_body(
-                        tool_name,
-                        tool_path,
-                        inputs,
-                        output_terminal,
-                        lv=lv,
-                        run_timeout_seconds=timeout,
-                        stage=_stage,
-                        abort_condition=lambda: self._blocking_dialog_since(
-                            dialog_checkpoint
-                        ),
-                    )
-            finally:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
-
-        if timeout <= 0:
-            # Same-thread path keeps self._lv cache.
-            return self._invoke_tool_body(
-                tool_name,
-                tool_path,
-                inputs,
-                output_terminal,
-                lv=self._ensure_connected(),
-                run_timeout_seconds=0,
-                abort_condition=lambda: self._blocking_dialog_since(
-                    dialog_checkpoint
-                ),
+                callees = [str(name) for name in (vi.Callees or [])]
+            except Exception:
+                check()
+                callees = []
+            check()
+            ordered = _polymorphic_instance_order(vi_path, callees)
+            raise PolymorphicViError(
+                vi_path,
+                _resolve_callee_paths(vi_path, ordered or callees),
+                ordered=ordered is not None,
+                stage=stage,
             )
-
-        try:
-            # The inner polling loop owns the exact Run deadline.  This outer
-            # guard covers Dispatch/GetVIReference/SetControlValue stalls only.
-            result = call_with_timeout(
-                _body,
-                timeout + 2.0,
-                label=f"LabVIEW COM {tool_name}",
-                cancel_event=self._cancel_event,
-                abort_condition=lambda: self._blocking_dialog_since(
-                    dialog_checkpoint
-                ),
-            )
-            self._session_valid = True
-            return result
-        except OperationCanceledError as exc:
-            self._session_valid = exc.session_valid
-            raise
-        except BlockingDialogError as exc:
-            self._session_valid = exc.session_valid
-            raise
-        except ComTimeoutError as exc:
-            # A timeout raised by the inner loop is recoverable because Abort
-            # happened in the owning STA.  An outer-guard timeout is not.
-            if str(exc).startswith(f"LabVIEW COM {tool_name} timed out"):
-                self._session_valid = False
-                raise ComTimeoutError(
-                    f"{exc}; stage={stage_box['name']}",
-                    timeout_seconds=timeout,
-                ) from exc
-            raise
-        except Exception as exc:
-            if _is_com_disconnect_error(exc):
-                self._session_valid = False
-                raise ComDisconnectedError(
-                    f"LabVIEW COM disconnected; stage={stage_box['name']}: {exc}"
-                ) from exc
-            raise
 
     def _invoke_tool_body(
         self,
@@ -1064,7 +811,27 @@ class ViAdvisorClient:
         run_timeout_seconds: float = 0,
         stage=None,
         abort_condition=None,
+        checkpoint=None,
+        cancel_event=None,
     ) -> Any:
+        target = None
+        target_path = str(inputs.get("vi_path", ""))
+        if target_path:
+            if stage:
+                stage("target_readiness")
+            try:
+                raw_target = lv.GetVIReference(target_path)
+                if checkpoint:
+                    checkpoint()
+                target = _wrap_existing_vi(raw_target)
+            except Exception as exc:
+                raise ExtractError(ExtractErrorCode.LV_STATE_PROBE_FAILED, "无法打开目标 VI 进行只读状态检查", target_path,
+                                   details={"stage": "target_readiness", "property_error": str(exc)[:2000]}) from exc
+            if checkpoint:
+                checkpoint()
+            self._require_vi_idle(target, target_path, "target_readiness", checkpoint)
+            if checkpoint:
+                checkpoint()
         if stage:
             stage("get_vi_reference")
         try:
@@ -1079,9 +846,13 @@ class ViAdvisorClient:
                     f"Detail: {exc}"
                 ) from exc
             raise ViAdvisorError(f"GetVIReference failed for {tool_path}: {exc}") from exc
-        vi = _win32com_client().dynamic.Dispatch(raw_vi)
+        if checkpoint:
+            checkpoint()
+        vi = _wrap_existing_vi(raw_vi)
 
         for method in ("Run", "GetControlValue", "SetControlValue", "Abort"):
+            if checkpoint:
+                checkpoint()
             try:
                 vi._FlagAsMethod(method)
             except Exception:
@@ -1092,21 +863,27 @@ class ViAdvisorClient:
                 stage("set_control_values")
             vi.SetControlValue(terminal, value)
 
-        try:
+        if target is not None:
             if stage:
-                stage("abort_previous_run")
-            vi.Abort()
-        except Exception:
-            pass
-
+                stage("target_recheck")
+            self._require_vi_idle(target, target_path, "target_recheck", checkpoint)
+            if checkpoint:
+                checkpoint()
+        if stage:
+            stage("tool_readiness")
+        self._require_vi_idle(vi, str(tool_path), "tool_readiness", checkpoint)
+        if checkpoint:
+            checkpoint()
         if stage:
             stage("run")
         try:
             run_vi_async_with_polling(
                 vi,
                 run_timeout_seconds,
-                cancel_event=self._cancel_event,
+                cancel_event=cancel_event,
                 abort_condition=abort_condition,
+                checkpoint=checkpoint,
+                vi_path=str(tool_path),
             )
 
             candidates: list[str] = []
@@ -1125,20 +902,29 @@ class ViAdvisorClient:
                 if out_name in seen:
                     continue
                 seen.add(out_name)
+                if checkpoint:
+                    checkpoint()
                 try:
                     value = vi.GetControlValue(out_name)
                 except Exception:
                     continue
+                if checkpoint:
+                    checkpoint()
                 if value not in (None, ""):
                     return value
             for out_name in seen:
+                if checkpoint:
+                    checkpoint()
                 try:
-                    return vi.GetControlValue(out_name)
+                    value = vi.GetControlValue(out_name)
                 except Exception:
                     continue
+                if checkpoint:
+                    checkpoint()
+                return value
             return ""
         finally:
-            _close_vi_front_panel(vi)
+            _close_vi_front_panel(vi, checkpoint=checkpoint)
 
     def run_vi(
         self,
@@ -1151,8 +937,9 @@ class ViAdvisorClient:
         """Run a target VI with named controls and return named indicator values.
 
         This is the behavior-validation counterpart to advisor extraction.  It
-        uses the same COM STA, timeout, Abort, process restart, and bounded
-        retry policy as tool VIs, but never guesses connector-pane names.
+        uses the pinned COM STA and bounded deadlines, with no activation,
+        retry or process restart. Unlike extraction, this explicit API runs
+        the target; it never guesses connector-pane names.
         """
 
         if self.cancel_requested:
@@ -1164,69 +951,12 @@ class ViAdvisorClient:
         if not outputs:
             raise ValueError("output_terminals must contain at least one named indicator")
 
-        restart_attempts = _com_restart_attempts() if _auto_restart_enabled() else 0
-        observed_generation = _LABVIEW_RESTART_GENERATION
-        if not self._session_valid and restart_attempts:
-            self.restart_labview(
-                "previous LabVIEW COM session is unhealthy",
-                observed_generation=observed_generation,
-            )
-            observed_generation = _LABVIEW_RESTART_GENERATION
-
-        for attempt in range(restart_attempts + 1):
-            try:
-                return self._run_target_vi_once(
-                    target,
-                    dict(inputs or {}),
-                    outputs,
-                    timeout_seconds=timeout_seconds,
-                )
-            except OperationCanceledError as exc:
-                self._session_valid = exc.session_valid
-                if not exc.session_valid:
-                    try:
-                        self.force_cancel()
-                    except Exception as cleanup_exc:
-                        _LOG.warning(
-                            "Unable to terminate blocked LabVIEW after cancel: %s",
-                            cleanup_exc,
-                        )
-                raise
-            except BlockingDialogError as exc:
-                self._session_valid = exc.session_valid
-                if not exc.session_valid and _auto_restart_enabled():
-                    try:
-                        self.restart_labview(
-                            str(exc),
-                            observed_generation=observed_generation,
-                        )
-                    except Exception as restart_exc:
-                        raise ViAdvisorError(
-                            "Automatic LabVIEW restart failed after blocking "
-                            "dialog: {}".format(restart_exc)
-                        ) from restart_exc
-                raise
-            except (ComTimeoutError, ComDisconnectedError) as exc:
-                if self.cancel_requested:
-                    raise OperationCanceledError(
-                        session_valid=False,
-                    ) from exc
+        try:
+            return self._run_target_vi_once(target, dict(inputs or {}), outputs, timeout_seconds=timeout_seconds)
+        except (ExtractError, OperationCanceledError, BlockingDialogError) as exc:
+            if not exc.session_valid:
                 self._session_valid = False
-                if attempt >= restart_attempts:
-                    raise
-                reason = f"{exc.code.value}: {exc}"
-                try:
-                    self.restart_labview(
-                        reason,
-                        observed_generation=observed_generation,
-                    )
-                except Exception as restart_exc:
-                    raise ViAdvisorError(
-                        f"Automatic LabVIEW restart failed after {reason}: {restart_exc}"
-                    ) from restart_exc
-                observed_generation = _LABVIEW_RESTART_GENERATION
-
-        raise AssertionError("unreachable LabVIEW COM retry state")
+            raise
 
     def _run_target_vi_once(
         self,
@@ -1236,89 +966,15 @@ class ViAdvisorClient:
         *,
         timeout_seconds: float | None,
     ) -> dict[str, Any]:
-        self._ensure_dialog_guard()
-        dialog_checkpoint = self._dialog_checkpoint()
-        timeout = _com_timeout_seconds() if timeout_seconds is None else max(0.0, float(timeout_seconds))
-        if not self._session_valid and not _isolated_com_enabled():
-            raise ViAdvisorError(
-                "LabVIEW automation session is unhealthy after a pre-run COM timeout; "
-                "close or restart that LabVIEW session before retrying."
-            )
+        timeout = com_binding.positive_timeout(_com_timeout_seconds() if timeout_seconds is None else timeout_seconds)
 
-        stage_box = {"name": "start"}
+        def operation(lv, attempt):
+            return self._run_target_vi_body(vi_path, inputs, output_terminals, lv=lv,
+                                            run_timeout_seconds=timeout, stage=attempt.set_stage,
+                                            checkpoint=attempt.checkpoint, cancel_event=attempt.cancel_event)
 
-        def _stage(name: str) -> None:
-            stage_box["name"] = name
-
-        def _body() -> dict[str, Any]:
-            import pythoncom
-
-            pythoncom.CoInitialize()
-            try:
-                with _labview_application_context(_stage) as lv:
-                    return self._run_target_vi_body(
-                        vi_path,
-                        inputs,
-                        output_terminals,
-                        lv=lv,
-                        run_timeout_seconds=timeout,
-                        stage=_stage,
-                        abort_condition=lambda: self._blocking_dialog_since(
-                            dialog_checkpoint
-                        ),
-                    )
-            finally:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
-
-        if timeout <= 0:
-            return self._run_target_vi_body(
-                vi_path,
-                inputs,
-                output_terminals,
-                lv=self._ensure_connected(),
-                run_timeout_seconds=0,
-                abort_condition=lambda: self._blocking_dialog_since(
-                    dialog_checkpoint
-                ),
-            )
-
-        label = f"LabVIEW COM target VI {vi_path.name}"
-        try:
-            result = call_with_timeout(
-                _body,
-                timeout + 2.0,
-                label=label,
-                cancel_event=self._cancel_event,
-                abort_condition=lambda: self._blocking_dialog_since(
-                    dialog_checkpoint
-                ),
-            )
-            self._session_valid = True
-            return result
-        except OperationCanceledError as exc:
-            self._session_valid = exc.session_valid
-            raise
-        except BlockingDialogError as exc:
-            self._session_valid = exc.session_valid
-            raise
-        except ComTimeoutError as exc:
-            self._session_valid = False
-            raise ComTimeoutError(
-                f"{exc}; stage={stage_box['name']}",
-                vi_path=str(vi_path),
-                timeout_seconds=timeout,
-            ) from exc
-        except Exception as exc:
-            if _is_com_disconnect_error(exc):
-                self._session_valid = False
-                raise ComDisconnectedError(
-                    f"LabVIEW COM disconnected; stage={stage_box['name']}: {exc}",
-                    vi_path=str(vi_path),
-                ) from exc
-            raise
+        return self._call_session(operation, timeout + 2.0, label=f"LabVIEW COM target VI {vi_path.name}",
+                                  vi_path=str(vi_path))
 
     def _run_target_vi_body(
         self,
@@ -1330,12 +986,18 @@ class ViAdvisorClient:
         run_timeout_seconds: float,
         stage=None,
         abort_condition=None,
+        checkpoint=None,
+        cancel_event=None,
     ) -> dict[str, Any]:
         if stage:
             stage("get_vi_reference")
         raw_vi = lv.GetVIReference(str(vi_path))
-        vi = _win32com_client().dynamic.Dispatch(raw_vi)
+        if checkpoint:
+            checkpoint()
+        vi = _wrap_existing_vi(raw_vi)
         for method in ("Run", "GetControlValue", "SetControlValue", "Abort"):
+            if checkpoint:
+                checkpoint()
             try:
                 vi._FlagAsMethod(method)
             except Exception:
@@ -1351,6 +1013,8 @@ class ViAdvisorClient:
         if stage:
             stage("set_control_values")
         for terminal, value in inputs.items():
+            if checkpoint:
+                checkpoint()
             vi.SetControlValue(terminal, value)
 
         if stage:
@@ -1359,15 +1023,24 @@ class ViAdvisorClient:
             run_vi_async_with_polling(
                 vi,
                 run_timeout_seconds,
-                cancel_event=self._cancel_event,
+                cancel_event=cancel_event,
                 abort_condition=abort_condition,
+                checkpoint=checkpoint,
             )
 
             if stage:
                 stage("read_outputs")
-            return {name: vi.GetControlValue(name) for name in output_terminals}
+            outputs = {}
+            for name in output_terminals:
+                if checkpoint:
+                    checkpoint()
+                value = vi.GetControlValue(name)
+                if checkpoint:
+                    checkpoint()
+                outputs[name] = value
+            return outputs
         finally:
-            _close_vi_front_panel(vi)
+            _close_vi_front_panel(vi, checkpoint=checkpoint)
 
     def probe_vi_type(self, vi_path: str | Path) -> tuple[int, list[str]]:
         """Return ``(VIType, callee names)`` for a target VI.
@@ -1381,32 +1054,26 @@ class ViAdvisorClient:
 
         vi_path = str(Path(vi_path).resolve())
 
-        def _body() -> tuple[int, list[str]]:
-            import pythoncom
+        def operation(lv, attempt):
+            attempt.set_stage("vi_type_probe")
+            raw = lv.GetVIReference(vi_path)
+            attempt.checkpoint()
+            vi = _wrap_existing_vi(raw)
+            attempt.checkpoint()
+            vi_type = int(vi.VIType)
+            attempt.checkpoint()
+            names = [str(name) for name in (vi.Callees or [])]
+            attempt.checkpoint()
+            return vi_type, names
 
-            pythoncom.CoInitialize()
-            try:
-                lv = _dispatch_labview_application()
-                vi = _win32com_client().dynamic.Dispatch(lv.GetVIReference(vi_path))
-                return int(vi.VIType), [str(name) for name in (vi.Callees or [])]
-            finally:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
-
-        return call_with_timeout(
-            _body,
-            _vi_type_probe_timeout_seconds(),
-            label="LabVIEW COM VIType probe",
-            cancel_event=self._cancel_event,
-        )
+        return self._call_session(operation, _vi_type_probe_timeout_seconds(),
+                                  label="LabVIEW COM VIType probe", vi_path=vi_path)
 
     def probe_reentrancy(self, vi_path: str | Path) -> dict:
         """Read-only reentrancy metadata probe for one VI.
 
-        Same shape as ``probe_vi_type``: its own COM STA, metadata reads
-        only — no Run/Abort/Save, no dialog guard, no restart handling.
+        Same pinned COM STA as ``probe_vi_type`` and extraction: metadata reads
+        only — no Run/Abort/Save, no global dialog guard, no restart.
         Every property is read behind its own guard so a failed read stays
         distinguishable from an empty list (``callees=None`` vs ``[]``);
         raw values are preserved instead of being coerced to defaults.
@@ -1414,107 +1081,77 @@ class ViAdvisorClient:
 
         vi_path = str(Path(vi_path).resolve())
 
-        def _body() -> dict:
-            import pythoncom
+        def operation(lv, attempt):
+            attempt.set_stage("reentrancy_probe")
+            raw = lv.GetVIReference(vi_path)
+            attempt.checkpoint()
+            vi = _wrap_existing_vi(raw)
+            errors: dict[str, str] = {}
 
-            pythoncom.CoInitialize()
-            try:
-                lv = _dispatch_labview_application()
-                vi = _win32com_client().dynamic.Dispatch(lv.GetVIReference(vi_path))
-                errors: dict[str, str] = {}
+            def read(name):
+                return self._read_probe_property(vi, name, errors, attempt)
 
-                def _read(name: str) -> Any:
-                    try:
-                        return getattr(vi, name)
-                    except Exception as exc:  # noqa: BLE001 - probe is advisory
-                        errors[name] = str(exc)
-                        return None
-
-                def _as_int(value: Any) -> int | None:
-                    if value is None or isinstance(value, bool):
-                        return None
-                    try:
-                        return int(value)
-                    except (TypeError, ValueError):
-                        return None
-
-                raw_flag = _read("IsReentrant")
-                is_reentrant: bool | None = None
-                if isinstance(raw_flag, bool):
-                    is_reentrant = raw_flag
-                elif isinstance(raw_flag, int) and not isinstance(raw_flag, bool) and raw_flag in (0, 1):
-                    is_reentrant = bool(raw_flag)
-
-                names = _read("Callees")
-                paths = _read("_CalleesPaths")
-
-                return {
-                    "path": vi_path,
-                    "qualified_name": _read("Name") if "Name" not in errors else None,
-                    "vi_type": _as_int(_read("VIType")),
-                    "exec_state": _as_int(_read("ExecState")),
-                    "is_reentrant": is_reentrant,
-                    "reentrancy_type": _as_int(_read("ReentrancyType")),
-                    "callees": None if names is None else [str(item) for item in names],
-                    "callee_paths": None if paths is None else [str(item) for item in paths],
-                    "callee_paths_error": errors.get("_CalleesPaths"),
-                    "property_errors": errors,
-                    "probe_error": None,
-                }
-            finally:
+            def as_int(value):
+                if value is None or isinstance(value, bool):
+                    return None
                 try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+                    return int(value)
+                except (TypeError, ValueError):
+                    return None
 
-        return call_with_timeout(
-            _body,
-            _vi_type_probe_timeout_seconds(),
-            label="LabVIEW COM reentrancy probe",
-            cancel_event=self._cancel_event,
-        )
+            raw_flag = read("IsReentrant")
+            is_reentrant = None
+            if isinstance(raw_flag, bool):
+                is_reentrant = raw_flag
+            elif isinstance(raw_flag, int) and raw_flag in (0, 1):
+                is_reentrant = bool(raw_flag)
+            names, paths = read("Callees"), read("_CalleesPaths")
+            return {
+                "path": vi_path, "qualified_name": read("Name"),
+                "vi_type": as_int(read("VIType")), "exec_state": as_int(read("ExecState")),
+                "is_reentrant": is_reentrant, "reentrancy_type": as_int(read("ReentrancyType")),
+                "callees": None if names is None else [str(item) for item in names],
+                "callee_paths": None if paths is None else [str(item) for item in paths],
+                "callee_paths_error": errors.get("_CalleesPaths"),
+                "property_errors": errors, "probe_error": None,
+            }
+
+        return self._call_session(operation, _vi_type_probe_timeout_seconds(),
+                                  label="LabVIEW COM reentrancy probe", vi_path=vi_path)
+
+    @staticmethod
+    def _read_probe_property(obj, name, errors, attempt):
+        attempt.checkpoint()
+        try:
+            value = getattr(obj, name)
+        except Exception as exc:
+            attempt.checkpoint()
+            if _is_com_disconnect_error(exc):
+                raise
+            errors[name] = str(exc)[:2000]
+            return None
+        attempt.checkpoint()
+        return value
 
     def probe_application_info(self) -> dict:
         """Guarded LabVIEW.Application runtime info for report headers.
 
         Optional metadata: a failure only nulls the field and records the
-        error string; it never fails an audit run.
+        error string after binding. Binding/session failures propagate and stop
+        the audit; nullable report fields do not prove attachment succeeded.
         """
 
-        def _body() -> dict:
-            import pythoncom
+        def operation(lv, attempt):
+            attempt.set_stage("application_info_probe")
+            errors: dict[str, str] = {}
+            version = self._read_probe_property(lv, "Version", errors, attempt)
+            directory = self._read_probe_property(lv, "ApplicationDirectory", errors, attempt)
+            return {"labview_version": None if version is None else str(version),
+                    "application_directory": None if directory is None else str(directory),
+                    "property_errors": errors}
 
-            pythoncom.CoInitialize()
-            try:
-                lv = _dispatch_labview_application()
-                errors: dict[str, str] = {}
-
-                def _read(name: str) -> Any:
-                    try:
-                        return getattr(lv, name)
-                    except Exception as exc:  # noqa: BLE001 - probe is advisory
-                        errors[name] = str(exc)
-                        return None
-
-                version = _read("Version")
-                app_dir = _read("ApplicationDirectory")
-                return {
-                    "labview_version": None if version is None else str(version),
-                    "application_directory": None if app_dir is None else str(app_dir),
-                    "property_errors": errors,
-                }
-            finally:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
-
-        return call_with_timeout(
-            _body,
-            _vi_type_probe_timeout_seconds(),
-            label="LabVIEW COM application info probe",
-            cancel_event=self._cancel_event,
-        )
+        return self._call_session(operation, _vi_type_probe_timeout_seconds(),
+                                  label="LabVIEW COM application info probe")
 
     def polymorphic_instances(self, vi_path: str | Path) -> list[str]:
         """Instance VI paths of a polymorphic VI, indexed by ``selection=N``.
@@ -1541,7 +1178,19 @@ class ViAdvisorClient:
             vi_type, callees = self.probe_vi_type(vi_path)
         except OperationCanceledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - probe is advisory only
+        except (ComTimeoutError, ComDisconnectedError) as exc:
+            self._session_valid = False
+            exc.vi_path = vi_path
+            exc.details.update(stage="advisory_type_probe")
+            raise
+        except ExtractError as exc:
+            if not exc.session_valid:
+                self._session_valid = False
+                exc.vi_path = vi_path
+                raise
+            _LOG.debug("VIType probe skipped for %s: %s", vi_path, exc)
+            return
+        except Exception as exc:  # noqa: BLE001 - unknown advisory errors still require the actual-context gate
             _LOG.debug("VIType probe skipped for %s: %s", vi_path, exc)
             return
         if vi_type == _VITYPE_POLYMORPHIC:

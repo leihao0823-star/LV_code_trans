@@ -42,7 +42,7 @@ def build(state: Any) -> APIRouter:
                 "grants": True,
                 "approvals": True,
                 "artifacts_preview": True,
-                "force_cancel": True,
+                "force_cancel": False,
                 "chat_secret_write": bool(chat.capabilities.get("secret_write")),
                 "conversion_secret_write": bool(
                     conversion.capabilities.get("secret_write")

@@ -9,6 +9,8 @@ import {
   applyProjectionEvent,
   initialProjection,
   useRunsStore,
+  readProjection,
+  captureRunDiscovery,
 } from "../../src/stores/runs";
 
 function envelope(
@@ -119,6 +121,102 @@ describe("applyProjectionEvent（events.py 镜像）", () => {
     expect(projection.terminal).toBe(true);
     expect(projection.status).toBe("failed");
     expect(projection.error).toBe("模型连接失败");
+  });
+});
+
+describe("ready snapshots and identity", () => {
+  beforeEach(() => {
+    useRunsStore.setState({ tails: {}, activeByConversation: {} });
+    useRunsStore.getState().beginTail("conv-1", "run-1");
+  });
+
+  it("applies nonempty ready at H, then only events above actual H", () => {
+    const store = useRunsStore.getState();
+    const projection = { ...initialProjection(), text: "snapshot", last_sequence: 5 };
+    expect(store.applySnapshot("conv-1", "run-1", projection, 5)).toBe("applied");
+    expect(store.ingest("run-1", envelope(5, "assistant.delta", { text: "duplicate" }))).toBe("duplicate");
+    expect(store.ingest("run-1", envelope(6, "assistant.delta", { text: "+live" }))).toBe("applied");
+    expect(useRunsStore.getState().tails["run-1"]?.projection.text).toBe("snapshot+live");
+    expect(projection.text).toBe("snapshot");
+  });
+
+  it("cannot rewind or drift at the same sequence; registration is idempotent", () => {
+    const store = useRunsStore.getState();
+    store.applySnapshot("conv-1", "run-1", { ...initialProjection(), text: "new", last_sequence: 5 }, 5);
+    const applied = useRunsStore.getState().tails["run-1"];
+    store.beginTail("conv-1", "run-1");
+    store.beginTail("foreign", "run-1");
+    expect(useRunsStore.getState().tails["run-1"]).toBe(applied);
+    expect(store.applySnapshot("conv-1", "run-1", { ...initialProjection(), text: "old", last_sequence: 4 }, 4)).toBe("stale");
+    expect(store.applySnapshot("conv-1", "run-1", { ...initialProjection(), text: "drift", last_sequence: 5 }, 5)).toBe("invalid");
+    expect(store.applySnapshot("conv-2", "run-1", { ...initialProjection(), last_sequence: 6 }, 6)).toBe("foreign");
+    expect(useRunsStore.getState().tails["run-1"]?.projection.text).toBe("new");
+  });
+
+  it("late discovery cannot retarget a newly accepted run, including after terminal", () => {
+    const discover = captureRunDiscovery();
+    const store = useRunsStore.getState();
+    store.beginTail("conv-1", "run-new");
+    discover("conv-1", "run-old");
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-new");
+    store.applySnapshot("conv-1", "run-new", { ...initialProjection(), status: "completed", terminal: true, last_sequence: 1 }, 1);
+    discover("conv-1", "run-old");
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-new");
+    expect(useRunsStore.getState().tails["run-old"]).toBeUndefined();
+    captureRunDiscovery()("conv-1", "run-next");
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-next");
+  });
+
+  it("discovery checks generation when the same identity is removed and registered again", () => {
+    const discover = captureRunDiscovery();
+    useRunsStore.getState().dropConversation("conv-1");
+    useRunsStore.getState().beginTail("conv-1", "run-1");
+    discover("conv-1", "run-old");
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-1");
+    expect(useRunsStore.getState().tails["run-old"]).toBeUndefined();
+  });
+
+  it("rejects invalid watermark/projection/nested fields", () => {
+    for (const sequence of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(readProjection({ ...initialProjection(), last_sequence: sequence }, sequence)).toBeNull();
+    }
+    expect(readProjection({}, 1)).toBeNull();
+    expect(readProjection({}, 0)).toEqual(initialProjection());
+    expect(readProjection({ ...initialProjection(), last_sequence: 2 }, 3)).toBeNull();
+    expect(readProjection({ ...initialProjection(), tools: [null], last_sequence: 1 }, 1)).toBeNull();
+    expect(readProjection({ ...initialProjection(), text: 42, last_sequence: 1 }, 1)).toBeNull();
+    expect(readProjection({ ...initialProjection(), status: "completed", last_sequence: 1 }, 1)).toBeNull();
+    expect(readProjection({ ...initialProjection(), request_id: "foreign", last_sequence: 1 }, 1)).toBeNull();
+  });
+
+  it("terminal ready remains output until confirmed history; later events cannot reopen", () => {
+    const store = useRunsStore.getState();
+    store.applySnapshot("conv-1", "run-1", { ...initialProjection(), terminal: true, status: "canceled", text: "partial", last_sequence: 8 }, 8);
+    expect(store.ingest("run-1", envelope(9, "assistant.delta", { text: "late" }))).toBe("foreign");
+    expect(store.applySnapshot("conv-1", "run-1", { ...initialProjection(), last_sequence: 9 }, 9)).toBe("stale");
+    expect(useRunsStore.getState().tails["run-1"]?.historyConfirmed).not.toBe(true);
+    store.confirmHistory("run-1");
+    expect(useRunsStore.getState().tails["run-1"]?.projection.text).toBe("partial");
+    expect(useRunsStore.getState().tails["run-1"]?.historyConfirmed).toBe(true);
+  });
+
+  it("bad payload does not enter reducer or advance sequence", () => {
+    const store = useRunsStore.getState();
+    expect(store.ingest("run-1", envelope(1, "assistant.delta", { text: 1 }))).toBe("foreign");
+    expect(store.ingest("run-1", envelope(1, "run.created", { request_id: "other" }))).toBe("foreign");
+    expect(store.ingest("run-1", envelope(1, "toString" as RunEventType, {}))).toBe("foreign");
+    expect(store.ingest("run-1", envelope(1, "assistant.delta", { text: "text", constructor: "invalid" }))).toBe("foreign");
+    expect(useRunsStore.getState().tails["run-1"]?.projection.last_sequence).toBe(0);
+  });
+
+  it("gap pauses even a contiguous frame until snapshot repair", () => {
+    const store = useRunsStore.getState();
+    store.ingest("run-1", envelope(1, "run.created", { request_id: "run-1" }));
+    expect(store.ingest("run-1", envelope(3, "assistant.delta", { text: "gap" }))).toBe("gap");
+    expect(store.ingest("run-1", envelope(2, "assistant.delta", { text: "late" }))).toBe("gap");
+    const current = useRunsStore.getState().tails["run-1"]?.projection;
+    expect(store.applySnapshot("conv-1", "run-1", current, 1)).toBe("duplicate");
+    expect(store.ingest("run-1", envelope(2, "assistant.delta", { text: "late" }))).toBe("applied");
   });
 });
 

@@ -32,6 +32,8 @@ include = ["lv_trans*"]
 
 [tool.setuptools.package-data]
 "lv_trans.extraction" = ["schemas/*.json"]
+# Versioned, non-executable guides used by the unique AgentRuntime.
+"lv_trans.agent.resources" = ["*.txt"]
 # SPA 预构建产物（设计 §10.3）：scripts/sync_workbench_assets.py 从
 # web/dist-spa 同步；wheel/sdist 靠这两条 pattern 携带。
 "lv_trans.workbench" = ["webassets/*", "webassets/assets/*"]

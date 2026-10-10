@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..ir import build_ir_from_enriched
 from ..ir.control_flow_pass import canonicalize_module_control_flow
+from ..ir.dataflow import lower_module_dataflow
 from ..ir.extensions.cluster_array import enrich_cluster_array_nodes
 from ..parser import PseudocodeParser
 from ..sdk import SDKLibrary
@@ -60,4 +61,7 @@ def build_module_from_enriched(
         scc_strategy=scc_strategy,
     )
     module = enrich_cluster_array_nodes(module)
-    return canonicalize_module_control_flow(module)
+    module = canonicalize_module_control_flow(module)
+    if module.interface_status == "declared":
+        module = lower_module_dataflow(module, sdk)
+    return module

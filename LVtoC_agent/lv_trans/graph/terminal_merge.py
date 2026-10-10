@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast as py_ast
 import re
+
+from ..ir.type_codec import array_type, panel_call_type, refine_type, type_from_dict, type_from_dtype, type_to_dict
 
 from ..ast.models import ControlNode, VI_AST
 from ..ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
@@ -15,7 +18,7 @@ _CONNECT_TO_RE = re.compile(r"^([\w.]+)\.connectTo\(([\w.]+)\)\s*$")
 # 容器无关：panel.add* 以及 tab_control.pages[N].add* 等任意容器的控件定义。
 # 此前只认 panel.，导致 Tab 控件页里的前面板控件未并入签名 → body 引用未定义 ctl_X。
 _PANEL_CTL_RE = re.compile(
-    r"(ctl_\w+)\s*=\s*[\w.\[\]]*\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|Array|Control)\(",
+    r"(ctl_\w+)\s*=\s*[\w.\[\]]*\.add(?:NumericControl|Ring|Cluster|StringControl|BooleanControl|ArrayControl|WaveformData|TimeStamp|Array|Control)\(",
     re.I,
 )
 _LABEL_RE = re.compile(r'label="([^"]*)"', re.I)
@@ -58,6 +61,7 @@ def merge_terminals(
     ast: VI_AST,
     *,
     pseudo: str = "",
+    authoritative: bool = False,
 ) -> list[Terminal]:
     """
     合并 connector-pane 与伪代码面板控件，使函数签名与 connectTo 连线一致。
@@ -72,18 +76,27 @@ def merge_terminals(
 
     for ctl in list(ast.all_controls()) + pseudo_controls:
         direction = TerminalDirection.OUTPUT if ctl.is_indicator else TerminalDirection.INPUT
-        lv_type = control_to_lv_type(ctl, pseudo, cluster_vars)
+        lv_type = (
+            type_from_dict(ctl.attrs["type_details"])
+            if authoritative and "type_details" in ctl.attrs
+            else control_to_lv_type(ctl, pseudo, cluster_vars)
+        )
         name = (ctl.label or ctl.ctl_name.replace("ctl_", "")).strip()
         if not name:
             continue
         idx = _find_terminal_index(merged, name, ctl.ctl_name, direction)
         if idx is None:
-            merged.append(Terminal(name=name, direction=direction, lv_type=lv_type))
+            if not authoritative:
+                merged.append(Terminal(name=name, direction=direction, lv_type=lv_type))
         else:
-            merged[idx].lv_type = _prefer_type(merged[idx].lv_type, lv_type)
+            merged[idx].lv_type = (
+                refine_type(merged[idx].lv_type, lv_type) if authoritative
+                else _prefer_type(merged[idx].lv_type, lv_type)
+            )
 
-    _ensure_connect_to_outputs(merged, pseudo)
-    if ast.connector_pane_order:
+    if not authoritative:
+        _ensure_connect_to_outputs(merged, pseudo)
+    if ast.connector_pane_order and not authoritative:
         merged = _order_by_connector_pane(merged, ast.connector_pane_order, pseudo)
     return merged
 
@@ -94,6 +107,11 @@ def control_to_lv_type(
     cluster_vars: dict[str, list[str]] | None = None,
 ) -> LvType:
     """Infer LV type from panel control metadata (no numeric fallback for clusters)."""
+    details = ctl.attrs.get("type_details")
+    if details is not None:
+        recovered = type_from_dict(details)
+        if recovered.kind not in (LvTypeKind.DBL, LvTypeKind.I32, LvTypeKind.I64, LvTypeKind.U32, LvTypeKind.UNKNOWN):
+            return recovered
     # Prefer add*Control kind over missing/wrong dtype (Numeric often used for clusters).
     if ctl.control_type == "Cluster":
         return LvType(kind=LvTypeKind.CLUSTER)
@@ -102,7 +120,7 @@ def control_to_lv_type(
     if ctl.control_type == "Boolean":
         return LvType(kind=LvTypeKind.BOOLEAN)
     if ctl.control_type == "Array":
-        return LvType(kind=LvTypeKind.ARRAY, element_type=LvType(kind=LvTypeKind.UNKNOWN))
+        return array_type(type_from_dtype(ctl.dtype), ctl.attrs.get("dim", 1))
 
     dtype = (ctl.dtype or "").lower()
     if dtype in ("string", "str", "path"):
@@ -160,7 +178,7 @@ def _terminal_dict(t: Terminal) -> dict:
     return {
         "name": t.name,
         "direction": t.direction,
-        "lv_type": t.lv_type,
+        "lv_type": type_from_dict(type_to_dict(t.lv_type)),
         "required": t.required,
         "default": t.default,
     }
@@ -168,6 +186,10 @@ def _terminal_dict(t: Terminal) -> dict:
 
 def _prefer_type(existing: LvType, new: LvType) -> LvType:
     """Keep the more specific kind; tie → keep existing (interface usually first)."""
+    if existing.kind == new.kind or existing.kind == LvTypeKind.UNKNOWN or new.kind == LvTypeKind.UNKNOWN:
+        return refine_type(existing, new)
+    # Legacy lists/panel labels were weak hints. Only this compatibility path
+    # may prefer a more specific kind; declared connectors use refine_type.
     if _TYPE_RANK.get(new.kind, 0) > _TYPE_RANK.get(existing.kind, 0):
         return new
     return existing
@@ -339,6 +361,16 @@ def find_control_id_collisions(pseudo: str) -> dict[str, list[str]]:
     return {ctl: lines for ctl, lines in definitions.items() if len(lines) > 1}
 
 
+def _panel_type_attrs(line: str) -> dict:
+    try:
+        statement = py_ast.parse(line.strip()).body[0]
+        if isinstance(statement, py_ast.Assign) and isinstance(statement.value, py_ast.Call):
+            return {"type_details": type_to_dict(panel_call_type(statement.value))}
+    except (SyntaxError, ValueError):
+        pass
+    return {}
+
+
 def _controls_from_pseudo(pseudo: str) -> list[ControlNode]:
     """Parse panel controls directly from pseudo when AST omitted them."""
     controls: list[ControlNode] = []
@@ -374,6 +406,7 @@ def _controls_from_pseudo(pseudo: str) -> list[ControlNode]:
                 label=lab.group(1),
                 control_type=ctl_type,
                 dtype=dtype_m.group(1) if dtype_m else "",
+                attrs=_panel_type_attrs(line),
             )
         )
     return controls

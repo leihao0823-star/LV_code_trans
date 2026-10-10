@@ -73,6 +73,19 @@ class PythonGenerator(BaseGenerator):
         module = prepared.module
         self.last_quality_report = None
         self.last_lowering_report = None
+        if module.interface_status == "declared" and module.dataflow_status != "not_verified":
+            from .typed_python import TypedPythonEmitter
+
+            source, self.last_lowering_report = TypedPythonEmitter(prepared).generate()
+            source, formatting = format_source(source, "python")
+            contract = prepared.contract.assess_execution(source, "python", module)
+            self.last_quality_report = {
+                "typed_dataflow": module.dataflow_status,
+                "operation_evidence": [node.attrs.get("disposition", {}) for node in walk_ir_nodes(module.body)],
+                "readability": measure_readability(source, "python", prepared.name_plan,
+                    prepared.pass_diagnostics + [formatting], contract),
+            }
+            return source, None
         vi_path = Path(module.vi_path)
         fn_name = vi_to_function_name(vi_path, TargetLanguage.PYTHON)
 

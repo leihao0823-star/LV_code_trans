@@ -49,6 +49,8 @@ SETTINGS_FIELDS: Dict[str, frozenset] = {
             "thinking_enabled",
         }
     ),
+    "agent": frozenset({"supplemental_prompt", "enabled_skill_ids", "max_agent_rounds",
+                         "max_tool_calls", "context_budget_chars"}),
     "conversion": frozenset(
         {"provider", "model", "base_url", "protocol"}
     ),
@@ -116,8 +118,10 @@ class SettingsService:
         persisted = dict(fields)
         if scope == "chat":
             fields = canonical_fields(fields)
+        elif scope == "agent":
+            fields = self._agent_fields(fields)
         provenance: List[Dict[str, Any]] = []
-        if scope == "chat":
+        if scope in ("chat", "agent"):
             provenance = [{"field": field, "source": "db" if field in persisted else "default",
                            "name": "", "set": True} for field in sorted(fields)]
         for field in sorted(self._conversion_env if scope == "conversion" else {}):
@@ -157,6 +161,56 @@ class SettingsService:
         return snapshot, key or ""
 
 
+    @_serialized
+    def capture_run(self, conversation_id: str, skill_ids: List[str]):
+        """One executor read boundary, then bind its secret under this lock.
+
+        Lock order is application acceptance -> settings/secret identity lock ->
+        SQL executor. SQL closures never acquire a settings lock. No such lock
+        survives client construction, scheduling, network or COM execution.
+        """
+        from ..agent.config import EffectiveRunConfig
+        from ..agent.skills import SkillRegistry
+
+        def read(connection):
+            settings = {str(row[0]): (int(row[1]), dict(json.loads(row[2])))
+                        for row in connection.execute(
+                            "SELECT scope, revision, metadata_json FROM settings_metadata"
+                            " WHERE scope IN ('chat', 'agent')")}
+            policy = connection.execute(
+                "SELECT s.agent_mode, s.vi_permission_mode, s.approved_vi_paths_json,"
+                " s.approved_vi_folders_json, c.revision FROM conversation_state s"
+                " JOIN conversations c ON c.id = s.conversation_id"
+                " WHERE c.id = ? AND c.deleted_at IS NULL", (conversation_id,)
+            ).fetchone()
+            return settings, policy
+
+        rows, policy = self._store.transaction(read)
+        if policy is None:
+            raise WorkbenchError(WorkbenchErrorCode.conversation_not_found, "会话不存在或已删除")
+        chat_revision, chat_raw = rows.get("chat", (0, {}))
+        agent_revision, agent_raw = rows.get("agent", (0, {}))
+        chat = canonical_fields(chat_raw)
+        agent = self._agent_fields(agent_raw)
+        try:
+            skills = SkillRegistry().resolve(skill_ids, agent["enabled_skill_ids"])
+        except ValueError as error:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "技能选择无效") from error
+        key = self._secret_store.load(service_identity(chat)) if self._secret_store is not None else None
+        # Capture constructor defaults as actual request-scoped parameters before
+        # accepting the run. This calls no legacy load/secret lookup and neither
+        # expands public ChatFields nor stores prompt text in run summaries.
+        from .production import MODEL_EXECUTION_FIELDS, build_model_settings
+        model = build_model_settings(chat, "")
+        chat.update({field: getattr(model, field) for field in MODEL_EXECUTION_FIELDS})
+        return EffectiveRunConfig(
+            chat_fields=chat, agent_fields=agent, agent_mode=str(policy[0]),
+            vi_permission_mode=str(policy[1]), approved_paths=tuple(json.loads(policy[2])),
+            approved_folders=tuple(json.loads(policy[3])), skills=skills,
+            chat_revision=chat_revision, agent_revision=agent_revision,
+            policy_revision=int(policy[4]), api_key=key or "",
+        )
+
     # -- 写 --------------------------------------------------------------------
 
     @_serialized
@@ -194,7 +248,11 @@ class SettingsService:
                     "未知设置字段 {}".format(key),
                     details={"field": str(key)},
                 )
-            if value is None or isinstance(value, (str, int, float, bool)):
+            if scope == "agent":
+                # Arrays and budgets are validated by their concrete field types,
+                # never stringified into the metadata table.
+                cleaned[key] = value
+            elif value is None or isinstance(value, (str, int, float, bool)):
                 cleaned[key] = value
             else:
                 raise WorkbenchError(
@@ -215,7 +273,8 @@ class SettingsService:
                         "设置不存在，expected revision 应为 0",
                         details={"expected": int(expected_revision)},
                     )
-                merged = canonical_fields(cleaned) if scope == "chat" else cleaned
+                merged = (canonical_fields(cleaned) if scope == "chat" else
+                          self._agent_fields(cleaned) if scope == "agent" else cleaned)
                 new_revision = 1
             else:
                 current = int(row[0])
@@ -231,6 +290,8 @@ class SettingsService:
                 merged = dict(json.loads(row[1]))
                 if scope == "chat":
                     merged = canonical_fields(cleaned, canonical_fields(merged))
+                elif scope == "agent":
+                    merged = self._agent_fields(cleaned, merged)
                 else:
                     merged.update(cleaned)
                 new_revision = current + 1
@@ -297,10 +358,18 @@ class SettingsService:
     # -- 内部 --------------------------------------------------------------------
 
     @staticmethod
+    def _agent_fields(patch: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        from ..agent.config import canonical_agent_fields
+        try:
+            return canonical_agent_fields(patch, current)
+        except ValueError as error:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "Agent 配置字段无效") from error
+
+    @staticmethod
     def _require_scope(scope: str) -> None:
         if scope not in SETTINGS_SCOPES:
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument,
-                "settings scope 必须是 chat/conversion",
+                "settings scope 必须是 chat/agent/conversion",
                 details={"scope": str(scope)},
             )

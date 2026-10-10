@@ -23,6 +23,9 @@ from .desktop.action_policy import (
 )
 from .agents.contracts import AgentTaskContext, ArtifactRef, SubVIParseRequest
 from .bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
+from .bridge.failure_ledger import RequestFailureLedger
+from .batch.freshness import SourceIdentity
+from .common.exceptions import ExtractError, ExtractErrorCode
 from .common.logger import log_event
 from .common.polymorphic import instance_paths
 from .concurrency import BrokeredAdvisorClient, ComExtractionBroker
@@ -175,6 +178,8 @@ _LABVIEW_INSTABILITY_KEYWORDS = (
     "blockingdialogerror",
     "authentication",
     "enter password",
+    "com_disconnected",
+    "lv_session_unhealthy",
 )
 
 
@@ -183,6 +188,9 @@ def _labview_instability_in_result(result: Dict[str, Any]) -> bool:
 
     if not isinstance(result, dict):
         return False
+    if any(isinstance(row, dict) and row.get("session_valid") is False
+           for row in result.get("diagnostics", []) or []):
+        return True
     parts: List[str] = []
     for key in ("error_codes", "errors"):
         value = result.get(key)
@@ -197,11 +205,27 @@ def _labview_instability_in_result(result: Dict[str, Any]) -> bool:
     return any(keyword in haystack for keyword in _LABVIEW_INSTABILITY_KEYWORDS)
 
 
-def _batch_max_restarts(default: int = 3) -> int:
-    """单个批处理内因 LabVIEW 会话中毒而主动重启的上限。
+def _terminal_extract_failure(result: Dict[str, Any]) -> bool:
+    return bool(result.get("terminal_failure") or any(
+        isinstance(row, dict) and (row.get("retryable") is False or row.get("session_valid") is False)
+        for row in result.get("diagnostics", []) or []
+    ))
 
-    达到上限后停止对剩余 VI 开火（如实标 SKIPPED），避免无限重启循环。设为 0 表示
-    不在批层主动重启（仅依赖 ``client._invoke_tool`` 内部的单次自动重启）。
+
+def _session_skipped_diagnostics(vi_path: Path) -> List[Dict[str, Any]]:
+    return [ExtractError(
+        ExtractErrorCode.LV_SESSION_UNHEALTHY,
+        "前序调用使会话失效；该 VI 未执行提取",
+        str(vi_path),
+        details={"stage": "session_gate", "classification": "session_unhealthy"},
+    ).to_dict()]
+
+
+def _batch_max_restarts(default: int = 3) -> int:
+    """Explicitly permitted recovery budget, never an authorization to restart.
+
+    Registry and client policies default to False. Structured terminal failures
+    stop before recovery; zero also disables the legacy batch recovery budget.
     """
 
     raw = os.environ.get("LV_TRANS_BATCH_MAX_RESTARTS", str(default)).strip()
@@ -283,6 +307,7 @@ class DesktopToolRegistry:
         com_broker: ComExtractionBroker | None = None,
         agent_mode: AgentMode | str = AgentMode.AUTO,
         approval_callback: Optional[Callable[[ToolApprovalRequest], bool]] = None,
+        allow_process_restart: bool = False,
     ) -> None:
         project_root = Path(__file__).resolve().parents[1]
         self.output_root = (output_root or project_root / "output" / "desktop_agent").resolve()
@@ -295,12 +320,15 @@ class DesktopToolRegistry:
         self._user_approvals_configured = False
         self._authorized_vi_path_values: List[str] = []
         self._authorized_vi_folder_values: List[str] = []
+        self._request_folder_targets: Dict[str, List[Path]] = {}
         self._allowed_conversion_target: str | None = None
         self._permission_mode = VI_PERMISSION_ASK
         self._auto_granted_log: List[str] = []
         self._path_resolution_log: List[str] = []
         self.action_policy = DesktopActionPolicy(agent_mode)
         self._approval_callback = approval_callback
+        self.allow_process_restart = bool(allow_process_restart)
+        self._failure_ledger = RequestFailureLedger()
         self._inspect_cache: Dict[tuple, Dict[str, Any]] = {}
         self._pseudo_source_cache: Dict[tuple, str] = {}
         self._subvi_info_cache: Dict[tuple, str] = {}
@@ -312,6 +340,7 @@ class DesktopToolRegistry:
         self._pseudo_total_chars: Dict[tuple, int] = {}
         self._pseudo_coverage: Dict[tuple, List[tuple[int, int]]] = {}
         self._inspected_paths: List[str] = []
+        self._inspected_source_identities: Dict[str, SourceIdentity] = {}
         self._conversation_inspected_paths: List[str] = []
         self._discovered_subvi_paths: List[str] = []
         # 已审批主 VI(_path_key) → 其经真实 inspect 得到的子 VI(_path_key 集合)。
@@ -332,196 +361,8 @@ class DesktopToolRegistry:
 
     @staticmethod
     def schemas() -> List[Dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": "inspect_vi",
-                    "description": (
-                        "读取用户明确提供的本地 LabVIEW VI，返回连线板信息和程序框图伪代码。"
-                        "回答 VI 内部逻辑前必须先调用。读取子 VI 时必须原样使用此前"
-                        " subvi_paths 返回的绝对路径，禁止按主 VI 目录自行拼接文件名。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "vi_path": {
-                                "type": "string",
-                                "description": "用户消息中出现的 .vi 绝对路径",
-                            }
-                        },
-                        "required": ["vi_path"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "convert_vi",
-                    "description": (
-                        "使用本地确定性流水线把用户明确提供的 VI 转换为 Python，"
-                        "或同时生成 C 文件，并返回产物路径、验证状态和生成源码。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "vi_path": {
-                                "type": "string",
-                                "description": "用户消息中出现的 .vi 绝对路径",
-                            },
-                            "target": {
-                                "type": "string",
-                                "enum": ["python", "c"],
-                                "default": "python",
-                            },
-                        },
-                        "required": ["vi_path"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "inspect_vi_folder",
-                    "description": (
-                        "递归读取用户通过桌面文件夹选择器明确提供的文件夹中的全部 VI。"
-                        "返回批量摘要，并把每个 VI 的完整提取结果保存到本地产物目录。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "folder_path": {
-                                "type": "string",
-                                "description": "用户消息中的本地 VI 文件夹绝对路径",
-                            },
-                            "recursive": {
-                                "type": "boolean",
-                                "default": True,
-                            },
-                        },
-                        "required": ["folder_path"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "read_vi_section",
-                    "description": (
-                        "按字符区间续读 inspect_vi 已解析出的伪代码全文。"
-                        "inspect_vi 只返回开头预览，伪代码较长时用本工具翻页。"
-                        "完整解析必须按 coverage.missing_ranges 读到 coverage_complete=true；"
-                        "普通定点问题只需读取相关范围。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "vi_path": {
-                                "type": "string",
-                                "description": "已经 inspect_vi 过的 VI 绝对路径",
-                            },
-                            "offset": {
-                                "type": "integer",
-                                "description": "起始字符位置；从上一次返回的 next_offset 继续",
-                                "default": 0,
-                            },
-                            "max_chars": {
-                                "type": "integer",
-                                "description": "本次最多读取的字符数，上限 {}".format(
-                                    _MAX_SECTION_CHARS
-                                ),
-                                "default": _DEFAULT_SECTION_CHARS,
-                            },
-                        },
-                        "required": ["vi_path"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "convert_vi_folder",
-                    "description": (
-                        "批量转换用户明确选择的文件夹中的全部 VI，逐个生成 Python，"
-                        "target=c 时同时生成 C，并返回汇总报告和每个产物路径。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "folder_path": {
-                                "type": "string",
-                                "description": "用户消息中的本地 VI 文件夹绝对路径",
-                            },
-                            "target": {
-                                "type": "string",
-                                "enum": ["python", "c"],
-                                "default": "python",
-                            },
-                            "recursive": {
-                                "type": "boolean",
-                                "default": True,
-                            },
-                        },
-                        "required": ["folder_path"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "inspect_vi_batch",
-                    "description": (
-                        "一次性解析用户明确提供的多个本地 LabVIEW VI（分散路径也可），"
-                        "服务端共享会话、遇崩自动重启续跑，返回每个 VI 的连线板/伪代码大纲"
-                        "与产物记录路径。用户给出多个 .vi 路径时优先本工具，而非逐个 inspect_vi。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "vi_paths": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "用户消息中出现的多个 .vi 绝对路径",
-                            }
-                        },
-                        "required": ["vi_paths"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "convert_vi_batch",
-                    "description": (
-                        "一次性转换用户明确提供的多个本地 LabVIEW VI（分散路径也可），"
-                        "逐个生成 Python，target=c 时同时生成 C，并返回汇总报告和产物路径。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "vi_paths": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "用户消息中出现的多个 .vi 绝对路径",
-                            },
-                            "target": {
-                                "type": "string",
-                                "enum": ["python", "c"],
-                                "default": "python",
-                            },
-                        },
-                        "required": ["vi_paths"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-        ]
+        from lv_trans.agent.tools import ToolCatalog
+        return ToolCatalog.schemas()
 
     def available_schemas(self) -> List[Dict[str, Any]]:
         """Expose conversion tools only for the latest explicit target request."""
@@ -571,6 +412,9 @@ class DesktopToolRegistry:
     def authorize_from_messages(self, messages: Iterable[Dict[str, object]]) -> None:
         """Allow only paths both present in context and explicitly approved."""
 
+        # Called once on entry to a new turn, not for each tool invocation.
+        self._failure_ledger.clear()
+        self._request_folder_targets.clear()
         allowed = set()
         allowed_folders = set()
         allowed_values: List[str] = []
@@ -833,23 +677,28 @@ class DesktopToolRegistry:
         self._progress_callback = callback
 
     def attempt_session_recovery(self) -> bool:
-        """重启 LabVIEW 会话并健康探活；成功返回 True。
+        """Only explicitly opted-in registry AND client policies permit recovery.
 
-        供逐轮断路器（desktop_client.execute_turn_tool）在短路下一次工具调用前尝试：
-        会话恢复则清空断路器、放行后续调用，避免单点 COM 超时锁死整轮。优先复用活动
-        client（批处理进行中）；无活动 client 时新建临时 client 做一次重启+探活即关闭。
+        Reuse the active client or the shared broker facade; never create a new
+        direct COM owner here. Default workbench policy returns False without
+        process actions. Clear request failures only after verified recovery.
         """
 
+        if not self.allow_process_restart:
+            return False
         with self._active_client_lock:
             active = self._active_client
         owns = active is None
-        client = active if active is not None else LvTransAgent().client
+        client = active if active is not None else BrokeredAdvisorClient(self._com_broker)
+        if not getattr(client, "allow_process_restart", False):
+            return False
         try:
             client.restart_labview("circuit-breaker recovery")
             if not client.session_valid:
                 return False
             try:
                 client.connect()  # 轻量探活：读 LabVIEW Version
+                self._failure_ledger.clear()
                 return True
             except Exception as exc:  # noqa: BLE001
                 log_event(
@@ -897,6 +746,24 @@ class DesktopToolRegistry:
             pass
 
     def execute(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Compatibility facade over the same fail-closed gate as AgentRuntime."""
+        from lv_trans.agent.tools import ToolDispatcher
+        dispatcher = ToolDispatcher(
+            self, mode=self.agent_mode, target=self.effective_conversion_target(),
+            stop_event=self._stop_event,
+        )
+        try:
+            return dispatcher.execute(name, arguments)
+        except Exception as exc:
+            if not dispatcher.adapter_entered:
+                # Adapter failures already have paired begin/fail records.
+                # Rejected dispatches must retain the same diagnostic contract.
+                log_event('tool begin {} at dispatch gate'.format(name))
+                log_event('tool fail  {} at dispatch gate: {}'.format(name, type(exc).__name__), level='ERROR')
+            raise
+
+    def _execute_authorized(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Trusted adapter hook; retains path, dependency, approval and COM ownership."""
         target_desc = str(
             arguments.get("vi_path") or arguments.get("folder_path") or ""
         )
@@ -923,6 +790,8 @@ class DesktopToolRegistry:
         return result
 
     def _execute_inner(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from lv_trans.agent.tools import ToolCatalog
+        arguments = ToolCatalog.validate(name, arguments)
         dialog_cursor = self._dialog_checkpoint()
         grant_cursor = self.auto_grant_checkpoint()
         resolution_cursor = self.path_resolution_checkpoint()
@@ -1004,6 +873,9 @@ class DesktopToolRegistry:
                 result = self._inspect_vi(vi_path)
             else:
                 result = self._convert_dependency_closure(vi_path, str(requested_target))
+        children = result.get("results") or result.get("dependency_results") or []
+        if any(_terminal_extract_failure(item) for item in children if isinstance(item, dict)):
+            result["terminal_failure"] = True
         result = self._attach_dialog_summary(result, dialog_cursor)
         result = self._attach_auto_grant_summary(result, grant_cursor)
         return self._attach_path_resolution_summary(result, resolution_cursor)
@@ -1259,7 +1131,7 @@ class DesktopToolRegistry:
 
     def _folder_vi_paths(self, folder: Path, recursive: bool) -> List[Path]:
         iterator = folder.rglob("*") if recursive else folder.iterdir()
-        return sorted(
+        paths = sorted(
             (
                 path.resolve()
                 for path in iterator
@@ -1267,6 +1139,8 @@ class DesktopToolRegistry:
             ),
             key=lambda path: os.path.normcase(str(path)),
         )
+        self._request_folder_targets[_path_key(folder)] = paths
+        return paths
 
     def _stopped(self) -> bool:
         return bool(
@@ -1363,6 +1237,21 @@ class DesktopToolRegistry:
                 reports.append(report)
         return reports
 
+    def _currently_inspected_paths(self) -> Set[str]:
+        """Only successful reads of the current source identity count as done."""
+        done = set()
+        for raw in self._inspected_paths:
+            key = _path_key(Path(raw))
+            identity = self._inspected_source_identities.get(key)
+            if identity is None:
+                continue
+            try:
+                if SourceIdentity.capture(raw) == identity:
+                    done.add(key)
+            except OSError:
+                continue
+        return done
+
     def pending_subvi_paths(self) -> List[str]:
         """Discovered subVIs that have not been parsed yet.
 
@@ -1370,12 +1259,29 @@ class DesktopToolRegistry:
         from the wording of a reply, this cannot drift with model phrasing.
         """
 
-        done = {_path_key(Path(value)) for value in self._inspected_paths}
+        done = self._currently_inspected_paths()
+        done.update(_path_key(Path(value)) for value in self._failure_ledger.failed_paths())
+        if not self._failure_ledger.session_healthy:
+            return []
         return [
             value
             for value in self._discovered_subvi_paths
             if _path_key(Path(value)) not in done
         ]
+
+    def has_extractable_targets(self) -> bool:
+        """Whether this request still has an authorized target not already read/failed."""
+        if not self._failure_ledger.session_healthy:
+            return False
+        failed = {_path_key(Path(value)) for value in self._failure_ledger.failed_paths()}
+        done = self._currently_inspected_paths()
+        targets = self._authorized_vi_path_values + self._discovered_subvi_paths
+        for folder in self._authorized_vi_folder_values:
+            selected = self._request_folder_targets.get(_path_key(Path(folder)))
+            if selected is None:
+                return True  # This request has not enumerated this authorized scope.
+            targets.extend(str(path) for path in selected)
+        return any(_path_key(Path(value)) not in failed | done for value in targets)
 
     def mark_subvi_analyzed(self, vi_path: Path, total_chars: int) -> None:
         """子 Agent 已完整分析该子 VI：清 pending + 记满覆盖（视作已读全文）。
@@ -1392,6 +1298,7 @@ class DesktopToolRegistry:
         if total <= 0:
             return
         try:
+            self._inspected_source_identities[_path_key(vi_path)] = SourceIdentity.capture(vi_path)
             self._record_pseudocode_coverage(vi_path, total, 0, total)
         except OSError:
             # 文件已移走：仅保留已读标记，覆盖台账按无伪代码处理。
@@ -1416,6 +1323,9 @@ class DesktopToolRegistry:
         window = max(500, min(_MAX_SECTION_CHARS, window))
 
         payload = self._inspect_vi(vi_path)
+        if not payload.get("ok"):
+            return {**payload, "tool": "read_vi_section", "section_text": "",
+                    "total_chars": 0, "offset": start, "next_offset": 0, "eof": True}
         revision = self._inspection_cache_key(vi_path)
         pseudo = self._pseudo_source_cache.get(
             revision,
@@ -1426,6 +1336,7 @@ class DesktopToolRegistry:
         if start >= total:
             return {
                 "tool": "read_vi_section",
+                "ok": bool(payload.get('ok')),
                 "vi_path": str(vi_path),
                 "total_chars": total,
                 "offset": start,
@@ -1440,6 +1351,7 @@ class DesktopToolRegistry:
         coverage = self._pseudocode_coverage_report(vi_path) or {}
         return {
             "tool": "read_vi_section",
+            "ok": bool(payload.get('ok')),
             "vi_path": str(vi_path),
             "total_chars": total,
             "offset": start,
@@ -1461,6 +1373,8 @@ class DesktopToolRegistry:
         total = payload.get("pseudo_total_chars")
         if total is None:
             total = len(str(payload.get("pseudo_code") or ""))
+        if payload.get("ok", bool(total)) and total:
+            self._inspected_source_identities[_path_key(vi_path)] = SourceIdentity.capture(vi_path)
         self._record_pseudocode_coverage(
             vi_path,
             int(total),
@@ -1527,7 +1441,7 @@ class DesktopToolRegistry:
             )
 
         def extract_child(path: Path):
-            """Extract one child, recovering a poisoned shared COM session once."""
+            """Extract one child; terminal failures cannot trigger session recovery."""
 
             nonlocal restarts_used, record_index
             cached = self._cached_extraction(path)
@@ -1543,19 +1457,21 @@ class DesktopToolRegistry:
             retried = False
             while True:
                 try:
-                    artifact = agent.extract(
+                    artifact = self._failure_ledger.extract(
                         ConversionTask(
                             vi_path=path,
                             target=TargetLanguage.PYTHON,
                             output_dir=self.output_root,
                             need_pic=False,
-                        )
+                        ),
+                        agent.extract,
                     )
                     probe = {
                         "error_codes": list(
                             getattr(artifact, "error_codes", []) or []
                         ),
                         "errors": list(getattr(artifact, "errors", []) or []),
+                        "diagnostics": list(getattr(artifact, "diagnostics", []) or []),
                     }
                 except Exception as exc:  # noqa: BLE001 - preserve recursive traversal
                     artifact = None
@@ -1564,7 +1480,7 @@ class DesktopToolRegistry:
                         "errors": ["{}: {}".format(type(exc).__name__, exc)],
                     }
 
-                if not _labview_instability_in_result(probe):
+                if not _labview_instability_in_result(probe) or _terminal_extract_failure(probe):
                     break
                 if retried or restarts_used >= max_restarts:
                     break
@@ -1699,9 +1615,8 @@ class DesktopToolRegistry:
     ) -> Dict[str, Any]:
         cache_key = self._inspection_cache_key(vi_path)
         cached = self._inspect_cache.get(cache_key)
-        # 仅复用成功的解析；失败结果（如 COM 被弹窗阻塞、提取为空）一律不缓存/不复用。
-        # 否则一旦缓存了失败，后续重试（即便阻塞已解除、文件未变 → 同一 cache key）
-        # 仍命中陈旧失败，永远无法恢复——COM 异常造成的解析失败不能变成粘性故障。
+        # This cache remains success-only. RequestFailureLedger owns nonretryable
+        # failures and is reset for a new request or explicit session generation.
         if cached is not None and cached.get("ok"):
             self._record_inspection(vi_path, cached)
             return dict(cached)
@@ -1709,20 +1624,21 @@ class DesktopToolRegistry:
             # 清掉陈旧失败缓存（含本次修复前残留的同 key 失败），确保下面重新提取。
             self._inspect_cache.pop(cache_key, None)
 
-        # 传入 agent 时复用其热 COM 会话（批处理共享一个 client），调用方负责关闭；
-        # 不传时自建自关（单 VI 工具路径），生命周期与此前完全一致。
+        # Both single-VI and batch reads use the shared broker. The facade's close
+        # does not reset a poisoned session or terminate the LabVIEW process.
         owns_agent = agent is None
-        active_agent = agent or LvTransAgent()
+        active_agent = agent or LvTransAgent(BrokeredAdvisorClient(self._com_broker))
         self._activate_client(active_agent.client)
         logic_tree = None
         try:
-            result = active_agent.extract(
+            result = self._failure_ledger.extract(
                 ConversionTask(
                     vi_path=vi_path,
                     target=TargetLanguage.PYTHON,
                     output_dir=self.output_root,
                     need_pic=False,
-                )
+                ),
+                active_agent.extract,
             )
             logic_tree = self._build_logic_tree(vi_path, result, active_agent)
         finally:
@@ -1748,9 +1664,12 @@ class DesktopToolRegistry:
             "logic_tree": logic_tree or {},
             "errors": list(result.errors),
             "error_codes": list(result.error_codes),
+            "diagnostics": list(getattr(result, "diagnostics", []) or []),
+            "terminal_failure": bool(not result.pseudo_code and _terminal_extract_failure(
+                {"diagnostics": getattr(result, "diagnostics", [])})),
             "canceled": self._stopped(),
         }
-        # 仅成功的解析入缓存（pseudo 非空）；失败每次都重试，避免粘性失败。
+        # Success caches stay separate; terminal failures live only in this request's ledger.
         if result.pseudo_code:
             self._inspect_cache[cache_key] = dict(payload)
             self._pseudo_source_cache[cache_key] = result.pseudo_code
@@ -1766,14 +1685,14 @@ class DesktopToolRegistry:
     ) -> Dict[str, Any]:
         self._activate_client(self._com_broker)
         try:
-            result = self._com_broker.extract(
+            result = self._failure_ledger.extract(
                 ConversionTask(
                     vi_path=vi_path,
                     target=TargetLanguage.PYTHON,
                     output_dir=self.output_root,
                     need_pic=False,
                 ),
-                cancel_event=self._stop_event,
+                lambda task: self._com_broker.extract(task, cancel_event=self._stop_event),
             )
         finally:
             self._release_client(self._com_broker)
@@ -1794,6 +1713,9 @@ class DesktopToolRegistry:
             ),
             "errors": list(result.errors),
             "error_codes": list(result.error_codes),
+            "diagnostics": list(getattr(result, "diagnostics", []) or []),
+            "terminal_failure": bool(not result.pseudo_code and _terminal_extract_failure(
+                {"diagnostics": getattr(result, "diagnostics", [])})),
             "canceled": self._stopped(),
         }
 
@@ -1838,13 +1760,16 @@ class DesktopToolRegistry:
     def _restart_shared_agent(self, agent: LvTransAgent, reason: str) -> bool:
         """Restart a shared LabVIEW session and verify that it reconnects."""
 
+        if not self.allow_process_restart or not getattr(agent.client, "allow_process_restart", False):
+            return False
         try:
             agent.client.restart_labview(reason)
             session_valid = getattr(agent.client, "session_valid", None)
-            if session_valid is not None:
-                return bool(session_valid)
             connect = getattr(agent.client, "connect", None)
-            return bool(connect()) if callable(connect) else True
+            healthy = bool(session_valid) if session_valid is not None else bool(connect()) if callable(connect) else True
+            if healthy:
+                self._failure_ledger.clear()
+            return healthy
         except Exception as exc:  # noqa: BLE001 - restart failure must not crash the batch
             log_event(
                 "batch restart failed: {}: {}".format(type(exc).__name__, exc),
@@ -1861,11 +1786,13 @@ class DesktopToolRegistry:
         progress_tool: str = "inspect_vi_batch",
         progress_stage: str = "extract",
     ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
-        """对显式 VI 路径列表跑 inspect：共享热会话 + 重启续跑 + 全文落盘 + 大纲。
+        """Inspect through the shared broker, preserving per-VI records/diagnostics.
 
-        遇 COM 超时 / 阻塞对话框 / 密码框 → 当前 VI 标 FAILED（不重试，多为确定性坏 VI）、
-        重启会话给后续 VI 干净环境、继续下一个；全局主动重启封顶 ``LV_TRANS_BATCH_MAX_RESTARTS``，
-        耗尽才停止。返回 ``(summaries, succeeded, degraded, failed, labview_unstable)``。
+        A broken target fails once while healthy siblings may continue. An invalid
+        session stops new COM reads and marks remaining targets skipped; timeout
+        does not prove whether a VI is healthy. Recovery additionally requires
+        explicit registry/client policy and never retries a structured terminal
+        failure. Return (summaries, succeeded, degraded, failed, labview_unstable).
         """
 
         summaries: List[Dict[str, Any]] = []
@@ -1887,8 +1814,8 @@ class DesktopToolRegistry:
                 stage=progress_stage,
             )
             retried = False
-            # 内层循环：COM 超时/阻塞属于会话性故障（文件本身没问题）→ 重启会话后重试本 VI 一次；
-            # 再不稳或重启预算耗尽才放弃本 VI。避免把真实文件误判为永久不可读。
+            # Terminal diagnostics stop first. Legacy text-only instability may
+            # recover once only when both explicit policies permit it.
             while True:
                 try:
                     result = self._inspect_vi(vi_path, agent=agent)
@@ -1905,7 +1832,10 @@ class DesktopToolRegistry:
                     }
                 if result.get("ok") or not _labview_instability_in_result(result):
                     break  # 成功（含 degraded）或非会话性失败 → 本 VI 终局，不进重试
-                # 仅「失败且属会话性故障」才重试：一次重试配一次重启。
+                if _terminal_extract_failure(result):
+                    labview_unstable = True
+                    break
+                # Only an explicitly permitted, recoverable session failure may retry.
                 if retried:
                     break  # 已重试仍不稳 → 放弃本 VI；下一 VI 失败时自行触发重启
                 if restarts_used >= max_restarts:
@@ -1948,6 +1878,8 @@ class DesktopToolRegistry:
                     "pseudo_outline": list(result.get("pseudo_outline", [])),
                     "errors": list(result.get("errors", [])),
                     "error_codes": list(result.get("error_codes", [])),
+                    "diagnostics": list(result.get("diagnostics", [])),
+                    "terminal_failure": _terminal_extract_failure(result),
                     "transient": transient,
                     "record_file": str(record_path),
                 }
@@ -1956,7 +1888,7 @@ class DesktopToolRegistry:
             if labview_unstable:
                 break
         if labview_unstable:
-            # 剩余 VI 因 LabVIEW 会话不稳定且已用尽重启次数而跳过（如实标注，不计为已处理）。
+            # Remaining VIs were not extracted; policy may forbid any restart.
             for vi_path in vi_paths[index:]:
                 summaries.append(
                     {
@@ -1968,9 +1900,11 @@ class DesktopToolRegistry:
                         "pseudo_preview": "",
                         "pseudo_outline": [],
                         "errors": [
-                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本次不能继续读取"
                         ],
                         "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "diagnostics": _session_skipped_diagnostics(vi_path),
+                        "terminal_failure": True,
                         "transient": True,
                         "record_file": "",
                         "skipped_due_to_labview_instability": True,
@@ -2057,7 +1991,7 @@ class DesktopToolRegistry:
         records_dir = batch_dir / "extract"
         records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
-        agent = LvTransAgent()
+        agent = LvTransAgent(BrokeredAdvisorClient(self._com_broker))
         self._activate_client(agent.client)
         try:
             summaries, succeeded, _degraded, failed, labview_unstable = (
@@ -2148,7 +2082,7 @@ class DesktopToolRegistry:
     def _inspect_vi_batch(self, vi_path_values: List[str]) -> Dict[str, Any]:
         """对用户给出的多个 VI 路径做一次服务端批量解析。
 
-        共享一个热 COM 会话、遇崩重启续跑、每个 VI 全文落盘 + 大纲进摘要；鉴权/存在性
+        共享 broker 会话、终局失败不重试、每个 VI 全文落盘 + 大纲进摘要；鉴权/存在性
         失败的项如实记为失败并跳过 COM，不阻断其余 VI。这是「解析这些分散 VI」应走的路径，
         避免逐个 inspect_vi 被逐轮断路器逐个拦截。
         """
@@ -2158,7 +2092,7 @@ class DesktopToolRegistry:
         records_dir = batch_dir / "extract"
         records_dir.mkdir(parents=True, exist_ok=True)
         valid_paths, pre_failed = self._validate_batch_paths(vi_path_values)
-        agent = LvTransAgent()
+        agent = LvTransAgent(BrokeredAdvisorClient(self._com_broker))
         self._activate_client(agent.client)
         try:
             summaries, succeeded, degraded, failed, labview_unstable = (
@@ -2424,15 +2358,18 @@ class DesktopToolRegistry:
             cached = self._cached_extraction(vi_path)
             root = (
                 SimpleNamespace(pseudo_code=cached[0], subvi_info=cached[1], errors=[], error_codes=[])
-                if cached is not None else agent.extract(ConversionTask(
+                if cached is not None else self._failure_ledger.extract(ConversionTask(
                     vi_path=vi_path, target=TargetLanguage.PYTHON, output_dir=output_dir,
-                ))
+                ), agent.extract)
             )
             tree_info = self._build_logic_tree(vi_path, root, agent, authorized_root=True)
             if not tree_info:
                 return {"tool": "convert_vi", "vi_path": str(vi_path), "target": target,
                         "ok": False, "degraded": False, "output_dir": str(output_dir),
                         "errors": list(getattr(root, "errors", [])) or ["递归提取/解析未完成，未生成代码"],
+                        "error_codes": list(getattr(root, "error_codes", []) or []),
+                        "diagnostics": list(getattr(root, "diagnostics", []) or []),
+                        "terminal_failure": not bool(root.pseudo_code),
                         "canceled": self._stopped()}
             tree_file = Path(tree_info["logic_tree_file"])
             tree = json.loads(tree_file.read_text(encoding="utf-8"))
@@ -2447,8 +2384,15 @@ class DesktopToolRegistry:
                 key = _path_key(path)
                 paths.append(path)
                 if node.get("extraction_status") != "succeeded" or node.get("parse_status") not in {"succeeded", "degraded"}:
+                    diagnostics = list(node.get("extraction_diagnostics") or [])
                     terminal[key] = {"vi_path": str(path), "ok": False, "degraded": False,
-                                     "errors": node.get("diagnostics") or [node.get("skipped_reason") or "解析未完成"]}
+                                     "errors": node.get("diagnostics") or [node.get("skipped_reason") or "解析未完成"],
+                                     "diagnostics": diagnostics,
+                                     "error_codes": list(dict.fromkeys(
+                                         row["code"] for row in diagnostics
+                                         if isinstance(row, dict) and row.get("code")
+                                     )),
+                                     "terminal_failure": _terminal_extract_failure({"diagnostics": diagnostics})}
                     continue
                 try:
                     self._validated_vi_path(str(path))
@@ -2573,12 +2517,28 @@ class DesktopToolRegistry:
         output_dir = output_dir or self.output_root / "{}_{}".format(
             bounded_path_component(safe_stem, 40, hash_source=str(vi_path)), stamp,
         )
-        # 传入 agent 时复用其热 COM 会话（批处理共享一个 client），调用方负责关闭。
+        if pseudo is None:
+            failure = self._failure_ledger.lookup(ConversionTask(vi_path))
+            if failure is not None:
+                return {"tool": "convert_vi", "vi_path": str(vi_path), "target": normalized_target,
+                        "ok": False, "degraded": False, "terminal_failure": True,
+                        "errors": list(failure.errors), "error_codes": list(failure.error_codes),
+                        "diagnostics": list(failure.diagnostics), "canceled": self._stopped()}
+        # Keep pipeline freshness/record handling, but share first-attempt failures
+        # with inspect/section/recursive tools instead of only looking them up.
         owns_agent = agent is None
+        active_agent = agent or LvTransAgent(BrokeredAdvisorClient(self._com_broker))
+        extraction_result = None
+
+        def extract(task: ConversionTask):
+            nonlocal extraction_result
+            extraction_result = self._failure_ledger.extract(task, active_agent.extract)
+            return extraction_result
+
         pipeline = SingleVIPipeline(
             output_dir=output_dir,
             sdk=sdk or self._sdk,
-            agent=agent,
+            agent=SimpleNamespace(client=active_agent.client, extract=extract),
             use_ai=None,            # 跟随 ai_config.json（而非强制关闭）
             use_llm_codegen=True,   # AI 启用时优先用 LLM 生成可读代码
         )
@@ -2587,7 +2547,7 @@ class DesktopToolRegistry:
         # 若本会话已 inspect 过该 VI（且文件未变），复用其伪代码/子VI信息，跳过 pipeline
         # 的重复 COM 提取——inspect 与 extract 走同一个 advisor 调用，结果一致。
         cached_extract = self._cached_extraction(vi_path)
-        self._activate_client(pipeline.agent.client)
+        self._activate_client(active_agent.client)
         try:
             run_kwargs: Dict[str, Any] = dict(
                 use_fixture=False,
@@ -2601,12 +2561,24 @@ class DesktopToolRegistry:
                 run_kwargs["pseudo"], run_kwargs["subvi_info"] = cached_extract
             result = pipeline.run(vi_path, **run_kwargs)
         finally:
-            self._release_client(pipeline.agent.client)
+            self._release_client(active_agent.client)
             if owns_agent:
-                pipeline.agent.client.close()
+                active_agent.client.close()
             # 快照本次涉及的签名 mtime 并落盘，供后续转换跳过重复 COM 拉取。
             self._snapshot_signature_mtimes()
             self._save_sdk_cache()
+
+        if extraction_result is not None and not extraction_result.pseudo_code:
+            diagnostics = list(getattr(extraction_result, "diagnostics", []) or [])
+            return {
+                "tool": "convert_vi", "vi_path": str(vi_path), "target": normalized_target,
+                "ok": False, "degraded": False,
+                "terminal_failure": _terminal_extract_failure({"diagnostics": diagnostics}),
+                "errors": list(extraction_result.errors),
+                "error_codes": list(extraction_result.error_codes),
+                "diagnostics": diagnostics, "output_dir": str(output_dir),
+                "canceled": self._stopped(),
+            }
 
         generated_source = ""
         if result.source_file:
@@ -2677,11 +2649,12 @@ class DesktopToolRegistry:
         restart_limit: int | None = None,
         output_dir: Path | None = None,
     ) -> tuple[List[Dict[str, Any]], int, int, int, bool]:
-        """对显式 VI 路径列表跑 convert：共享热会话 + 重启续跑。
+        """Convert through the shared broker with the same terminal-failure gate.
 
-        语义与 ``_inspect_vi_paths`` 对齐：遇 COM 超时 / 阻塞 → 当前 VI 标 FAILED、重启会话、
-        继续下一个；全局主动重启封顶 ``LV_TRANS_BATCH_MAX_RESTARTS``，耗尽才停止。
-        返回 ``(results, succeeded, degraded, failed, labview_unstable)``。
+        Preserve diagnostics in summaries. Broken targets do not prevent healthy
+        siblings; poisoned sessions prevent new COM reads. Recovery is opt-in,
+        bounded, and cannot override structured terminal extraction failures.
+        Return (results, succeeded, degraded, failed, labview_unstable).
         """
 
         results: List[Dict[str, Any]] = []
@@ -2707,7 +2680,7 @@ class DesktopToolRegistry:
                 stage=progress_stage,
             )
             retried = False
-            # 内层循环：COM 超时/阻塞属于会话性故障 → 重启会话后重试本 VI 一次再放弃。
+            # 结构化终局失败不重试；旧文本故障仅在双重恢复授权和预算内处理。
             while True:
                 try:
                     path_key = _path_key(vi_path)
@@ -2747,6 +2720,8 @@ class DesktopToolRegistry:
                         "lowering_status": value.get("lowering_status", validation.get("lowering_status") if target == "python" else "NOT_VERIFIED"),
                         "errors": list(value.get("errors", [])),
                         "error_codes": list(value.get("error_codes", [])),
+                        "diagnostics": list(value.get("diagnostics", [])),
+                        "terminal_failure": _terminal_extract_failure(value),
                         "warnings": list(value.get("warnings", [])),
                     }
                     if record_by_path is not None:
@@ -2775,6 +2750,9 @@ class DesktopToolRegistry:
                     }
                 if summary.get("ok") or not _labview_instability_in_result(summary):
                     break  # 成功（含降级）或非会话性失败 → 本 VI 终局，不进重试
+                if _terminal_extract_failure(summary):
+                    labview_unstable = True
+                    break
                 # 仅「失败且属会话性故障」才重试：一次重试配一次重启。
                 if retried:
                     break  # 已重试仍不稳 → 放弃本 VI；下一 VI 失败时自行触发重启
@@ -2810,9 +2788,11 @@ class DesktopToolRegistry:
                         "ok": False,
                         "degraded": False,
                         "errors": [
-                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本次不能继续读取"
                         ],
                         "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "diagnostics": _session_skipped_diagnostics(vi_path),
+                        "terminal_failure": True,
                         "transient": True,
                         "skipped_due_to_labview_instability": True,
                     }
@@ -2875,6 +2855,9 @@ class DesktopToolRegistry:
                     }
                 if payload.get("ok") or not _labview_instability_in_result(payload):
                     break
+                if _terminal_extract_failure(payload):
+                    labview_unstable = True
+                    break
                 if retried:
                     break
                 if restarts_used >= max_restarts:
@@ -2917,6 +2900,8 @@ class DesktopToolRegistry:
                     ),
                     "errors": list(payload.get("errors", [])),
                     "error_codes": list(payload.get("error_codes", [])),
+                    "diagnostics": list(payload.get("diagnostics", [])),
+                    "terminal_failure": _terminal_extract_failure(payload),
                     "transient": (
                         not payload.get("ok")
                         and _labview_instability_in_result(payload)
@@ -2939,9 +2924,11 @@ class DesktopToolRegistry:
                         "subvi_info_chars": 0,
                         "pseudo_preview": "",
                         "errors": [
-                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），已用尽重启次数"
+                            "skipped: LabVIEW 会话不稳定（前序 VI COM 超时/阻塞），本次不能继续读取"
                         ],
                         "error_codes": ["SKIPPED_LABVIEW_UNSTABLE"],
+                        "diagnostics": _session_skipped_diagnostics(vi_path),
+                        "terminal_failure": True,
                         "transient": True,
                         "record_file": "",
                         "skipped_due_to_labview_instability": True,
@@ -3019,6 +3006,8 @@ class DesktopToolRegistry:
                     "parse_status": parse_status,
                     "errors": list(summary.get("errors", [])),
                     "error_codes": list(summary.get("error_codes", [])),
+                    "diagnostics": list(summary.get("diagnostics", [])),
+                    "terminal_failure": _terminal_extract_failure(summary),
                     "warnings": [],
                     "transient": bool(summary.get("transient")),
                 }
@@ -3150,7 +3139,7 @@ class DesktopToolRegistry:
         batch_dir = self.output_root / "batch_conversion_{}".format(stamp)
         batch_dir.mkdir(parents=True, exist_ok=True)
         valid_paths, pre_failed = self._validate_batch_paths(vi_path_values)
-        agent = LvTransAgent()
+        agent = LvTransAgent(BrokeredAdvisorClient(self._com_broker))
         self._activate_client(agent.client)
         try:
             results, succeeded, degraded, failed, labview_unstable = (

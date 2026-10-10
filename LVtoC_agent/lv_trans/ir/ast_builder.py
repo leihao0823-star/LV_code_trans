@@ -66,8 +66,10 @@ def build_ir_from_enriched(
     iface = parse_interface(subvi_info)
     mode = detect_vi_mode(vi_path, pseudo, subvi_info)
 
-    terminals = merge_terminals(iface.terminals, ast, pseudo=pseudo)
-    if not terminals:
+    panel_terminals = merge_terminals([], ast, pseudo=pseudo)
+    authoritative = iface.declaration_status in ("declared", "failed")
+    terminals = merge_terminals(iface.terminals, ast, pseudo=pseudo, authoritative=authoritative)
+    if not terminals and not authoritative:
         terminals = _terminals_from_controls(ast)
 
     body: list[TypedIrNode] = []
@@ -102,9 +104,15 @@ def build_ir_from_enriched(
         callees=list(ast.subvi_dependencies),
         body=body,
         scc_strategy=scc_strategy,
-        ir_version=4,
-        pseudo_params=_parse_pseudo_params(pseudo),
+        ir_version=5,
+        pseudo_params=_parse_pseudo_params(pseudo) if not authoritative else [],
         pseudo_source=pseudo or "",
+        interface_status=iface.declaration_status,
+        interface_diagnostics=list(iface.diagnostics),
+        output_slots=dict(iface.output_slots),
+        panel_terminals=panel_terminals,
+        control_bindings={ctl.ctl_name: ctl.label or ctl.ctl_name for ctl in ast.all_controls()},
+        panel_defaults={ctl.label or ctl.ctl_name: ctl.attrs["default"] for ctl in ast.all_controls() if "default" in ctl.attrs},
     )
 
 
@@ -129,26 +137,12 @@ def resolve_subvi_fn(callee_path: str, sdk: SDKLibrary) -> tuple[str, bool]:
     if not callee_path:
         return "", False
 
-    candidates: list[str] = [callee_path]
-    p = Path(callee_path)
-    if p.is_file():
-        candidates.append(str(p.resolve()))
-
-    for raw in candidates:
-        key = str(Path(raw).resolve()).lower() if Path(raw).exists() else raw.lower()
-        if key in sdk.converted_functions:
-            ir = sdk.converted_functions[key]
-            fn = ir.get("function_name") if isinstance(ir, dict) else None
-            path = Path(raw) if Path(raw).exists() else Path(callee_path)
-            return fn or vi_to_function_name(path, TargetLanguage.PYTHON), True
-
-    stem_key = normalize_key(p.stem)
-    for key, ir in sdk.converted_functions.items():
-        if normalize_key(Path(key).stem) == stem_key:
-            fn = ir.get("function_name") if isinstance(ir, dict) else None
-            return fn or vi_to_function_name(Path(key), TargetLanguage.PYTHON), True
-
-    return "", False
+    metadata = sdk.get_converted_function(callee_path)
+    if metadata is None or metadata.get("interface_status") == "failed":
+        return "", False
+    return metadata.get("function_name") or vi_to_function_name(
+        Path(callee_path), TargetLanguage.PYTHON,
+    ), True
 
 
 def subvis_from_sdk(
@@ -162,19 +156,19 @@ def subvis_from_sdk(
     """
     from ..registry import ConvertedVI
 
-    wanted: set[str] | None = None
+    entries = list(sdk.converted_functions.items())
     if callees is not None:
-        wanted = {normalize_key(Path(c).stem) for c in callees if c}
+        entries = [(callee, sdk.get_converted_function(callee)) for callee in callees if callee]
 
     out: list[ConvertedVI] = []
     seen: set[str] = set()
-    for key, ir in sdk.converted_functions.items():
-        stem = normalize_key(Path(key).stem)
-        if stem in seen:
+    for key, ir in entries:
+        if ir is None or ir.get("interface_status") == "failed":
             continue
-        if wanted is not None and stem not in wanted:
+        identity = str(Path(key).resolve()).lower()
+        if identity in seen:
             continue
-        seen.add(stem)
+        seen.add(identity)
         fn = ir.get("function_name") if isinstance(ir, dict) else None
         fn = fn or vi_to_function_name(Path(key), TargetLanguage.PYTHON)
         out.append(
@@ -184,6 +178,7 @@ def subvis_from_sdk(
                 function_name=fn,
                 target="python",
                 source_file=ir.get("source_file", "") if isinstance(ir, dict) else "",
+                header_file=ir.get("c_header_file") if isinstance(ir, dict) else None,
             )
         )
     return out

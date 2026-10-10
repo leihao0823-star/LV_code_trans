@@ -69,6 +69,8 @@ export const useSessionStore = create<SessionStore>((set) => ({
       });
     }
   },
-  lock: (reason) =>
-    set({ phase: "locked", launchSession: null, lockReason: reason }),
+  lock: (reason) => {
+    bearer = null;
+    set({ phase: "locked", launchSession: null, lockReason: reason });
+  },
 }));

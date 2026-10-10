@@ -26,12 +26,13 @@ export function Button({
   children,
   disabled,
   type = "button",
+  className,
   ...rest
 }: ButtonProps): JSX.Element {
   return (
     <button
       type={type}
-      className={VARIANT_CLASS[variant]}
+      className={[VARIANT_CLASS[variant], className].filter(Boolean).join(" ")}
       disabled={disabled === true || busy}
       aria-busy={busy || undefined}
       {...rest}

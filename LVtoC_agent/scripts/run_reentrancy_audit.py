@@ -1,6 +1,6 @@
 """可重入审计工具入口：主窗口图形界面 + 命令行双模式。
 
-用法（32 位 Python，LabVIEW 2020 自动化）：
+用法（默认 64 位 Python/LabVIEW；显式 32 位须同时匹配解释器与工具目录）：
     python -B scripts/run_reentrancy_audit.py            # 无参数时启动主窗口
     python -B scripts/run_reentrancy_audit.py <目录或单个 .vi> [-o 输出目录]
 

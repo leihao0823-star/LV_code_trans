@@ -1,23 +1,29 @@
-"""构建 ReentrancyAudit 只读审计工具的 onedir exe（32 位）。
+"""构建 ReentrancyAudit 只读审计工具的 onedir exe（默认 64 位）。
 
 要求：
-  - 必须用 32 位 Python 运行本脚本（匹配 32 位 LabVIEW 2020 自动化）；
-  - 需已安装 PyInstaller 与 openpyxl；
+  - Python 与 LV_TRANS_LABVIEW_BITNESS 目标匹配（默认 64，可显式设 32）；
+  - 需已安装 PyInstaller 与 openpyxl；本脚本不会自动安装依赖；
   - 产物在 output/reentrancy_audit_build/dist/ReentrancyAudit/（git 忽略）。
 
 用法：
-    py -3.10-32 -B scripts/build_reentrancy_audit_exe.py
+    .venv\\Scripts\\python.exe -B scripts/build_reentrancy_audit_exe.py
 """
 
 from __future__ import annotations
 
-import struct
 import shutil
 import sys
 import time
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PACKAGE_ROOT))
+
+from lv_trans.bridge.labview_bitness import (  # noqa: E402
+    current_python_bitness,
+    requested_labview_bitness,
+)
+
 ENTRY_SCRIPT = PACKAGE_ROOT / "scripts" / "run_reentrancy_audit.py"
 BUILD_ROOT = PACKAGE_ROOT / "output" / "reentrancy_audit_build"
 APP_NAME = "ReentrancyAudit"
@@ -32,7 +38,8 @@ openpyxl     : {openpyxl_version}
 
 使用前提
 --------
-- 目标机需安装与 exe 位数一致的 LabVIEW 开发环境（默认 32 位 LabVIEW 2020）；
+- 目标机需安装与 exe 位数一致的 LabVIEW 开发环境（本包 {bits} 位 LabVIEW 2020）；
+- 自动化默认目标为 64 位；32 位包运行前须显式设置 LV_TRANS_LABVIEW_BITNESS=32；
 - 不需要 Excel；不需要 VIRobotics/VIPM 工具包；不需要任何激活。
 
 运行方式
@@ -102,11 +109,15 @@ def _preserve_dist_reports(app_dir: Path) -> None:
 
 
 def main() -> None:
-    bits = struct.calcsize("P") * 8
-    if bits != 32:
+    try:
+        target_bits = requested_labview_bitness()
+    except ValueError as exc:
+        _fail(str(exc))
+    bits = current_python_bitness()
+    if bits != target_bits:
         _fail(
-            f"必须用 32 位 Python 构建（当前 {bits} 位）。32 位 LabVIEW 自动化要求 exe 与 "
-            "LabVIEW 位数一致；如需 64 位版本，请用 64 位解释器另行构建。"
+            f"必须用 {target_bits} 位 Python 构建（当前 {bits} 位）。自动化目标由 "
+            "LV_TRANS_LABVIEW_BITNESS 指定（默认 64）；exe 与 LabVIEW 位数必须一致。"
         )
     if not ENTRY_SCRIPT.is_file():
         _fail(f"入口脚本不存在: {ENTRY_SCRIPT}")
@@ -114,11 +125,11 @@ def main() -> None:
     try:
         import PyInstaller
     except ImportError:
-        _fail('缺少 PyInstaller：py -3.10-32 -m pip install pyinstaller')
+        _fail(f'缺少 PyInstaller："{sys.executable}" -B -m pip install pyinstaller')
     try:
         import openpyxl
     except ImportError:
-        _fail('缺少 openpyxl：py -3.10-32 -m pip install "openpyxl>=3.1,<4"')
+        _fail(f'缺少 openpyxl："{sys.executable}" -B -m pip install "openpyxl>=3.1,<4"')
 
     import PyInstaller.__main__
 
