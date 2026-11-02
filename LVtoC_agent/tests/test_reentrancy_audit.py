@@ -1180,6 +1180,61 @@ def _hidden_root():
     return root
 
 
+@pytest.mark.parametrize("status,exit_code", [("OK", 0), ("PARTIAL", 1)])
+def test_packaged_audit_entry_preserves_cli_and_script_identity(entry_module, monkeypatch, capsys, status, exit_code):
+    from types import SimpleNamespace
+    from lv_trans.audit import entrypoint
+
+    assert entry_module.main is entrypoint.main
+    assert entry_module.AuditGui is entrypoint.AuditGui
+    calls = []
+
+    def audit(target, **kwargs):
+        calls.append((target, kwargs))
+        return SimpleNamespace(
+            status=status, stopped_reason="", candidates=[], manual_review=[],
+            graph=SimpleNamespace(filtered_candidates=[]),
+            xlsx_path=Path("synthetic.xlsx"), json_path=Path("synthetic.json"),
+        )
+
+    monkeypatch.setattr(entrypoint, "run_audit", audit)
+    monkeypatch.setattr(entrypoint, "_ensure_utf8_stdout", lambda: None)
+    assert entry_module.main([
+        "synthetic.vi", "-o", "synthetic-output", "--max-vis", "7",
+        "--extra-skip-dir", "synthetic-skip", "--no-probe-external",
+    ]) == exit_code
+    assert calls == [("synthetic.vi", {
+        "output": "synthetic-output", "max_vis": 7,
+        "extra_skip_dirs": ["synthetic-skip"], "probe_external": False,
+    })]
+    assert status in capsys.readouterr().out
+
+
+def test_packaged_audit_entry_keeps_failure_and_graphical_dispatch(entry_module, monkeypatch):
+    from lv_trans.audit import entrypoint
+
+    monkeypatch.setattr(entrypoint, "_ensure_utf8_stdout", lambda: None)
+    monkeypatch.setattr(entrypoint, "_run_graphical", lambda args: 23)
+    assert entry_module.main([]) == 23
+
+    def fail(*args, **kwargs):
+        raise ValueError("synthetic bad target")
+
+    monkeypatch.setattr(entrypoint, "run_audit", fail)
+    assert entry_module.main(["synthetic.vi"]) == 1
+
+
+def test_audit_parser_supports_python38_boolean_flags():
+    from lv_trans.audit.entrypoint import _build_parser
+
+    parser = _build_parser()
+    assert parser.parse_args([]).probe_external is True
+    assert parser.parse_args(['--no-probe-external']).probe_external is False
+    assert parser.parse_args(['--probe-external']).probe_external is True
+    assert parser.parse_args(['--no-probe-external', '--probe-external']).probe_external is True
+    assert parser.parse_args(['--probe-external', '--no-probe-external']).probe_external is False
+
+
 def test_gui_start_without_target_warns_and_stays_idle(entry_module, monkeypatch):
     import tkinter.messagebox as messagebox
 

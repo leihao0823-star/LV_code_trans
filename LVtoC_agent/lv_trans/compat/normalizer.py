@@ -75,3 +75,17 @@ def _extract_connector_pane(subvi_info: str) -> list[dict]:
         {"direction": terminal.direction.value, "name": terminal.name, "type": terminal.lv_type.kind.value}
         for terminal in parse_interface(subvi_info).terminals
     ]
+
+
+_PURE_NORMALIZE = normalize_advisor_output
+_PURE_NORMALIZE_PSEUDO = _normalize_pseudo
+_PURE_NORMALIZE_SUBVI = _normalize_subvi_info
+
+_PURE_FACT_TYPES = (InternalFormat,)
+_PURE_NORMALIZE_HELPERS = tuple((name, value) for name, value in list(globals().items())
+                                if callable(value))
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_rule_material_native
+
+_RULE_MATERIAL_NATIVE = _capture_rule_material_native(globals())

@@ -166,3 +166,8 @@ def _dedupe_findings(values: list[ReviewFinding]) -> list[ReviewFinding]:
 def _max_verdict(first: ReviewVerdict, second: ReviewVerdict) -> ReviewVerdict:
     rank = {ReviewVerdict.PASS: 0, ReviewVerdict.WARN: 1, ReviewVerdict.FAIL: 2}
     return first if rank[first] >= rank[second] else second
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_retry_policy
+
+_RETRY_POLICY_NATIVE = _capture_retry_policy(globals())

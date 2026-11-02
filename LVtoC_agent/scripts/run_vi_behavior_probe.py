@@ -15,10 +15,15 @@ if str(ROOT) not in sys.path:
 
 from lv_trans.bridge.client import ViAdvisorClient
 from lv_trans.validation.behavior import (
+    _copy_behavior_value,
+    _behavior_run_identity as _prepare_run_identity,
+    _behavior_outputs_match as _compare_run_outputs,
     load_generated_function as _load_generated_function,
     parse_assignment as _parse_assignment,
     parse_case as _parse_case,
+    prepare_behavior_cases as _prepare_behavior_cases,
     run_generated as _run_generated,
+    validate_generated_inputs as _validate_generated_inputs,
     values_match as _values_match,
 )
 
@@ -70,30 +75,49 @@ def main() -> int:
         print(rendered)
 
     base_inputs = dict(args.input)
-    cases = args.case or [{}]
+    cases = [{**base_inputs, **case} for case in args.case or [{}]]
+    if args.python_module is not None:
+        if not args.function.isidentifier():
+            parser.error("behavior function name must be an identifier")
+        try:
+            cases = _prepare_behavior_cases(output_names=args.output, cases=cases,
+                                            rel_tol=args.rel_tol, abs_tol=args.abs_tol)
+        except ValueError as exc:
+            parser.error(str(exc))
     generated_fn = (
         _load_generated_function(args.python_module, args.function)
         if args.python_module is not None
         else None
     )
+    if generated_fn is not None:
+        try:
+            _validate_generated_inputs(generated_fn, cases)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+    comparison_identities = ([
+        _prepare_run_identity(str(args.vi_path) + "#" + str(index), args.function,
+                              inputs, args.output, args.rel_tol, args.abs_tol)
+        for index, inputs in enumerate(cases)
+    ] if generated_fn is not None else [])
     client = ViAdvisorClient()
     rows: list[dict[str, Any]] = []
     try:
-        for case in cases:
-            inputs = {**base_inputs, **case}
+        for case_index, case in enumerate(cases):
+            inputs = case
             outputs = client.run_vi(
                 args.vi_path,
-                inputs,
-                args.output,
+                _copy_behavior_value(inputs) if generated_fn is not None else inputs,
+                list(args.output) if generated_fn is not None else args.output,
                 timeout_seconds=args.timeout,
             )
             row: dict[str, Any] = {"inputs": inputs, "labview_outputs": outputs}
             if generated_fn is not None:
-                generated = _run_generated(generated_fn, inputs, args.output)
+                generated = _run_generated(generated_fn, _copy_behavior_value(inputs), args.output)
                 row["generated_outputs"] = generated
-                row["match"] = _values_match(
+                row["match"] = _compare_run_outputs(
                     outputs,
                     generated,
+                    comparison_identities[case_index],
                     rel_tol=args.rel_tol,
                     abs_tol=args.abs_tol,
                 )

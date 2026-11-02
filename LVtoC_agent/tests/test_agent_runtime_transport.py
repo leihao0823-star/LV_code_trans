@@ -49,8 +49,12 @@ class Response:
         self.body = json.dumps({'choices': [{'message': message, 'finish_reason': 'stop'}]}).encode('utf-8')
         self.events = events or []
         self.closed = False
-    def read(self):
-        return self.body
+        self.offset = 0
+    def read(self, size=-1):
+        end = len(self.body) if size < 0 else self.offset + size
+        chunk = self.body[self.offset:end]
+        self.offset += len(chunk)
+        return chunk
     def __enter__(self):
         return self
     def __exit__(self, *args):
@@ -68,6 +72,92 @@ def tool_message(name='inspect_vi', args=None, call_id='call'):
     return {'role': 'assistant', 'content': '', 'tool_calls': [
         {'id': call_id, 'type': 'function', 'function': {
             'name': name, 'arguments': json.dumps(args or {'vi_path': 'D:/approved.vi'})}}]}
+
+
+def test_parent_and_child_transport_retries_share_logical_and_actual_accounts(monkeypatch):
+    runtime = AgentRuntime(ModelSettings(api_key='synthetic-key', max_retries=1))
+    child = runtime._new_child_client(runtime.profile)
+    sibling = runtime._new_child_client(runtime.profile)
+    calls = []
+    def opener(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise urllib.error.URLError(ConnectionResetError('connection reset'))
+        return Response({'role': 'assistant', 'content': 'answer'})
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    monkeypatch.setattr('lv_trans.llm.gateway_profiles.time.sleep', lambda value: None)
+    try:
+        assert ''.join(child.stream([], threading.Event())) == 'answer'
+        child.cancel()
+        assert not runtime.execution_context.scope.event.is_set()
+        assert not sibling.execution_context.scope.event.is_set()
+        assert ''.join(sibling.stream([], threading.Event())) == 'answer'
+        counts = runtime.execution_context.ledger.observation()
+        assert counts['model_call'] == 2 and counts['http_attempt'] == 3
+        assert counts['resource'] == 0
+        assert child.execution_context.ledger is runtime.execution_context.ledger
+        assert child.execution_context.owner_resources is runtime.execution_context.owner_resources
+    finally:
+        runtime.close_scope(); child.close_scope(); sibling.close_scope()
+
+
+def test_shared_tool_account_does_not_reduce_each_child_local_budget():
+    from lv_trans.application.context import ExecutionContext, AdmissionRejected, TaskLedger
+    context = ExecutionContext(TaskLedger("independent-child-local-limits"))
+    class Executor:
+        def __init__(self): self.calls = 0
+        def execute(self, name, arguments): self.calls += 1; return {'ok': True}
+    executor = Executor()
+    children = [context.child(), context.child()]
+    dispatchers = [ToolDispatcher(None, max_calls=2, executor=executor, execution_context=child)
+                   for child in children]
+    for dispatcher in dispatchers:
+        dispatcher.execute('inspect_vi', {'vi_path': 'one.vi'})
+        dispatcher.execute('inspect_vi', {'vi_path': 'one.vi'})
+        with pytest.raises(ToolBudgetExceeded): dispatcher.execute('inspect_vi', {'vi_path': 'one.vi'})
+    assert executor.calls == context.ledger.observation()['tool_call'] == 4
+    context.cancel()
+    late = ToolDispatcher(None, executor=executor, execution_context=context)
+    with pytest.raises(AdmissionRejected): late.execute('inspect_vi', {'vi_path': 'one.vi'})
+    assert executor.calls == 4
+
+
+def test_child_logical_cancel_keeps_http_capacity_until_late_opener_exits(monkeypatch):
+    import time
+    runtime = AgentRuntime(ModelSettings(api_key='synthetic-key', max_retries=0))
+    child = runtime._new_child_client(runtime.profile)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    response = Response({'role': 'assistant', 'content': 'late'})
+    errors = []
+    def opener(*args, **kwargs):
+        entered.set()
+        release.wait(2)
+        return response
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    def consume():
+        try: list(child.stream([], threading.Event()))
+        except Exception as exc: errors.append(exc)
+        finally: finished.set()
+    worker = threading.Thread(target=consume)
+    try:
+        worker.start(); assert entered.wait(1)
+        child.cancel(); assert finished.wait(1); worker.join(1)
+        from lv_trans.llm.protocol import _RequestCanceled
+        assert len(errors) == 1 and isinstance(errors[0], _RequestCanceled)
+        assert not runtime.execution_context.scope.event.is_set()
+        resources = runtime.execution_context.owner_resources
+        assert resources.observation().pending == 1
+        assert runtime.execution_context.ledger.observation()['resource'] == 1
+        child.close_scope()
+        assert resources.observation().pending == 1
+        release.set()
+        deadline = time.monotonic() + 1
+        while resources.observation().pending and time.monotonic() < deadline: time.sleep(0.005)
+        assert resources.observation().active == 0
+        assert runtime.execution_context.ledger.observation()['resource'] == 0
+        assert response.closed
+    finally:
+        release.set(); worker.join(1); runtime.close_scope(); child.close_scope()
 
 
 class Registry:
@@ -90,6 +180,145 @@ class Registry:
                 'pseudo_code': 'value = 1', 'subvi_paths': [], 'errors': []}
     def cancel_current(self):
         self.cancelled += 1
+
+
+def test_legacy_executor_never_probes_private_authority():
+    class LegacyRegistry(Registry):
+        @property
+        def _execute_authorized(self):
+            raise AssertionError('An undeclared private hook is not an execution port')
+
+    registry = LegacyRegistry()
+    dispatcher = ToolDispatcher(registry)
+    result = dispatcher.execute('inspect_vi', {'vi_path': 'D:/approved.vi'})
+    assert result['ok'] and len(registry.executed) == 1
+    assert dispatcher.calls == 1 and dispatcher.adapter_entered
+
+
+def test_undeclared_provider_method_does_not_change_legacy_execution():
+    class LegacyRegistry(Registry):
+        def tool_executor(self):
+            raise AssertionError('Only nominal providers opt in')
+
+    registry = LegacyRegistry()
+    assert ToolDispatcher(registry).execute('inspect_vi', {'vi_path': 'D:/approved.vi'})['ok']
+    assert len(registry.executed) == 1
+
+
+@pytest.mark.parametrize('failure', ['binding', 'execution'])
+def test_declared_provider_failure_never_falls_back(failure):
+    from lv_trans.agent.ports import CallableToolExecutor, ToolExecutorProvider
+
+    class Provider(Registry, ToolExecutorProvider):
+        def tool_executor(self):
+            if failure == 'binding':
+                raise RuntimeError('binding failed')
+            return CallableToolExecutor(self.fail)
+
+        def fail(self, name, arguments):
+            raise RuntimeError('execution failed')
+
+    registry = Provider()
+    with pytest.raises(RuntimeError, match=failure + ' failed'):
+        ToolDispatcher(registry).execute('inspect_vi', {'vi_path': 'D:/approved.vi'})
+    assert registry.executed == []
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_explicit_executor_is_used_once_without_binding_or_fallback(fail):
+    from lv_trans.agent.ports import ToolExecutorProvider
+
+    class Provider(Registry, ToolExecutorProvider):
+        def tool_executor(self):
+            raise AssertionError('Explicit executor must take priority')
+
+    class Executor:
+        def __bool__(self):
+            return False
+
+        def execute(self, name, arguments):
+            calls.append((name, arguments))
+            if fail:
+                raise RuntimeError('port failed')
+            return {'ok': True}
+
+    registry, calls = Provider(), []
+    dispatcher = ToolDispatcher(registry, executor=Executor())
+    if fail:
+        with pytest.raises(RuntimeError, match='port failed'):
+            dispatcher.execute('inspect_vi', {'vi_path': 'D:/approved.vi'})
+    else:
+        assert dispatcher.execute('inspect_vi', {'vi_path': 'D:/approved.vi'}) == {'ok': True}
+    assert len(calls) == 1 and registry.executed == []
+    assert dispatcher.calls == 1 and dispatcher.adapter_entered
+
+
+@pytest.mark.parametrize('denial', ['cancel', 'budget', 'skill', 'argument', 'plan', 'target', 'manual'])
+def test_executor_port_cannot_bypass_pre_execution_gates(denial):
+    from lv_trans.agent.ports import CallableToolExecutor
+
+    calls, stop = [], threading.Event()
+    options = {'stop_event': stop, 'executor': CallableToolExecutor(lambda *args: calls.append(args))}
+    name, args, error = 'inspect_vi', {'vi_path': 'D:/approved.vi'}, PermissionError
+    if denial == 'cancel':
+        stop.set()
+        error = InterruptedError
+    elif denial == 'budget':
+        options['max_calls'] = 0
+        error = ToolBudgetExceeded
+    elif denial == 'skill':
+        options['allowed_tools'] = frozenset()
+    elif denial == 'argument':
+        args['extra'] = True
+        error = ValueError
+    else:
+        name = 'convert_vi'
+        options.update(mode=denial if denial != 'target' else 'auto', target='c')
+        if denial == 'target':
+            args['target'] = 'python'
+    dispatcher = ToolDispatcher(Registry(), **options)
+    with pytest.raises(error):
+        dispatcher.execute(name, args)
+    assert calls == [] and dispatcher.calls == 0 and not dispatcher.adapter_entered
+
+
+def test_tool_ports_and_catalog_have_no_direct_host_imports():
+    import ast
+    from pathlib import Path
+    from lv_trans.agent import contracts, ports, tools
+
+    forbidden = ('desktop', 'desktop_tools', 'desktop_subvi_analysis', 'workbench', 'bridge')
+    for module in (contracts, ports, tools):
+        tree = ast.parse(Path(module.__file__).read_text(encoding='utf-8'), feature_version=(3, 8))
+        for node in ast.walk(tree):
+            names = [node.module or ''] if isinstance(node, ast.ImportFrom) else (
+                [item.name for item in node.names] if isinstance(node, ast.Import) else [])
+            assert not any(part in forbidden for name in names for part in name.split('.'))
+    assert AgentMode is contracts.AgentMode
+    assert list(AgentMode) == [AgentMode.MANUAL, AgentMode.EDIT, AgentMode.PLAN, AgentMode.AUTO]
+    assert AgentMode.parse(' PLAN ') is AgentMode.PLAN
+    assert AgentMode.parse('unknown', AgentMode.MANUAL) is AgentMode.MANUAL
+
+
+def test_workbench_port_preserves_virtual_hook_and_one_dispatch(tmp_path):
+    from lv_trans.workbench.production import WorkbenchToolRegistry
+
+    registry = WorkbenchToolRegistry(com_broker=None, conversations=None, output_root=tmp_path / 'out')
+    published, dispatched = [], []
+    registry._wb_execution = SimpleNamespace(publish_tool_result=published.append)
+    original = ToolDispatcher.execute
+
+    def counted(dispatcher, name, arguments):
+        dispatched.append(dispatcher)
+        return original(dispatcher, name, arguments)
+
+    with patch.object(DesktopToolRegistry, '_execute_authorized', return_value={'ok': True}) as backend, \
+         patch.object(ToolDispatcher, 'execute', counted):
+        for invoke in (registry.execute, ToolDispatcher(registry).execute):
+            assert invoke('inspect_vi', {'vi_path': 'D:/approved.vi'}) == {'ok': True}
+            assert len(dispatched) == backend.call_count == len(published)
+            assert dispatched[-1].calls == 1
+        assert len(dispatched) == 2
 
 
 def replay(monkeypatch, responses, captured=None):
@@ -345,9 +574,8 @@ def test_manual_confirmation_and_singleton_target_remain_registry_authority(monk
                                    approval_callback=lambda request: decisions.append(request) or False)
     registry.set_user_approved_paths((str(path),))
     registry.authorize_from_messages([{'role': 'user', 'content': '转换 `{}` 为 C'.format(path)}])
-    schema = next(item for item in registry.available_schemas() if item['function']['name'] == 'convert_vi')
-    assert schema['function']['parameters']['properties']['target']['enum'] == ['c']
-    assert 'target' not in schema['function']['parameters']['required']
+    assert all(item['function']['name'] != 'convert_vi' for item in registry.available_schemas())
+    assert registry.effective_conversion_target() == 'c'
     dispatcher = ToolDispatcher(registry, mode='manual', target='c')
     with patch.object(registry, '_convert_vi', side_effect=AssertionError('Unapproved conversion executed')):
         with pytest.raises(PermissionError):
@@ -515,3 +743,1083 @@ def test_batch_absolute_round_cap_limits_jobs_and_length_calls(monkeypatch, cont
                                                threading.Event(), None))
     assert len(captured) == 1 and '预算耗尽' in text
     assert client.termination.reason == TerminationReason.ROUND_BUDGET
+
+
+@pytest.mark.parametrize('name', ['inspect_vi', 'convert_vi', 'inspect_vi_folder',
+                                 'read_vi_section', 'convert_vi_folder', 'inspect_vi_batch', 'convert_vi_batch'])
+def test_catalog_capability_descriptions_match_facade_and_selection(name):
+    canonical = {item['function']['name']: item for item in ToolCatalog.schemas()}
+    facade = {item['function']['name']: item for item in DesktopToolRegistry.schemas()}
+    description = canonical[name]['function']['description']
+    assert facade[name] == canonical[name]
+    assert '遇崩自动重启' not in description
+    if name == 'read_vi_section':
+        assert '不重新调用 COM' in description
+    else:
+        assert 'vi_advisor' in description
+        assert '不自动重启或换绑' in description
+    old = canonical[name]
+    old['function']['description'] = '遇崩自动重启续跑'
+    selected = ToolCatalog.select([old], target='c')
+    assert old['function']['description'] == '遇崩自动重启续跑'
+    assert {item['function']['name']: item for item in ToolCatalog.schemas()}[name]['function']['description'] == description
+    if name.startswith('convert'):
+        assert selected == []
+        assert ToolCatalog.select([old], mode='plan', target='c') == []
+    else:
+        assert selected[0]['function']['description'] == description
+        selected[0]['function']['description'] = 'modified by caller'
+    assert ToolCatalog.select([old], allowed_tools=frozenset(), target='c') == []
+
+
+def test_catalog_description_does_not_grant_unsupported_process_actions():
+    registry = Registry()
+    for name in ('restart_labview', 'force_cancel'):
+        assert ToolCatalog.select([{'function': {'name': name}}], target='c') == []
+        with pytest.raises(ValueError, match='Unknown tool'):
+            ToolDispatcher(registry).execute(name, {})
+    with pytest.raises(ValueError, match='Unknown or missing'):
+        ToolDispatcher(registry).execute('inspect_vi_batch', {'vi_paths': ['D:/x.vi'], 'allow_process_restart': True})
+    assert registry.executed == []
+
+
+class ByteResponse(Response):
+    """HTTP-sized reads, including short reads and deterministic read-time races."""
+
+    def __init__(self, body, *, short_read=None, content_length=None, on_read=None):
+        super().__init__()
+        self.body = body
+        self.short_read = short_read
+        self.on_read = on_read
+        self.read_sizes = []
+        if content_length is not None:
+            self.headers['Content-Length'] = content_length
+
+    def read(self, size=-1):
+        self.read_sizes.append(size)
+        if self.on_read is not None:
+            self.on_read(self)
+        if self.short_read is not None and size >= 0:
+            size = min(size, self.short_read)
+        return super().read(size)
+
+
+def bounded_response_body(protocol='openai', text='reply', padding=''):
+    if protocol == 'anthropic':
+        body = {'content': [{'type': 'text', 'text': text}],
+                'usage': {'input_tokens': 3, 'output_tokens': 2}}
+    else:
+        body = {'choices': [{'message': {'role': 'assistant', 'content': text},
+                             'finish_reason': 'stop'}],
+                'usage': {'prompt_tokens': 3, 'completion_tokens': 2, 'total_tokens': 5}}
+    body['extra'] = padding
+    return json.dumps(body, ensure_ascii=False).encode('utf-8')
+
+
+def bounded_request(monkeypatch, kind, response, protocol='openai', *, stop=None):
+    from lv_trans.ai.client import AiClient, AiConfig
+
+    requests = []
+    replay(monkeypatch, [response], requests)
+    if kind == 'ai':
+        client = AiClient(AiConfig(enabled=True, api_key='test-token', api_protocol=protocol))
+        invoke = lambda: client.chat('system', 'user')
+    else:
+        client = ProviderTransport(ModelSettings(api_key='test-token', api_protocol=protocol))
+        invoke = lambda: ''.join(client._stream_turn(
+            [{'role': 'user', 'content': 'hello'}], stop or threading.Event()))
+    return client, invoke, requests
+
+
+def response_budget(monkeypatch, size):
+    # raising=False allows red tests to exercise the old unbounded implementation.
+    for module in ('lv_trans.ai.client', 'lv_trans.llm.transport'):
+        monkeypatch.setattr(module + '._MAX_RESPONSE_BYTES', size, raising=False)
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('protocol', ['openai', 'anthropic'])
+@pytest.mark.parametrize('spare', [0, 1])
+def test_nonstream_byte_boundary_accepts_complete_short_reads(monkeypatch, kind, protocol, spare):
+    body = bounded_response_body(protocol, text='reply\u4e2d')
+    response_budget(monkeypatch, len(body) + spare)
+    response = ByteResponse(body, short_read=1, content_length='999999999')
+    client, invoke, requests = bounded_request(monkeypatch, kind, response, protocol)
+    assert invoke() == 'reply\u4e2d'
+    assert len(requests) == 1 and response.closed
+    assert response.offset == len(body) and all(size > 0 for size in response.read_sizes)
+    assert len(response.read_sizes) == len(body) + 1  # Includes EOF after the exact limit.
+    if kind == 'ai':
+        assert (client.call_count, client.fail_count, client.success_count) == (1, 0, 1)
+    else:
+        assert client.last_usage.total_tokens == 5 and client.resource_observation().active_responses == 0
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('protocol', ['openai', 'anthropic'])
+@pytest.mark.parametrize('declared', [None, '0', '1', '999999999'])
+def test_nonstream_oversize_is_failure_before_parsing(monkeypatch, kind, protocol, declared):
+    body = bounded_response_body(protocol, padding='PRIVATE_BODY' * 50)
+    limit = len(body) - 1
+    response_budget(monkeypatch, limit)
+    response = ByteResponse(body, short_read=13, content_length=declared)
+    client, invoke, requests = bounded_request(monkeypatch, kind, response, protocol)
+    if kind == 'provider':
+        client.last_usage = SimpleNamespace(total_tokens=999)
+    with pytest.raises(RuntimeError, match='response exceeds') as error:
+        invoke()
+    assert 'PRIVATE_BODY' not in str(error.value)
+    assert str(limit) in str(error.value)
+    assert response.offset == limit + 1 and response.closed and len(requests) == 1
+    if kind == 'ai':
+        assert (client.call_count, client.fail_count, client.success_count) == (1, 1, 0)
+        with pytest.raises(RuntimeError, match='response exceeds'):
+            replay(monkeypatch, [ByteResponse(body)])
+            client.chat_json('system', 'user')
+        assert (client.call_count, client.fail_count, client.success_count) == (2, 2, 0)
+    else:
+        assert client.last_usage is None and client.resource_observation().active_responses == 0
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('extra', [0, 1])
+def test_nonstream_real_default_limit_and_chunk_budget(monkeypatch, kind, extra):
+    import lv_trans.ai.client as ai_module
+    import lv_trans.llm.transport as transport_module
+
+    limit = 16 * 1024 * 1024
+    assert ai_module._MAX_RESPONSE_BYTES == transport_module._MAX_RESPONSE_BYTES == limit
+    body = bounded_response_body()
+    body += b' ' * (limit - len(body) + extra)
+    response = ByteResponse(body)
+    client, invoke, requests = bounded_request(monkeypatch, kind, response)
+    if extra:
+        with pytest.raises(RuntimeError, match='response exceeds'):
+            invoke()
+    else:
+        assert invoke() == 'reply'
+    assert response.offset == limit + extra and response.closed and len(requests) == 1
+    assert response.read_sizes == [64 * 1024] * 256 + [1]
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('body,error,ai_wrapped', [
+    (b'', json.JSONDecodeError, 1), (b'{bad', json.JSONDecodeError, 1),
+    (b'\xff', UnicodeDecodeError, 0), (b'[]', TypeError, 0)])
+def test_nonstream_existing_decode_failures_remain_explicit(monkeypatch, kind, body, error, ai_wrapped):
+    response = ByteResponse(body)
+    client, invoke, requests = bounded_request(monkeypatch, kind, response)
+    expected = RuntimeError if kind == 'ai' and ai_wrapped else error
+    if kind == 'provider' and body == b'[]':
+        expected = AttributeError
+    with pytest.raises(expected):
+        invoke()
+    assert response.closed and len(requests) == 1
+    if kind == 'ai':
+        assert (client.call_count, client.fail_count, client.success_count) == (1, 1, 0)
+    else:
+        assert client.last_usage is None and client.resource_observation().active_responses == 0
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('error', [TimeoutError, ConnectionResetError])
+def test_nonstream_read_failure_never_reopens(monkeypatch, kind, error):
+    def fail(response):
+        raise error('synthetic read failure')
+
+    response = ByteResponse(b'', on_read=fail)
+    client, invoke, requests = bounded_request(monkeypatch, kind, response)
+    expected = error if kind == 'ai' and error is ConnectionResetError else RuntimeError
+    with pytest.raises(expected):
+        invoke()
+    assert len(requests) == 1 and response.closed
+    if kind == 'ai':
+        assert (client.call_count, client.fail_count, client.success_count) == (
+            1, 1, 0)
+    else:
+        assert client.last_usage is None and client.resource_observation().active_responses == 0
+
+
+@pytest.mark.parametrize('signal', ['external', 'scope'])
+@pytest.mark.parametrize('outcome', ['eof', 'oversize', 'invalid_utf8', 'exception'])
+def test_nonstream_cancel_during_read_takes_precedence(monkeypatch, signal, outcome):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    external, scoped = threading.Event(), threading.Event()
+    body = {'eof': b'', 'oversize': b'X' * 100, 'invalid_utf8': b'\xff', 'exception': b''}[outcome]
+    response_budget(monkeypatch, 10)
+    def cancel_during_read(response):
+        assert id(response) in client.resource_observation().response_ids
+        (external if signal == 'external' else scoped).set()
+        if outcome == 'exception':
+            raise ValueError('closed while reading')
+    response = ByteResponse(body, on_read=cancel_during_read)
+    client, invoke, requests = bounded_request(monkeypatch, 'provider', response, stop=external)
+    client.scope = SimpleNamespace(event=scoped, cancel=scoped.set)
+    with pytest.raises(_RequestCanceled):
+        invoke()
+    assert response.closed and len(requests) == 1
+    assert client.last_usage is None and client.resource_observation().active_responses == 0
+
+
+def test_nonstream_stop_after_open_prevents_read(monkeypatch):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    stop = threading.Event()
+    class CanceledResponse(ByteResponse):
+        def __enter__(self):
+            stop.set()
+            return self
+    response = CanceledResponse(b'')
+    client, invoke, requests = bounded_request(monkeypatch, 'provider', response, stop=stop)
+    with pytest.raises(_RequestCanceled):
+        invoke()
+    assert response.read_sizes == [] and response.closed and len(requests) == 1
+    assert client.resource_observation().active_responses == 0
+
+
+def test_nonstream_open_transient_retry_is_preserved(monkeypatch):
+    response = ByteResponse(bounded_response_body())
+    client = ProviderTransport(ModelSettings(api_key='test-key', max_retries=1))
+    attempts = []
+    def opened(*args):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise TimeoutError('synthetic open timeout')
+        return response
+    monkeypatch.setattr(client, '_open_response', opened)
+    clock = iter(range(10))
+    monkeypatch.setattr('lv_trans.llm.transport.time.monotonic', lambda: next(clock))
+    assert ''.join(client._stream_turn([], threading.Event())) == 'reply'
+    assert len(attempts) == 2 and response.closed
+
+
+def test_sse_path_does_not_use_nonstream_budget(monkeypatch):
+    response_budget(monkeypatch, 1)
+    response = Response(events=[{'choices': [{'delta': {'content': 'SSE remains separate'}}]}])
+    client, invoke, requests = bounded_request(monkeypatch, 'provider', response)
+    assert invoke() == 'SSE remains separate'
+    assert len(requests) == 1 and response.closed
+
+
+@pytest.mark.parametrize('kind', ['ai', 'provider'])
+@pytest.mark.parametrize('protocol', ['openai', 'anthropic'])
+def test_nonstream_typical_large_wire_fixture_fits_budget(monkeypatch, kind, protocol):
+    # Escaped JSON deliberately costs more wire bytes than the visible character count.
+    text = '\u4e2d' * 60000
+    body = json.loads(bounded_response_body(protocol, text=text, padding='x' * 100000))
+    body['reasoning_content'] = text
+    wire = json.dumps(body, ensure_ascii=True).encode('ascii')
+    assert len(wire) < 2 * 1024 * 1024
+    response = ByteResponse(wire)
+    client, invoke, requests = bounded_request(monkeypatch, kind, response, protocol)
+    assert invoke() == text
+    assert len(requests) == 1 and response.closed
+
+
+
+def test_nonstream_cancel_closes_blocked_read(monkeypatch):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    reading, released, canceled = threading.Event(), threading.Event(), threading.Event()
+    class BlockingResponse(ByteResponse):
+        def read(self, size=-1):
+            reading.set()
+            assert released.wait(3), 'Cancel did not close the active response'
+            raise ValueError('synthetic closed response')
+
+        def close(self):
+            super().close()
+            released.set()
+
+    response = BlockingResponse(b'')
+    client, invoke, requests = bounded_request(monkeypatch, 'provider', response)
+    client.scope = SimpleNamespace(event=canceled, cancel=canceled.set)
+    failures = []
+    def run():
+        try:
+            invoke()
+        except Exception as exc:
+            failures.append(exc)
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert reading.wait(2)
+        client.cancel()
+    finally:
+        released.set()
+        worker.join(3)
+    assert not worker.is_alive() and len(failures) == 1
+    assert isinstance(failures[0], _RequestCanceled)
+    assert response.closed and len(requests) == 1
+    assert client.last_usage is None and client.resource_observation().active_responses == 0
+
+
+def test_nonstream_oversize_never_executes_tools_or_falls_back(monkeypatch):
+    response_budget(monkeypatch, 32)
+    response = Response(tool_message())
+    requests, reasoning = [], []
+    replay(monkeypatch, [response], requests)
+    client, registry = AgentRuntime(ModelSettings(api_key='test-token')), Registry()
+    with pytest.raises(RuntimeError, match='response exceeds'):
+        list(client.agent_stream([{'role': 'user', 'content': 'hello'}], threading.Event(),
+                                 registry, on_reasoning=reasoning.append))
+    assert client.termination.reason == TerminationReason.FAILED
+    assert not registry.executed and reasoning == [] and len(requests) == 1
+    assert response.closed and client.transport.last_usage is None
+
+
+def test_ai_content_json_fallback_is_distinct_from_wire_failure(monkeypatch):
+    response = ByteResponse(bounded_response_body(text='not JSON'))
+    client, invoke, requests = bounded_request(monkeypatch, 'ai', response)
+    assert client.chat_json('system', 'user') == {}
+    assert (client.call_count, client.fail_count, client.success_count) == (1, 0, 1)
+    assert len(requests) == 1 and response.closed
+
+
+def conversion_turn():
+    from lv_trans.ai.client import AiConfig
+    from lv_trans.llm.conversion_profile import ConversionExecution, ConversionProfile
+    from lv_trans.llm.gateway import CompatibilityProfile, ModelGateway, ModelRequest
+
+    execution = ConversionExecution(ConversionProfile(AiConfig(enabled=True, api_key='test-token')),
+        'system', 'user', None, limit=1024, chunk_size=128)
+    return ModelGateway().open_turn(ModelRequest(CompatibilityProfile.CONVERSION_CHAT_V1, execution))
+
+
+@pytest.mark.parametrize('profile', ['conversion', 'chat'])
+def test_gateway_pre_cancel_never_opens_http(monkeypatch, profile):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    turn = (conversion_turn() if profile == 'conversion' else
+            ProviderTransport(ModelSettings(api_key='test-token')).open_turn([], threading.Event()))
+    turn.request_cancel()
+    with pytest.raises(_RequestCanceled):
+        list(turn.events())
+    assert turn.result().status == 'canceled'
+    assert turn.resource_observation().released
+
+
+def test_gateway_argument_binding_failure_has_terminal_result():
+    turn = ProviderTransport(ModelSettings(api_key='test-token')).open_turn(
+        [], threading.Event(), unknown_argument=True)
+    with pytest.raises(TypeError, match='unknown_argument'):
+        list(turn.events())
+    assert turn.result().status == 'failed' and turn.result().safe_diagnostic == 'TypeError'
+    assert turn.resource_observation().released
+
+
+@pytest.mark.parametrize('profile', ['conversion', 'chat'])
+def test_gateway_execution_cannot_be_rebound_to_another_turn(profile):
+    from lv_trans.llm.gateway import ModelGateway, ModelRequest
+    first = (conversion_turn() if profile == 'conversion' else
+             ProviderTransport(ModelSettings(api_key='test-token')).open_turn([], threading.Event()))
+    with pytest.raises(RuntimeError, match='already bound'):
+        ModelGateway().open_turn(ModelRequest(first.request.profile, first.request.execution))
+    first.request_cancel()
+    from lv_trans.llm.protocol import _RequestCanceled
+    with pytest.raises(_RequestCanceled):
+        list(first.events())
+    assert first.result().status == 'canceled' and first.resource_observation().released
+
+
+@pytest.mark.parametrize('mode', ['sync', 'async'])
+def test_session_cancel_from_attempt_ledger_prevents_actual_send(mode):
+    from lv_trans.llm.http_session import HttpSession
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    stop = threading.Event()
+    ledger = SimpleNamespace(record_model_attempt=stop.set)
+    session = HttpSession()
+    with pytest.raises(_RequestCanceled):
+        if mode == 'sync':
+            session.open_sync(object(), timeout=1, stop_event=stop, ledger=ledger)
+        else:
+            session.open_async(object(), stop, timeout=1, ledger=ledger)
+    assert session.observation().released
+
+
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_cancel_tracks_late_http_error_until_worker_and_handle_exit(monkeypatch, close_fails):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    started, proceed, consumed = threading.Event(), threading.Event(), threading.Event()
+    stream = BytesIO(b'synthetic HTTP error')
+    class LateError(urllib.error.HTTPError):
+        fail_close = close_fails
+        def close(self):
+            if self.fail_close:
+                raise OSError('synthetic close failure')
+            super().close()
+    error = LateError('https://example.invalid', 503, 'unavailable', {}, stream)
+    def opened(*args, **kwargs):
+        started.set()
+        assert proceed.wait(3)
+        raise error
+    monkeypatch.setattr('urllib.request.urlopen', opened)
+    client = ProviderTransport(ModelSettings(api_key='test-token', max_retries=0))
+    turn = client.open_turn([], threading.Event())
+    failures = []
+    def consume():
+        try:
+            list(turn.events())
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            consumed.set()
+    caller = threading.Thread(target=consume)
+    caller.start()
+    try:
+        assert started.wait(2)
+        turn.request_cancel()
+        assert consumed.wait(2)
+        observed = turn.resource_observation()
+        assert observed.request_completed and observed.pending_openers == 1
+        assert not observed.released and isinstance(failures[0], _RequestCanceled)
+        proceed.set()
+        for _ in range(300):
+            if turn.resource_observation().pending_openers == 0:
+                break
+            threading.Event().wait(0.01)
+        observed = turn.resource_observation()
+        assert observed.pending_openers == 0 and observed.request_completed
+        assert stream.closed is (not close_fails)
+        assert observed.released is (not close_fails)
+        if close_fails:
+            assert id(error) in observed.response_ids
+            error.fail_close = False
+            turn.request_cancel()
+            assert stream.closed and turn.resource_observation().released
+    finally:
+        proceed.set()
+        error.fail_close = False
+        error.close()
+        caller.join(3)
+    assert not caller.is_alive()
+
+
+def test_cancel_closes_owned_http_error_while_error_body_is_blocked(monkeypatch):
+    started, released = threading.Event(), threading.Event()
+    class BlockingErrorBody(BytesIO):
+        def read(self, size=-1):
+            started.set()
+            assert released.wait(3)
+            raise ValueError('synthetic closed error body')
+        def close(self):
+            super().close()
+            released.set()
+    body = BlockingErrorBody(b'synthetic error')
+    error = urllib.error.HTTPError('https://example.invalid', 400, 'bad request', {}, body)
+    def opened(*args, **kwargs):
+        raise error
+    monkeypatch.setattr('urllib.request.urlopen', opened)
+    turn = ProviderTransport(ModelSettings(api_key='test-token', max_retries=0)).open_turn(
+        [], threading.Event())
+    failures = []
+    def consume():
+        try:
+            list(turn.events())
+        except BaseException as exc:
+            failures.append(exc)
+    caller = threading.Thread(target=consume)
+    caller.start()
+    try:
+        assert started.wait(2)
+        assert id(error) in turn.resource_observation().response_ids
+        assert not turn.resource_observation().request_completed
+        turn.request_cancel()
+        assert body.closed and released.is_set()
+        caller.join(3)
+        assert not caller.is_alive() and len(failures) == 1
+        assert turn.result().status == 'canceled' and turn.resource_observation().released
+    finally:
+        released.set()
+        caller.join(3)
+        body.close()
+
+
+def test_gateway_close_failure_still_finishes_request_and_retains_handle(monkeypatch):
+    class FailingExit(Response):
+        def __exit__(self, *args):
+            raise OSError('synthetic exit failure')
+    response = FailingExit(events=[{'choices': [{'delta': {'content': 'first'}}]}])
+    replay(monkeypatch, [response], [])
+    client = ProviderTransport(ModelSettings(api_key='test-token'))
+    turn = client.open_turn([], threading.Event())
+    events = turn.events()
+    with pytest.raises(RuntimeError, match='only after'):
+        turn.result()
+    assert next(events).text == 'first'
+    with pytest.raises(OSError, match='exit failure'):
+        events.close()
+    assert turn.result().status == 'failed'
+    assert turn.result().safe_diagnostic == 'OSError'
+    observed = turn.resource_observation()
+    assert observed.request_completed and observed.pending_openers == 0
+    assert not observed.released and id(response) in observed.response_ids
+    turn.request_cancel()
+    assert response.closed and turn.resource_observation().released
+
+
+@pytest.mark.parametrize('close_fails', [False, True])
+@pytest.mark.parametrize('legacy_hook', [False, True])
+def test_gateway_enter_failure_closes_or_retains_owned_handle(monkeypatch, close_fails, legacy_hook):
+    class FailingEnter(Response):
+        def __enter__(self):
+            raise ValueError('synthetic enter failure')
+        def close(self):
+            if close_fails:
+                raise OSError('synthetic close failure')
+            super().close()
+    response = FailingEnter({'content': 'unused'})
+    replay(monkeypatch, [response], [])
+    client = ProviderTransport(ModelSettings(api_key='test-token'))
+    if legacy_hook:
+        monkeypatch.setattr(client, '_open_response', lambda *args: response)
+    turn = client.open_turn([], threading.Event())
+    with pytest.raises(ValueError, match='enter failure'):
+        list(turn.events())
+    assert turn.result().safe_diagnostic == 'ValueError'
+    observed = turn.resource_observation()
+    assert observed.request_completed and observed.pending_openers == 0
+    assert observed.released is (not close_fails)
+    assert observed.active_responses == int(close_fails)
+
+
+def test_gateway_captures_wire_data_but_keeps_live_reasoning_callback(monkeypatch):
+    settings = ModelSettings(api_key='test-token', model='captured-model')
+    messages = [{'role': 'user', 'content': 'captured-input'}]
+    tools = [{'type': 'function', 'function': {'name': 'captured-tool',
+             'parameters': {'type': 'object', 'properties': {'x': {'type': 'string'}}}}}]
+    requests, reasoning = [], []
+    replay(monkeypatch, [Response(events=[{'choices': [{'delta': {
+        'content': 'reply', 'reasoning_content': 'reason'}}]}])], requests)
+    client = ProviderTransport(settings)
+    turn = client.open_turn(messages, threading.Event(), tools=tools, on_reasoning=reasoning.append)
+    settings.model = 'changed-model'
+    messages[0]['content'] = 'changed-input'
+    tools[0]['function']['name'] = 'changed-tool'
+    tools[0]['function']['parameters']['properties']['x']['type'] = 'number'
+    events = list(turn.events())
+    payload = requests[0]
+    assert payload['model'] == 'captured-model'
+    assert [message['content'] for message in payload['messages']
+            if message['role'] == 'user'] == ['captured-input']
+    assert payload['tools'][0]['function']['name'] == 'captured-tool'
+    assert payload['tools'][0]['function']['parameters']['properties']['x']['type'] == 'string'
+    assert reasoning == ['reason'] and [event.kind for event in events] == ['reasoning', 'content']
+    assert turn.result().status == 'succeeded' and turn.resource_observation().released
+
+
+@pytest.mark.parametrize("kind", ["provider", "ai"])
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+def test_context_total_refuses_second_actual_turn_before_http(monkeypatch, kind, protocol):
+    from dataclasses import replace
+    from lv_trans.application.context import ExecutionContext, TaskLedger, BudgetExceeded
+    from lv_trans.contracts.budgets import default_finite_budget_profile, estimate_context_chars
+    from lv_trans.llm.message_context import compact_messages
+    response = ByteResponse(bounded_response_body(protocol))
+    client, invoke, requests = bounded_request(monkeypatch, kind, response, protocol)
+    if kind == "ai":
+        messages = [{"role": "system", "content": "system"}, {"role": "user", "content": "user"}]
+    else:
+        messages = compact_messages([
+            {"role": "system", "content": client.settings.system_prompt},
+            {"role": "user", "content": "hello"}], client.settings.max_input_chars)
+    amount = estimate_context_chars(messages)
+    context = ExecutionContext(TaskLedger("shared-model-context", finite_profile=replace(
+        default_finite_budget_profile(), context_chars=amount)))
+    client.gateway.bind_execution_context(context)
+    assert invoke() == "reply"
+    assert context.ledger.measurements()["context_chars"] == amount
+    with pytest.raises(BudgetExceeded, match="context_chars"):
+        invoke()
+    if kind == "ai":
+        assert client.fail_count == 1
+    assert len(requests) == 1
+    assert context.ledger.observation()["model_call"] == 2
+    assert context.ledger.observation()["http_attempt"] == 1
+    assert context.ledger.measurements()["context_chars"] == amount
+    assert context.owner_resources.observation().active == 0
+
+
+def test_actual_runtime_context_is_charged_once_and_successful_http_retry_does_not_recharge(monkeypatch):
+    from lv_trans.contracts.budgets import estimate_context_chars
+    client = AgentRuntime(ModelSettings(api_key="synthetic-only", max_retries=1))
+    expected, opened = [], []
+    original = client._prepare_context
+    def prepare(messages, tools):
+        result = original(messages, tools)
+        expected.append(estimate_context_chars(*result))
+        return result
+    client.transport.context_preparer = prepare
+    def opener(*args, **kwargs):
+        opened.append(True)
+        if len(opened) == 1:
+            raise urllib.error.URLError(ConnectionResetError("fixture retry"))
+        return Response({"role": "assistant", "content": "done"})
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("lv_trans.llm.gateway_profiles.time.sleep", lambda unused: None)
+    try:
+        assert "".join(client.stream([{"role": "user", "content": "hello"}], threading.Event())) == "done"
+        assert len(expected) == 1 and len(opened) == 2
+        assert client.execution_context.ledger.measurements()["context_chars"] == expected[0]
+        counts = client.execution_context.ledger.observation()
+        assert counts["model_call"] == 1 and counts["http_attempt"] == 2 and counts["resource"] == 0
+    finally:
+        client.close_scope()
+
+
+def test_single_call_context_refuses_before_http_with_existing_request_api(monkeypatch):
+    from dataclasses import replace
+    from lv_trans.application.context import ExecutionContext, TaskLedger, BudgetExceeded
+    from lv_trans.contracts.budgets import default_finite_budget_profile
+    context = ExecutionContext(TaskLedger("single-context", finite_profile=replace(
+        default_finite_budget_profile(), context_chars=1)))
+    monkeypatch.setattr("lv_trans.llm.compatible_client.ExecutionContext", lambda **kwargs: context)
+    opened = []
+    replay(monkeypatch, [Response({"role": "assistant", "content": "unused"})], opened)
+    client = SingleCallClient(profile=LLMProfile())
+    with pytest.raises(BudgetExceeded, match="context_chars"):
+        client.chat(LLMRequest(messages=[{"role": "user", "content": "hello"}], api_key="synthetic-only"))
+    assert opened == []
+    assert context.ledger.observation()["model_call"] == 1
+    assert context.ledger.observation()["http_attempt"] == 0
+    assert context.owner_resources.observation().active == 0
+
+
+def test_nested_conversion_turn_cannot_borrow_chat_preparation_credit(monkeypatch):
+    from dataclasses import replace
+    from lv_trans.ai.client import AiClient, AiConfig
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.contracts.budgets import default_finite_budget_profile, estimate_context_chars
+    profile = default_finite_budget_profile()
+    context = ExecutionContext(TaskLedger("nested-context-turns", finite_profile=replace(
+        profile, accounts=replace(profile.accounts, resource=2))))
+    inner = AiClient(AiConfig(enabled=True, api_key="synthetic-only"))
+    inner.gateway.bind_execution_context(context)
+    outer = ProviderTransport(ModelSettings(api_key="synthetic-only"))
+    outer.gateway.bind_execution_context(context)
+    requests, expected = [], []
+    replay(monkeypatch, [ByteResponse(bounded_response_body()),
+                         Response({"role": "assistant", "content": "outer"})], requests)
+    def prepare(messages, tools):
+        expected.append(estimate_context_chars(messages, tools))
+        context.measure_context(expected[-1])
+        assert inner.chat("system", "inner") == "reply"
+        return messages, tools
+    outer.context_preparer = prepare
+    assert "".join(outer._stream_turn([
+        {"role": "user", "content": "outer"}], threading.Event())) == "outer"
+    inner_amount = estimate_context_chars([
+        {"role": "system", "content": "system"}, {"role": "user", "content": "inner"}])
+    assert len(expected) == 1 and len(requests) == 2
+    assert context.ledger.measurements()["context_chars"] == expected[0] + inner_amount
+    counts = context.ledger.observation()
+    assert counts["model_call"] == counts["http_attempt"] == 2
+    assert counts["resource"] == context.owner_resources.observation().active == 0
+
+
+def _a10_lifecycle_turn(profile, *, session=None, max_retries=0, context=None):
+    from lv_trans.ai.client import AiConfig
+    from lv_trans.llm.conversion_profile import ConversionExecution, ConversionProfile
+    from lv_trans.llm.gateway import CompatibilityProfile, ModelGateway, ModelRequest
+
+    gateway = ModelGateway(session=session)
+    if context is not None:
+        gateway.bind_execution_context(context)
+    if profile == 'conversion_chat_v1':
+        execution = ConversionExecution(
+            ConversionProfile(AiConfig(enabled=True, api_key='synthetic-only')),
+            'system', 'user', None, limit=1024, chunk_size=128,
+        )
+        return gateway.open_turn(ModelRequest(CompatibilityProfile(profile), execution))
+    transport = ProviderTransport(
+        ModelSettings(api_key='synthetic-only', max_retries=max_retries),
+        profile=CompatibilityProfile(profile),
+    )
+    transport.gateway = gateway
+    return transport.open_turn([], threading.Event())
+
+
+def _a10_join_openers(turn):
+    session = turn.session
+    with session._lock:
+        workers = [worker for entries in session._openers.values()
+                   for _, worker in entries if worker is not None]
+    for worker in workers:
+        worker.join(2)
+        assert not worker.is_alive()
+
+
+def _a10_consumer(turn):
+    values, failures, done = [], [], threading.Event()
+
+    def consume():
+        try:
+            values.extend(turn.events())
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            done.set()
+
+    caller = threading.Thread(target=consume)
+    return caller, values, failures, done
+
+
+@pytest.mark.parametrize('profile', [
+    'chat_stream_v1', 'single_call_v1', 'conversion_chat_v1',
+])
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_a10_late_success_cancel_retains_physical_opening_owner(
+    monkeypatch, profile, close_fails,
+):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    entered, proceed = threading.Event(), threading.Event()
+
+    class LateResponse(Response):
+        fail_close = close_fails
+        close_error = OSError('synthetic late close failure')
+
+        def close(self):
+            if self.fail_close:
+                raise self.close_error
+            super().close()
+
+    response = LateResponse({'content': 'late'})
+    calls = []
+
+    def opener(*args, **kwargs):
+        calls.append(True)
+        entered.set()
+        assert proceed.wait(3)
+        return response
+
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    turn = _a10_lifecycle_turn(profile)
+    caller, values, failures, done = _a10_consumer(turn)
+    caller.start()
+    try:
+        assert entered.wait(2)
+        turn.request_cancel()
+        if profile == 'conversion_chat_v1':
+            assert not done.is_set()
+            assert not turn.resource_observation().request_completed
+            with pytest.raises(RuntimeError, match='only after'):
+                turn.result()
+        else:
+            assert done.wait(2)
+            assert turn.resource_observation().request_completed
+            assert len(failures) == 1 and isinstance(failures[0], _RequestCanceled)
+        observed = turn.resource_observation()
+        assert observed.pending_openers == 1 and not observed.released
+        bank = turn.owner_resources.observation()
+        assert bank.active == bank.pending == 1
+        assert turn.execution_context.ledger.observation()['resource'] == 1
+        proceed.set()
+        caller.join(3)
+        assert not caller.is_alive() and done.is_set()
+        _a10_join_openers(turn)
+        observed = turn.resource_observation()
+        assert observed.request_completed and observed.pending_openers == 0
+        assert observed.active_responses == int(close_fails)
+        assert observed.released is (not close_fails)
+        assert response.closed is (not close_fails)
+        assert not values and len(failures) == 1
+        if profile == 'conversion_chat_v1' and close_fails:
+            assert failures[0] is response.close_error
+        else:
+            assert isinstance(failures[0], _RequestCanceled)
+        assert turn.result().status == 'canceled' and len(calls) == 1
+        bank = turn.owner_resources.observation()
+        assert bank.active == bank.pending == int(close_fails)
+        response.fail_close = False
+        turn.request_cancel()
+        turn.request_cancel()
+        assert turn.resource_observation().released
+        assert turn.owner_resources.observation().active == 0
+        counts = turn.execution_context.ledger.observation()
+        assert counts['resource'] == 0
+        assert counts['model_call'] == counts['http_attempt'] == 1
+    finally:
+        proceed.set()
+        response.fail_close = False
+        turn.request_cancel()
+        caller.join(3)
+        _a10_join_openers(turn)
+        assert not caller.is_alive()
+
+
+@pytest.mark.parametrize('profile', [
+    'chat_stream_v1', 'single_call_v1', 'conversion_chat_v1',
+])
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_a10_blocked_read_cancel_never_releases_unclosed_response(
+    monkeypatch, profile, close_fails,
+):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    reading, unblock = threading.Event(), threading.Event()
+
+    class BlockingResponse(ByteResponse):
+        fail_close = close_fails
+        close_error = OSError('synthetic blocked close failure')
+
+        def read(self, size=-1):
+            reading.set()
+            assert unblock.wait(3)
+            if self.closed:
+                raise ValueError('synthetic closed body')
+            return super().read(size)
+
+        def close(self):
+            if self.fail_close:
+                raise self.close_error
+            super().close()
+            unblock.set()
+
+    response = BlockingResponse(bounded_response_body())
+    calls = []
+    replay(monkeypatch, [response], calls)
+    turn = _a10_lifecycle_turn(profile)
+    caller, values, failures, done = _a10_consumer(turn)
+    caller.start()
+    try:
+        assert reading.wait(2)
+        turn.request_cancel()
+        if close_fails:
+            observed = turn.resource_observation()
+            assert not observed.request_completed and observed.active_responses == 1
+            assert not observed.released and not done.is_set()
+            bank = turn.owner_resources.observation()
+            assert bank.active == bank.pending == 1
+            assert turn.execution_context.ledger.observation()['resource'] == 1
+            unblock.set()
+        assert done.wait(2)
+        caller.join(2)
+        _a10_join_openers(turn)
+        assert not caller.is_alive() and not values and len(failures) == 1
+        if close_fails:
+            assert failures[0] is response.close_error
+        else:
+            assert isinstance(failures[0], _RequestCanceled)
+        assert turn.result().status == 'canceled' and len(calls) == 1
+        observed = turn.resource_observation()
+        assert observed.request_completed and observed.pending_openers == 0
+        assert observed.active_responses == int(close_fails)
+        assert observed.released is (not close_fails)
+        assert response.closed is (not close_fails)
+        response.fail_close = False
+        turn.request_cancel()
+        turn.request_cancel()
+        assert turn.resource_observation().released
+        assert turn.owner_resources.observation().active == 0
+        counts = turn.execution_context.ledger.observation()
+        assert counts['resource'] == 0
+        assert counts['model_call'] == counts['http_attempt'] == 1
+    finally:
+        unblock.set()
+        response.fail_close = False
+        turn.request_cancel()
+        caller.join(3)
+        _a10_join_openers(turn)
+        assert not caller.is_alive()
+
+
+@pytest.mark.parametrize('profiles', [
+    ('chat_stream_v1', 'single_call_v1'),
+    ('single_call_v1', 'conversion_chat_v1'),
+    ('conversion_chat_v1', 'chat_stream_v1'),
+])
+def test_a10_shared_session_token_cancel_preserves_sibling(monkeypatch, profiles):
+    from lv_trans.llm.http_session import HttpSession
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    class BlockingResponse(ByteResponse):
+        def __init__(self):
+            super().__init__(bounded_response_body(text='sibling'))
+            self.reading, self.unblock = threading.Event(), threading.Event()
+
+        def read(self, size=-1):
+            self.reading.set()
+            assert self.unblock.wait(3)
+            if self.closed:
+                raise ValueError('synthetic closed response')
+            return super().read(size)
+
+        def close(self):
+            super().close()
+            self.unblock.set()
+
+    responses, calls = [BlockingResponse(), BlockingResponse()], []
+    replay(monkeypatch, list(responses), calls)
+    from dataclasses import replace
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.contracts.budgets import default_finite_budget_profile
+
+    profile = default_finite_budget_profile()
+    assert profile.accounts.resource == 1
+    session = HttpSession()
+    context = ExecutionContext(TaskLedger('a10-explicit-concurrent-fixture', finite_profile=replace(
+        profile, accounts=replace(profile.accounts, resource=2))),
+        owner_resources=session.owner_resources)
+    turns = [_a10_lifecycle_turn(profile, session=session, context=context.child())
+             for profile in profiles]
+    consumers = [_a10_consumer(turn) for turn in turns]
+    try:
+        for response, consumer in zip(responses, consumers):
+            consumer[0].start()
+            assert response.reading.wait(2)
+        assert session.owner_resources.observation().active == 2
+        turns[0].request_cancel()
+        assert consumers[0][3].wait(2)
+        consumers[0][0].join(2)
+        _a10_join_openers(turns[0])
+        assert turns[0].result().status == 'canceled'
+        assert len(consumers[0][2]) == 1 and not consumers[0][1]
+        assert isinstance(consumers[0][2][0], _RequestCanceled)
+        assert responses[0].closed and turns[0].resource_observation().released
+        assert not responses[1].closed and not consumers[1][3].is_set()
+        assert not turns[1].is_canceled()
+        assert turns[1].resource_observation().active_responses == 1
+        assert session.owner_resources.observation().active == 1
+        turns[0].request_cancel()
+        assert not responses[1].closed
+        responses[1].unblock.set()
+        assert consumers[1][3].wait(2)
+        consumers[1][0].join(2)
+        _a10_join_openers(turns[1])
+        assert not consumers[1][2]
+        result = turns[1].result()
+        assert result.status == 'succeeded'
+        text = result.raw_value if profiles[1] == 'conversion_chat_v1' else result.assistant['content']
+        assert text == 'sibling' and responses[1].closed
+        assert turns[1].resource_observation().released
+        assert session.owner_resources.observation().active == 0 and len(calls) == 2
+        for turn in turns:
+            counts = turn.execution_context.ledger.observation()
+            assert counts['resource'] == 0
+            assert counts['model_call'] == counts['http_attempt'] == 2
+    finally:
+        for turn, response, consumer in zip(turns, responses, consumers):
+            response.unblock.set()
+            turn.request_cancel()
+            if consumer[0].ident is not None:
+                consumer[0].join(3)
+                assert not consumer[0].is_alive()
+            _a10_join_openers(turn)
+
+
+@pytest.mark.parametrize('profile', ['chat_stream_v1', 'single_call_v1'])
+@pytest.mark.parametrize('cancel_backoff', [False, True])
+def test_a10_chat_retry_and_backoff_cancel_keep_attempt_policy(
+    monkeypatch, profile, cancel_backoff,
+):
+    from lv_trans.llm.protocol import _RequestCanceled
+
+    turn = _a10_lifecycle_turn(profile, max_retries=2)
+    calls, ticks = [], [0.0]
+
+    def opener(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise urllib.error.URLError(ConnectionResetError('synthetic reset'))
+        return Response({'content': 'retried'})
+
+    def monotonic():
+        ticks[0] += 0.1
+        return ticks[0]
+
+    def sleep(delay):
+        if cancel_backoff:
+            turn.request_cancel()
+
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    monkeypatch.setattr('lv_trans.llm.gateway_profiles.time',
+                        SimpleNamespace(monotonic=monotonic, sleep=sleep))
+    if cancel_backoff:
+        with pytest.raises(_RequestCanceled):
+            list(turn.events())
+        assert turn.result().status == 'canceled'
+    else:
+        list(turn.events())
+        assert turn.result().status == 'succeeded'
+        assert turn.result().assistant['content'] == 'retried'
+    _a10_join_openers(turn)
+    assert len(calls) == (1 if cancel_backoff else 2)
+    assert turn.resource_observation().released
+    assert turn.owner_resources.observation().active == 0
+    counts = turn.execution_context.ledger.observation()
+    assert counts['model_call'] == 1 and counts['http_attempt'] == len(calls)
+    assert counts['resource'] == 0
+
+
+def test_a10_conversion_public_failure_does_not_retry(monkeypatch):
+    from lv_trans.ai.client import AiClient, AiConfig
+
+    client = AiClient(AiConfig(enabled=True, api_key='synthetic-only'))
+    calls, turns = [], []
+    original = client.gateway.open_turn
+    marker = urllib.error.URLError(ConnectionResetError('synthetic reset'))
+
+    def capture(*args, **kwargs):
+        turn = original(*args, **kwargs)
+        turns.append(turn)
+        return turn
+
+    def opener(*args, **kwargs):
+        calls.append(True)
+        raise marker
+
+    monkeypatch.setattr(client.gateway, 'open_turn', capture)
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    with pytest.raises(RuntimeError) as retained:
+        client.chat('system', 'user')
+    assert retained.value.__cause__ is marker
+    assert client.call_count == client.fail_count == len(calls) == len(turns) == 1
+    assert client.success_count == 0 and turns[0].result().status == 'failed'
+    assert turns[0].resource_observation().released
+    assert turns[0].owner_resources.observation().active == 0
+    counts = turns[0].execution_context.ledger.observation()
+    assert counts['model_call'] == counts['http_attempt'] == 1 and counts['resource'] == 0
+
+
+def test_tool_definition_freezes_input_and_schema_nested_mutations_are_detached():
+    from dataclasses import FrozenInstanceError
+    from lv_trans.agent.tool_definitions import ToolDefinition
+
+    parameters = {
+        'type': 'object',
+        'properties': {'target': {'type': 'string', 'enum': ['python', 'c']}},
+        'required': ['target'],
+        'additionalProperties': False,
+    }
+    definition = ToolDefinition(
+        name='fixture', description='fixture', parameters=parameters,
+        writes_code=True, uses_com=False, path_kind='vi', recent_operation=None,
+        refreshes_subvi=False, artifact_role=None, handler_key='_fixture', version='1', skill_order=0,
+    )
+    parameters['properties']['target']['enum'].clear()
+    parameters['required'].append('injected')
+    assert definition.parameters['properties']['target']['enum'] == ('python', 'c')
+    assert definition.parameters['required'] == ('target',)
+    with pytest.raises(FrozenInstanceError):
+        definition.writes_code = False
+    with pytest.raises(TypeError):
+        definition.parameters['properties']['target']['type'] = 'integer'
+    with pytest.raises(TypeError):
+        definition.parameters['properties']['target']['enum'][0] = 'injected'
+
+    schema = definition.schema()
+    schema['function']['parameters']['properties']['target']['enum'].clear()
+    schema['function']['parameters']['required'].append('injected')
+    fresh = definition.schema()['function']['parameters']
+    assert fresh['properties']['target']['enum'] == ['python', 'c']
+    assert fresh['required'] == ['target']
+    catalog = {item['function']['name']: item for item in ToolCatalog.schemas()}
+    catalog['convert_vi']['function']['parameters']['properties']['target']['enum'].clear()
+    catalog['convert_vi']['function']['parameters']['required'].append('injected')
+    assert ToolCatalog.validate('convert_vi', {'vi_path': 'D:/fixture.vi', 'target': 'c'}) == {
+        'vi_path': 'D:/fixture.vi', 'target': 'c',
+    }

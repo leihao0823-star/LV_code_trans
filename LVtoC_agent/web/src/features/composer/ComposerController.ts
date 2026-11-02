@@ -4,7 +4,7 @@ import type { ConversationDetailDto, MessageQuoteDto, MessageRecordDto, PickerRe
 import { api } from "../../transport/client";
 import { ApiError } from "../../transport/http";
 import { errorMessage } from "../../transport/errors";
-import { useRunsStore } from "../../stores/runs";
+import { useRunsStore, type RunProjection } from "../../stores/runs";
 
 export interface ComposerSubmission {
   key: string;
@@ -34,9 +34,25 @@ export interface ComposerEntry {
   picking: "file" | "folder" | null;
   pickerError: string;
   submission: ComposerSubmission | null;
+  cancellations: Record<string, ComposerCancellation>;
+}
+export interface ComposerCancellation {
+  token: symbol;
+  status: "submitting" | "accepted" | "uncertain" | "failed" | "resolved";
+  message: string;
+  requestMessage?: string;
+  checking: boolean;
+}
+export function cancellationFeedback(attempt: ComposerCancellation, projection?: RunProjection): ComposerCancellation {
+  if (projection?.terminal) {
+    const labels: Record<string, string> = { canceled: "运行已取消。", completed: "运行已完成。", failed: "运行已失败。", interrupted: "运行已中断。" };
+    return { ...attempt, status: "resolved", message: labels[projection.status] ?? "运行已结束。" };
+  }
+  if (projection?.cancel_requested || projection?.status === "canceling") return { ...attempt, status: "accepted", message: "取消已请求，正在等待生效。" };
+  return attempt;
 }
 export const useComposerStore = create<{ entries: Record<string, ComposerEntry> }>(() => ({ entries: {} }));
-type Client = Pick<typeof api, "updateDraft" | "getConversation" | "createRun" | "findRunByIdempotency" | "requestPicker">;
+type Client = Pick<typeof api, "updateDraft" | "getConversation" | "createRun" | "findRunByIdempotency" | "requestPicker" | "cancelRun" | "getRun">;
 interface Runtime {
   timer?: ReturnType<typeof setTimeout>;
   saving?: Promise<void>;
@@ -74,7 +90,7 @@ export class ComposerController {
     if (!current) {
       this.patch(conversation.id, { text: conversation.draft_text, quote, quoteFocusRequest: 0, editVersion: 0,
         baseline, conflict: false, remote: null, saving: false, saveError: "", attachments: [], skillIds: [],
-        skillVersion: 0, picking: null, pickerError: "", submission: null });
+        skillVersion: 0, picking: null, pickerError: "", submission: null, cancellations: {} });
     } else if (!current.saving && !current.conflict && conversation.revision > current.baseline.revision) {
       if (conversation.draft_text === current.baseline.text && quoteId(quote) === quoteId(current.baseline.quote)) {
         this.patch(conversation.id, { baseline: { ...current.baseline, revision: conversation.revision } });
@@ -184,6 +200,12 @@ export class ComposerController {
   removeAttachment(id: string, grantId: string): void {
     this.patch(id, { attachments: this.entry(id).attachments.filter((chip) => chip.grant_id !== grantId) });
   }
+  addAttachment(id: string, result: PickerResult): void {
+    const entry = this.entry(id);
+    if (!entry.attachments.some((chip) => chip.grant_id === result.grant_id)) {
+      this.patch(id, { attachments: [...entry.attachments, result] });
+    }
+  }
   async pick(id: string, token: symbol, kind: "file" | "folder"): Promise<void> {
     const runtime = this.runtime(id);
     if (this.entry(id).picking) return;
@@ -220,7 +242,7 @@ export class ComposerController {
       if (this.runtimes.get(id) === runtime) this.accept(id, submission.key, run);
     } catch (error) {
       if (this.runtimes.get(id) !== runtime || this.entry(id).submission?.key !== submission.key) return;
-      const uncertain = !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+      const uncertain = !(error instanceof ApiError) || error.code === "protocol_error" || error.status === 0 || error.status >= 500;
       this.patch(id, { submission: { ...submission, status: uncertain ? "uncertain" : "failed", error: errorMessage(error) } });
       if (uncertain) await this.reconcile(id);
       else { // A failed grant-bearing POST may have consumed grants: require fresh selection.
@@ -263,6 +285,85 @@ export class ComposerController {
       }
     }).finally(() => { runtime.reconcile = undefined; });
     return runtime.reconcile;
+  }
+  private cancellationTail(id: string, requestId: string) {
+    const tail = useRunsStore.getState().tails[requestId];
+    return tail?.conversationId === id ? tail : undefined;
+  }
+  /** One cancel POST per run in this memory lifetime; page leave never permits a replay. */
+  async requestCancel(id: string, requestId: string): Promise<void> {
+    if (this.entry(id).cancellations[requestId]) return;
+    const runtime = this.runtime(id);
+    const token = Symbol();
+    const generation = this.cancellationTail(id, requestId)?.generation;
+    const current = (): boolean => this.runtimes.get(id) === runtime &&
+      this.entry(id)?.cancellations[requestId]?.token === token;
+    this.patchCancellation(id, requestId, { token, status: "submitting", message: "正在发送取消请求…", checking: false });
+    try {
+      const response = await this.client.cancelRun(id, requestId);
+      if (!current()) return;
+      if (this.cancellationTail(id, requestId)?.generation !== generation) {
+        this.patchCancellation(id, requestId, { status: "uncertain", message: "取消结果尚未确认；运行连接已更新，请检查状态。" });
+        return;
+      }
+      this.patchCancellation(id, requestId, { status: response.status === "already_terminal" ? "uncertain" : "accepted",
+        message: response.status === "already_terminal" ? "运行已结束，正在核实最终状态。" : "取消请求已接受，正在等待取消生效。",
+        requestMessage: response.status === "already_terminal" ? "运行已结束，正在核实最终状态。" : "取消请求已接受，正在等待取消生效。" });
+    } catch (error) {
+      if (!current()) return;
+      if (this.cancellationTail(id, requestId)?.generation !== generation) {
+        this.patchCancellation(id, requestId, { status: "uncertain", message: "取消结果尚未确认；运行连接已更新，请检查状态。" });
+        return;
+      }
+      const uncertain = !(error instanceof ApiError) || error.code === "protocol_error" || error.status === 0 || error.status >= 500;
+      this.patchCancellation(id, requestId, { status: uncertain ? "uncertain" : "failed",
+        message: uncertain ? `取消结果尚未确认：${errorMessage(error)}` : `取消请求失败：${errorMessage(error)}`,
+        requestMessage: uncertain ? `取消结果尚未确认：${errorMessage(error)}` : `取消请求失败：${errorMessage(error)}` });
+    }
+    if (current() && this.cancellationTail(id, requestId)?.generation === generation) {
+      await this.checkCancellation(id, requestId);
+    }
+  }
+  private patchCancellation(id: string, requestId: string, fields: Partial<ComposerCancellation>): void {
+    this.patch(id, { cancellations: { ...this.entry(id).cancellations,
+      [requestId]: { ...this.entry(id).cancellations[requestId]!, ...fields } } });
+  }
+  async checkCancellation(id: string, requestId: string): Promise<void> {
+    const attempt = this.entry(id)?.cancellations[requestId];
+    if (!attempt || attempt.status === "submitting" || attempt.checking) return;
+    const runtime = this.runtime(id);
+    const generation = this.cancellationTail(id, requestId)?.generation;
+    const current = (): boolean => this.runtimes.get(id) === runtime &&
+      this.entry(id)?.cancellations[requestId]?.token === attempt.token;
+    this.patchCancellation(id, requestId, { checking: true });
+    try {
+      const detail = await this.client.getRun(id, requestId);
+      if (!current() || this.cancellationTail(id, requestId)?.generation !== generation) return;
+      if (detail.conversation_id !== id || detail.request_id !== requestId || detail.last_sequence !== detail.high_water) {
+        throw new Error("运行状态响应身份不匹配");
+      }
+      const store = useRunsStore.getState();
+      const result = store.applySnapshot(id, requestId, detail.projection, detail.high_water);
+      if (result === "invalid" || result === "foreign") throw new Error("无法核实运行快照");
+      // Read the accepted store projection: a newer SSE terminal beats a late GET.
+      const projection = this.cancellationTail(id, requestId)!.projection;
+      if (projection.terminal || projection.cancel_requested || projection.status === "canceling") {
+        this.patchCancellation(id, requestId, cancellationFeedback(attempt, projection));
+      } else {
+        this.patchCancellation(id, requestId, { message: `${attempt.requestMessage ?? attempt.message} 当前快照尚未确认取消生效；可继续检查状态。` });
+      }
+    } catch (error) {
+      if (current() && this.cancellationTail(id, requestId)?.generation === generation) {
+        const projection = this.cancellationTail(id, requestId)?.projection;
+        this.patchCancellation(id, requestId, projection?.terminal || projection?.cancel_requested || projection?.status === "canceling"
+          ? cancellationFeedback(attempt, projection)
+          : { message: `${attempt.requestMessage ?? attempt.message} 状态查询失败：${errorMessage(error)}` });
+      }
+    } finally {
+      // Retire this attempt's query even after a tail replacement. A different token/run
+      // owns its own flag; synchronous checking prevents a second query for this token.
+      if (current()) this.patchCancellation(id, requestId, { checking: false });
+    }
   }
   /** Successful deletion invalidates outstanding work, unlike ordinary page leave. */
   dropConversation(id: string): void {

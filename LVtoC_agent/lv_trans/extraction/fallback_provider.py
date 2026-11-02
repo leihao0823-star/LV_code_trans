@@ -26,6 +26,13 @@ def _attempt(artifact: ExtractionArtifact) -> ProviderAttempt:
     )
 
 
+def _is_canceled(artifact: ExtractionArtifact) -> bool:
+    return any(
+        isinstance(issue, dict) and issue.get("code") == "CANCELED"
+        for issue in artifact.errors
+    )
+
+
 def default_should_fallback(artifact: ExtractionArtifact) -> bool:
     """Fallback only for frontend/contract failures, never user/target failures."""
 
@@ -96,7 +103,13 @@ class DualExtractionProvider:
 
     def extract(self, request: ExtractionRequest) -> ExtractionArtifact:
         first = self.first.extract(request)
+        if _is_canceled(first):
+            first.attempts = [_attempt(first)]
+            return first
         second = self.second.extract(request)
+        if _is_canceled(second):
+            second.attempts = [_attempt(first), _attempt(second)]
+            return second
         by_name = {first.provider: first, second.provider: second}
         if self.selected_provider not in by_name:
             raise ValueError(

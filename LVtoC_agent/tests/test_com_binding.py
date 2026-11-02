@@ -47,6 +47,7 @@ def binding(monkeypatch, tmp_path):
     client = SimpleNamespace(dynamic=SimpleNamespace(Dispatch=wrap),
                              Dispatch=forbidden, DispatchEx=forbidden, EnsureDispatch=forbidden)
     monkeypatch.setitem(sys.modules, "pythoncom", pythoncom)
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(IID=lambda value: "fake-clsid"))
     monkeypatch.setattr(module, "_win32com_client", lambda: client)
     monkeypatch.setattr(module, "labview_process_inventory", lambda: (observation,))
     monkeypatch.setattr(module, "executable_bitness", lambda path: 64)
@@ -65,6 +66,37 @@ def test_attach_wraps_existing_interface_without_makepy(binding):
     assert bound.metadata["binding_mode"] == "attach_existing_only"
     assert bound.metadata["process_identity_verified"] is False
     assert [entry[0] for entry in calls] == ["attach", "query", "wrap"]
+
+
+def test_attach_resolves_progid_without_nonexistent_pythoncom_api(binding, monkeypatch):
+    module, pythoncom, application, _, calls = binding
+    resolved = []
+
+    def resolve(value):
+        resolved.append(value)
+        return "fake-clsid"
+
+    monkeypatch.delattr(pythoncom, "CLSIDFromProgID")
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(IID=resolve))
+    bound = module.attach_existing_application()
+    assert bound.application is application
+    assert resolved == ["LabVIEW.Application"]
+    assert [entry[0] for entry in calls] == ["attach", "query", "wrap"]
+
+
+def test_progid_resolution_failure_never_attempts_attachment_or_activation(binding, monkeypatch):
+    module, _, _, _, calls = binding
+
+    def resolve(value):
+        raise ValueError("unregistered synthetic ProgID")
+
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(IID=resolve))
+    with pytest.raises(ExtractError) as caught:
+        module.attach_existing_application()
+    assert caught.value.code == ExtractErrorCode.COM_BINDING_FAILED
+    assert caught.value.details["stage"] == "resolve_class"
+    assert not caught.value.session_valid
+    assert calls == []
 
 
 @pytest.mark.parametrize("stage", ["active_object", "query_interface", "metadata"])
@@ -442,3 +474,253 @@ def test_owner_thread_start_failure_is_sticky_and_close_is_safe(binding, monkeyp
     finally:
         assert owner.close(1)
     assert calls == []
+
+
+def test_timed_out_sta_is_pending_until_actual_thread_exit(binding):
+    module, _, _, _, calls = binding
+    owner = module.StaSession()
+    entered, release = threading.Event(), threading.Event()
+    def operation(lv, attempt):
+        entered.set()
+        release.wait(2)
+        attempt.checkpoint()
+    try:
+        with pytest.raises(ComTimeoutError): owner.call(operation, 0.03)
+        assert entered.is_set()
+        observation = owner.resource_observation()
+        assert observation.supported and observation.worker_alive and observation.pending
+        assert not observation.released and not observation.healthy
+        assert not owner.close(0.01)
+        assert owner.resource_observation().pending
+    finally:
+        release.set()
+        assert owner.close(1)
+    assert owner.resource_observation().released
+    assert not owner.resource_observation().pending
+    assert [entry[0] for entry in calls].count('attach') == 1
+
+
+def test_single_and_batch_share_existing_sta_owner_pending_capacity(binding, tmp_path):
+    from lv_trans.bridge.client import ViAdvisorClient
+    from lv_trans.pipeline.single_vi import SingleVIPipeline
+    from lv_trans.batch.orchestrator import BatchConverter
+    from lv_trans.ai.client import AiClient, AiConfig
+    from lv_trans.ai.service import resolve_ai_runtime
+    from lv_trans.contracts.targets import TargetLanguage
+    client = ViAdvisorClient()
+    entered, release = threading.Event(), threading.Event()
+    attempted = []
+    class Agent:
+        def __init__(self): self.client = client
+        def extract(self, task):
+            attempted.append(True)
+            def blocked(lv, attempt): entered.set(); release.wait(2); attempt.checkpoint()
+            return client._sta_session.call(blocked, 0.03)
+    agent = Agent()
+    runtime = resolve_ai_runtime(AiClient(AiConfig()), use_ai=False)
+    folder = tmp_path / 'vis'; folder.mkdir()
+    vi = folder / 'one.vi'; vi.write_bytes(b'fixture')
+    single = SingleVIPipeline(output_dir=tmp_path / 'single', agent=agent, ai_runtime=runtime)
+    batch = BatchConverter(agent=agent, ai_runtime=runtime, max_retries=1)
+    try:
+        with pytest.raises(ComTimeoutError): single.run(vi, use_fixture=False)
+        assert entered.is_set() and client.resource_observation().pending
+        assert single._application.context.owner_resources.observation().pending == 1
+        result = batch.convert_folder(folder, TargetLanguage.PYTHON, tmp_path / 'batch')
+        assert result.failed == 1 and attempted == [True]
+        assert batch._application.context.owner_resources.observation().pending == 1
+        assert single._application.context.ledger.observation()['resource'] == 1
+    finally:
+        release.set()
+        assert client._sta_session.close(1)
+    assert single._application.context.owner_resources.observation().active == 0
+    assert single._application.context.ledger.observation()['resource'] == 0
+
+
+def test_direct_client_cancel_capture_does_not_follow_replaced_operation_event(binding):
+    from lv_trans.bridge.client import ViAdvisorClient
+    client = ViAdvisorClient()
+    old, current = threading.Event(), threading.Event()
+    client.set_cancel_event(old)
+    cancel = client.capture_resource_cancel()
+    client.set_cancel_event(current)
+    cancel()
+    assert old.is_set() and not current.is_set()
+    assert client._sta_session.close(1)
+
+
+def _allow_fake_activation(binding, monkeypatch):
+    module, pythoncom, application, observation, calls = binding
+    client = module._win32com_client()
+    def dispatch(progid):
+        assert progid == "LabVIEW.Application"
+        calls.append(("activate", threading.get_ident()))
+        return application
+    monkeypatch.setattr(client, "Dispatch", dispatch)
+    monkeypatch.setattr(pythoncom, "GetActiveObject", lambda _: pytest.fail("activation must retain its reference"))
+    return client
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_explicit_activation_keeps_reference_on_owner_sta(binding, monkeypatch, existing):
+    from pathlib import Path
+    from lv_trans.bridge.client import ViAdvisorClient
+    module, _, application, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    observations = [(observation,)] if existing else [()]
+    monkeypatch.setattr(module, "labview_process_inventory",
+                        lambda: observations.pop(0) if observations else (observation,))
+    client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable))
+    try:
+        assert client.connect() == "20.0"
+        application.Version = "same-reference"
+        assert client.connect() == "same-reference"
+        metadata = client._sta_session.call(lambda lv, attempt: {
+            "thread": threading.get_ident(), "same_reference": lv is application}, 1)
+        assert metadata["same_reference"]
+    finally:
+        client.close()
+    assert [item[0] for item in calls].count("activate") == 1
+    assert not any(item[0] == "attach" for item in calls)
+    owner_id = next(item[-1] for item in calls if item[0] == "init")
+    assert owner_id != threading.get_ident()
+    assert metadata["thread"] == owner_id
+    assert all(item[-1] == owner_id for item in calls if item[0] in ("activate", "wrap", "uninit"))
+    assert client.resource_observation().released
+
+
+@pytest.mark.parametrize("problem", ["ambiguous", "unreadable", "wrong_install", "wrong_bitness"])
+def test_explicit_activation_checks_before_start(binding, monkeypatch, problem, tmp_path):
+    from pathlib import Path
+    module, _, _, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    if problem == "ambiguous":
+        monkeypatch.setattr(module, "labview_process_inventory", lambda: (observation, observation))
+    elif problem == "unreadable":
+        def unreadable():
+            raise PermissionError("identity query denied")
+        monkeypatch.setattr(module, "labview_process_inventory", unreadable)
+    elif problem == "wrong_install":
+        other = tmp_path / "other.exe"
+        other.write_bytes(b"fixture")
+        monkeypatch.setattr(module, "labview_process_inventory", lambda: (
+            module.ProcessObservation(41, 123, str(other)),))
+    else:
+        monkeypatch.setattr(module, "executable_bitness", lambda _: 32)
+    with pytest.raises(ExtractError) as caught:
+        module.activate_application(expected_executable=Path(observation.executable))
+    assert not caught.value.session_valid
+    assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+    assert not any(item[0] == "activate" for item in calls)
+
+
+@pytest.mark.parametrize("problem", ["changed", "ambiguous", "absent", "metadata", "recheck"])
+def test_explicit_activation_preserves_post_start_identity_checks(binding, monkeypatch, problem):
+    from pathlib import Path
+    module, _, application, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    changed = module.ProcessObservation(42, 124, observation.executable)
+    rows = [(observation,), (observation,), (observation,)]
+    if problem == "changed":
+        rows[1] = (changed,)
+    elif problem == "ambiguous":
+        rows[1] = (observation, changed)
+    elif problem == "absent":
+        rows[1] = ()
+    elif problem == "metadata":
+        application.ApplicationDirectory = "relative"
+    else:
+        rows[2] = (changed,)
+    monkeypatch.setattr(module, "labview_process_inventory", lambda: rows.pop(0))
+    with pytest.raises(ExtractError) as caught:
+        module.activate_application(expected_executable=Path(observation.executable))
+    assert not caught.value.session_valid
+    assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+    assert [item[0] for item in calls].count("activate") == 1
+
+
+def test_activation_failure_is_sticky_without_rot_fallback(binding, monkeypatch):
+    from pathlib import Path
+    from lv_trans.bridge.client import ViAdvisorClient
+    module, _, _, observation, calls = binding
+    dispatch = _allow_fake_activation(binding, monkeypatch)
+    class Denied(Exception):
+        hresult = -2147024891
+    def fail(_):
+        calls.append(("activate", threading.get_ident()))
+        raise Denied("access denied")
+    monkeypatch.setattr(dispatch, "Dispatch", fail)
+    client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable))
+    try:
+        with pytest.raises(ExtractError) as caught:
+            client.connect()
+        assert caught.value.details["stage"] == "activate"
+        assert caught.value.details["hresult_hex"] == "0x80070005"
+        assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+        with pytest.raises(ExtractError):
+            client.connect()
+    finally:
+        client.close()
+    assert [item[0] for item in calls].count("activate") == 1
+
+
+def test_activation_timeout_drops_late_reference_without_rebind(binding, monkeypatch):
+    from pathlib import Path
+    from lv_trans.bridge.client import ViAdvisorClient
+    module, _, application, observation, calls = binding
+    dispatch = _allow_fake_activation(binding, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    def blocked(_):
+        calls.append(("activate", threading.get_ident()))
+        entered.set()
+        release.wait(2)
+        return application
+    monkeypatch.setattr(dispatch, "Dispatch", blocked)
+    client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable),
+                             readiness_timeout_seconds=0.03)
+    try:
+        with pytest.raises(ComTimeoutError) as caught:
+            client.connect()
+        assert entered.is_set()
+        assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+        assert client.resource_observation().pending
+        with pytest.raises(ExtractError):
+            client.connect()
+    finally:
+        release.set()
+        client.close()
+    assert client.resource_observation().released
+    assert not any(item[0] == "wrap" for item in calls)
+    assert [item[0] for item in calls].count("activate") == 1
+
+
+@pytest.mark.parametrize("value", [None, 1, "true"])
+def test_client_activation_requires_explicit_bool(value):
+    from lv_trans.bridge.client import ViAdvisorClient
+    with pytest.raises(TypeError, match="explicit bool"):
+        ViAdvisorClient(allow_com_activation=value)
+
+
+def test_client_activation_requires_named_installation():
+    from lv_trans.bridge.client import ViAdvisorClient
+    with pytest.raises(ValueError, match="expected_executable"):
+        ViAdvisorClient(allow_com_activation=True)
+
+
+def test_agent_and_broker_default_clients_use_verified_activation(monkeypatch, tmp_path):
+    from lv_trans.bridge.agent import LvTransAgent
+    from lv_trans.bridge.client import ViAdvisorClient
+    from lv_trans.bridge.com_binding import ACTIVATION_MODE, BINDING_MODE
+    from lv_trans.concurrency.com_broker import _default_client_factory
+
+    executable = tmp_path / "LabVIEW.exe"
+    monkeypatch.setenv("LV_TRANS_LABVIEW_EXE", str(executable))
+    clients = [LvTransAgent().client, _default_client_factory(), ViAdvisorClient()]
+    try:
+        assert [client._sta_session._binding_mode for client in clients] == [
+            ACTIVATION_MODE, ACTIVATION_MODE, BINDING_MODE,
+        ]
+        assert all(client._expected_executable == executable for client in clients[:2])
+    finally:
+        for client in clients:
+            client.close()

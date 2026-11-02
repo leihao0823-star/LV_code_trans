@@ -14,10 +14,33 @@ from ..schemas import (
     RunCreateRequest,
     RunResponse,
     RunSubmissionResponse,
+    RunDiagnosticsResponse,
+    StageSelectionRequest,
+    StageSelectionResponse,
+    StageChoicesResponse,
 )
 
 SSE_MEDIA_TYPE = "text/event-stream"
 HEARTBEAT_SECONDS = 15.0
+
+
+class _RunStreamingResponse(StreamingResponse):
+    """Release ownership even if disconnect happens before the first frame."""
+
+    def __init__(self, content: Any, *, session: Any, limiter: Any) -> None:
+        super().__init__(content, media_type=SSE_MEDIA_TYPE,
+                         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        self._session = session
+        self._limiter = limiter
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                self._session.close()
+            finally:
+                self._limiter.release()
 
 
 def _parse_last_event_id(value: Optional[str]) -> Optional[int]:
@@ -84,6 +107,21 @@ def build(state: Any) -> APIRouter:
         payload["high_water"] = record.last_sequence
         return RunResponse(**payload)
 
+    @router.get('/conversations/{conversation_id}/runs/{request_id}/diagnostics',
+                response_model=RunDiagnosticsResponse)
+    def get_run_diagnostics(conversation_id: str, request_id: str) -> dict:
+        return service.get_run_diagnostics(conversation_id, request_id)
+
+    @router.get('/conversations/{conversation_id}/runs/{request_id}/stage-selections',
+                response_model=StageChoicesResponse)
+    def stage_choices(conversation_id: str, request_id: str) -> dict:
+        return service.stage_choices(conversation_id, request_id)
+
+    @router.post('/conversations/{conversation_id}/runs/{request_id}/stage-selections',
+                 response_model=StageSelectionResponse)
+    def select_stage(conversation_id: str, request_id: str, payload: StageSelectionRequest) -> dict:
+        return service.select_stage(conversation_id, request_id, payload.ticket, payload.idempotency_key)
+
     @router.get(
         "/conversations/{conversation_id}/runs/{request_id}/events"
     )
@@ -96,9 +134,13 @@ def build(state: Any) -> APIRouter:
         _require_conversation(conversation_id)
         cursor = after if after is not None else _parse_last_event_id(last_event_id)
         state.stream_limiter.acquire()
-        session = service.open_run_stream(
-            conversation_id, request_id, cursor=cursor
-        )
+        try:
+            session = service.open_run_stream(
+                conversation_id, request_id, cursor=cursor
+            )
+        except BaseException:
+            state.stream_limiter.release()
+            raise
 
         def pump() -> Iterator[bytes]:
             # 同步生成器由 starlette 放入线程池迭代，不阻塞事件循环；
@@ -120,13 +162,17 @@ def build(state: Any) -> APIRouter:
                         return
             finally:
                 session.close()
-                state.stream_limiter.release()
 
-        return StreamingResponse(
-            pump(),
-            media_type=SSE_MEDIA_TYPE,
-            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-        )
+        try:
+            return _RunStreamingResponse(
+                pump(), session=session, limiter=state.stream_limiter
+            )
+        except BaseException:
+            try:
+                session.close()
+            finally:
+                state.stream_limiter.release()
+            raise
 
     @router.post("/conversations/{conversation_id}/runs/{request_id}/cancel")
     def cancel_run(conversation_id: str, request_id: str) -> dict:

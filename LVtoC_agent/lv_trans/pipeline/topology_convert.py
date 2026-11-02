@@ -19,14 +19,20 @@ from ..registry.hashing import canonical_path_key
 from ..types.naming import normalize_filename, vi_to_function_name
 from ..bridge.agent import TargetLanguage
 from ..lowering.mode import ConversionMode
-from ..graph.project_scanner import GuideDependencyGraph
+from ..graph.project_scanner import GuideDependencyGraph, ProjectScanner
 from ..output_layout import ensure_reports_dir
 from ..sdk import SDKLibrary
 from .paths import path_key
 from .single_vi import SingleVIPipeline, SingleVIResult
+from ..application.ports import ConversionApplicationConsumer
+from ..composition.conversion import (compose_conversion, project_topology_outcome,
+                                      project_single_target_topology_outcome)
+from ..contracts.errors import InternalContractError
 
 # (done, total, vi_path) — guide §8.4 expects progress every ~10 VIs
 ProgressFn = Callable[[int, int, str], None]
+_BUILTIN_SINGLE_PIPELINE = SingleVIPipeline
+_BUILTIN_SINGLE_INIT = SingleVIPipeline.__init__
 
 
 @dataclass
@@ -47,7 +53,7 @@ class TopologyConvertResult:
     registration_reasons: dict[str, str] = field(default_factory=dict)
 
 
-class TopologyConverter:
+class TopologyConverter(ConversionApplicationConsumer):
     """Step 2.5 — walk ``dep_graph.levels`` and reuse stage-1 pipeline."""
 
     def __init__(
@@ -61,10 +67,79 @@ class TopologyConverter:
     ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
-        self._ai_runtime = ai_runtime or resolve_ai_runtime(ai_client, use_ai=use_ai)
+        self._application = compose_conversion(ai_runtime=ai_runtime, ai_client=ai_client, use_ai=use_ai)
+        self._ai_runtime = self._application.model_runtime
         self._ai_client = self._ai_runtime.client
 
-    def convert(
+    def bind_conversion_application(self, application):
+        if application.model_runtime is not self._ai_runtime:
+            raise ValueError('Conversion application must use the captured model runtime')
+        self._application = application
+        service = application.publication_service
+        if service is not None:
+            self.output_dir = service.candidate_directory(self.output_dir, 'topology')
+            self.sdk = service.private_sdk(self.sdk)
+
+    def convert(self, dep_graph, pseudo_cache, *, subvi_cache=None, extraction_records=None,
+                use_fixture=True, run_exec=False, on_progress=None, skip_converted=True,
+                target=TargetLanguage.PYTHON, mode=ConversionMode.DEV):
+        target = TargetLanguage(target)
+        if self._application.publication_service is not None:
+            return self.convert_target(dep_graph, pseudo_cache, subvi_cache=subvi_cache,
+                extraction_records=extraction_records, use_fixture=use_fixture, run_exec=run_exec,
+                on_progress=on_progress, skip_converted=skip_converted, target=target, mode=mode)
+        mode = ConversionMode.parse(getattr(mode, 'value', mode))
+        targets = ((TargetLanguage.PYTHON, TargetLanguage.C) if target == TargetLanguage.C
+                   else (TargetLanguage.PYTHON,))
+        paths = tuple(path for level in sorted(dep_graph.levels) for path in dep_graph.levels[level])
+        return self._application.run('list', paths, targets,
+            {'target': target, 'output_dir': self.output_dir, 'mode': mode, 'use_ai': self._ai_runtime.effective},
+            lambda accepted: self._convert_legacy(dep_graph, pseudo_cache, subvi_cache=subvi_cache,
+                extraction_records=extraction_records, use_fixture=use_fixture, run_exec=run_exec,
+                on_progress=on_progress, skip_converted=skip_converted,
+                target=TargetLanguage.C if TargetLanguage.C in accepted else TargetLanguage.PYTHON, mode=mode),
+            projector=self._project_result)
+
+    def convert_target(self, dep_graph, pseudo_cache, *, subvi_cache=None,
+                       extraction_records=None, use_fixture=True, run_exec=False,
+                       on_progress=None, skip_converted=True,
+                       target=TargetLanguage.PYTHON, mode=ConversionMode.DEV):
+        """Internal explicit one-target conversion; old convert keeps dual C."""
+        if self._application.publication_service is not None and run_exec:
+            from ..delivery.publication import PublicationError
+            raise PublicationError('legacy_host_execution_forbidden')
+        if type(target) is not TargetLanguage:
+            raise TypeError("Expected a TargetLanguage")
+        if target is TargetLanguage.C and run_exec:
+            raise ValueError("run_exec requires the Python target")
+        mode = ConversionMode.parse(getattr(mode, 'value', mode))
+        paths = tuple(path for level in sorted(dep_graph.levels) for path in dep_graph.levels[level])
+        return self._application.run('list', paths, (target,),
+            {'target': target, 'output_dir': self.output_dir, 'mode': mode, 'use_ai': self._ai_runtime.effective},
+            lambda accepted: self._convert_legacy(
+                dep_graph, pseudo_cache, subvi_cache=subvi_cache,
+                extraction_records=extraction_records, use_fixture=use_fixture,
+                run_exec=run_exec, on_progress=on_progress,
+                skip_converted=skip_converted, target=accepted[0], mode=mode, explicit_target=True),
+            projector=self._project_target_result)
+
+    @staticmethod
+    def _project_target_result(request, value, stage_results, descendants=()):
+        if not isinstance(value, TopologyConvertResult):
+            raise InternalContractError('Expected TopologyConvertResult')
+        if any(not isinstance(item, SingleVIResult) for item in value.converted):
+            raise InternalContractError('Expected converted SingleVIResult')
+        return project_single_target_topology_outcome(request, value, stage_results, descendants)
+
+    @staticmethod
+    def _project_result(request, value, stage_results, descendants=()):
+        if not isinstance(value, TopologyConvertResult):
+            raise InternalContractError('Expected TopologyConvertResult')
+        if any(not isinstance(item, SingleVIResult) for item in value.converted):
+            raise InternalContractError('Expected converted SingleVIResult')
+        return project_topology_outcome(request, value, stage_results, descendants)
+
+    def _convert_legacy(
         self,
         dep_graph: GuideDependencyGraph,
         pseudo_cache: dict[str, str],
@@ -77,6 +152,7 @@ class TopologyConverter:
         skip_converted: bool = True,
         target: TargetLanguage = TargetLanguage.PYTHON,
         mode: ConversionMode = ConversionMode.DEV,
+        explicit_target: bool = False,
     ) -> TopologyConvertResult:
         """
         Parameters
@@ -96,12 +172,15 @@ class TopologyConverter:
         subvi_cache = subvi_cache or {}
         extraction_records = extraction_records or {}
         # Shared pipeline so SDK grows as lower levels finish.
-        pipeline = SingleVIPipeline(
-            output_dir=self.output_dir,
-            sdk=self.sdk,
-            ai_client=self._ai_client,
-            ai_runtime=self._ai_runtime,
-        )
+        kwargs = dict(output_dir=self.output_dir, sdk=self.sdk,
+                      ai_client=self._ai_client, ai_runtime=self._ai_runtime)
+        native = (SingleVIPipeline is _BUILTIN_SINGLE_PIPELINE
+                  and SingleVIPipeline.__init__ is _BUILTIN_SINGLE_INIT)
+        if native:
+            kwargs['conversion_application'] = self._application.child()
+        pipeline = SingleVIPipeline(**kwargs)
+        if not native and isinstance(pipeline, ConversionApplicationConsumer):
+            pipeline.bind_conversion_application(self._application.child())
 
         all_paths = [p for level in sorted(dep_graph.levels.keys()) for p in dep_graph.levels[level]]
         total = len(all_paths)
@@ -110,35 +189,48 @@ class TopologyConverter:
         for vi_path in all_paths:
             identities = ["python-file:" + normalize_filename(Path(vi_path).name).lower(),
                           "python-symbol:" + vi_to_function_name(Path(vi_path), TargetLanguage.PYTHON)]
+            if explicit_target and target == TargetLanguage.C:
+                identities = []
             if target == TargetLanguage.C:
                 identities.append("c-symbol:" + vi_to_function_name(Path(vi_path), target))
             for identity in identities:
                 owners.setdefault(identity, set()).add(canonical_path_key(vi_path))
         collisions = {key for keys in owners.values() if len(keys) > 1 for key in keys}
 
-        for level in sorted(dep_graph.levels.keys()):
-            for vi_path in dep_graph.levels[level]:
-                key = path_key(vi_path)
-                if canonical_path_key(vi_path) in collisions:
-                    result.failed[vi_path] = "artifact_path_collision"
-                    result.producer_outcomes[vi_path] = "failed"
-                    done += 1
-                    self._tick(done, total, vi_path, on_progress, result)
-                    continue
-                # An exact SDK hit is a candidate, never artifact/freshness proof.
-                if skip_converted and self._is_converted(key):
-                    result.registration_reasons[key] = "sdk_candidate_requires_current_facts"
+        def convert_path(vi_path):
+            nonlocal done
+            key = path_key(vi_path)
+            if canonical_path_key(vi_path) in collisions:
+                result.failed[vi_path] = "artifact_path_collision"
+                result.producer_outcomes[vi_path] = "failed"
+                done += 1
+                self._tick(done, total, vi_path, on_progress, result)
+                return
+            # An exact SDK hit is a candidate, never artifact/freshness proof.
+            if skip_converted and self._is_converted(key):
+                result.registration_reasons[key] = "sdk_candidate_requires_current_facts"
 
-                # Accept both original and path_key forms from extract JSON.
-                pseudo = pseudo_cache.get(vi_path) or pseudo_cache.get(key, "")
-                subvi_info = subvi_cache.get(vi_path) or subvi_cache.get(key)
-                if not pseudo and not use_fixture:
-                    result.skipped.append(vi_path)
-                    result.producer_outcomes[vi_path] = "skipped"
-                    done += 1
-                    self._tick(done, total, vi_path, on_progress, result)
-                    continue
-                try:
+            # Accept both original and path_key forms from extract JSON.
+            pseudo = pseudo_cache.get(vi_path) or pseudo_cache.get(key, "")
+            subvi_info = subvi_cache.get(vi_path) or subvi_cache.get(key)
+            if not pseudo and not use_fixture:
+                result.skipped.append(vi_path)
+                result.producer_outcomes[vi_path] = "skipped"
+                done += 1
+                self._tick(done, total, vi_path, on_progress, result)
+                return
+            try:
+                if explicit_target:
+                    item = pipeline.run_target(
+                        Path(vi_path), target,
+                        use_fixture=use_fixture and not pseudo, pseudo=pseudo or None,
+                        subvi_info=subvi_info,
+                        extraction_record=(extraction_records.get(vi_path)
+                                           or extraction_records.get(key)
+                                           or extraction_records.get(canonical_path_key(vi_path))),
+                        run_exec=run_exec,
+                    )
+                else:
                     item = pipeline.run(
                         Path(vi_path),
                         use_fixture=use_fixture and not pseudo,
@@ -150,27 +242,40 @@ class TopologyConverter:
                         run_exec=run_exec,
                         emit_c=target == TargetLanguage.C,
                     )
-                except Exception as exc:
-                    result.failed[vi_path] = str(exc)
-                    result.producer_outcomes[vi_path] = "failed"
-                    done += 1
-                    self._tick(done, total, vi_path, on_progress, result)
-                    continue
-                artifact = reduce_artifact(target.value, item.validation.get("artifacts", {}).get(target.value, {}))
-                item.validation.setdefault("artifacts", {})[target.value] = artifact
-                result.artifacts[vi_path] = artifact
-                result.producer_outcomes[vi_path] = "generated"
-                if not artifact_accepted(artifact["status"], mode):
-                    result.failed[vi_path] = "; ".join(artifact["reasons"] or ["artifact_policy"])
-                elif item.errors:
-                    # Unknown producer errors remain visible, not attributed to another target.
-                    result.failed[vi_path] = "; ".join(item.errors)
-                else:
-                    if artifact["status"] != "succeeded":
-                        result.degraded[vi_path] = "; ".join(artifact["reasons"])
-                    result.converted.append(item)
+            except Exception as exc:
+                result.failed[vi_path] = str(exc)
+                result.producer_outcomes[vi_path] = "failed"
                 done += 1
                 self._tick(done, total, vi_path, on_progress, result)
+                return
+            artifact = reduce_artifact(target.value, item.validation.get("artifacts", {}).get(target.value, {}))
+            item.validation.setdefault("artifacts", {})[target.value] = artifact
+            result.artifacts[vi_path] = artifact
+            result.producer_outcomes[vi_path] = "generated"
+            if not artifact_accepted(artifact["status"], mode):
+                result.failed[vi_path] = "; ".join(artifact["reasons"] or ["artifact_policy"])
+            elif item.errors:
+                # Unknown producer errors remain visible, not attributed to another target.
+                result.failed[vi_path] = "; ".join(item.errors)
+            else:
+                if artifact["status"] != "succeeded":
+                    result.degraded[vi_path] = "; ".join(artifact["reasons"])
+                result.converted.append(item)
+            done += 1
+            self._tick(done, total, vi_path, on_progress, result)
+
+        plan = (ProjectScanner._execution_plan(dep_graph)
+                if native and on_progress is None else None)
+        if plan is None:
+            # Manual/custom graphs and callbacks retain their original live iteration.
+            for level in sorted(dep_graph.levels.keys()):
+                for vi_path in dep_graph.levels[level]:
+                    convert_path(vi_path)
+        else:
+            nodes = {node.locator: node for node in plan.nodes}
+            self._application.execute_dependency_plan(
+                plan, lambda component: convert_path(component.members[0].locator),
+                order=tuple((nodes[path],) for path in all_paths))
         return result
 
     def _is_converted(self, key: str) -> bool:

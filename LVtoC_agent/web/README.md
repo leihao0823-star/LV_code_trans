@@ -16,7 +16,7 @@ npm run build
 
 - `package-lock.json` 是依赖锁定基线；依赖声明改变时正常执行 `npm install` 更新它，不删除 lock 以触发全面升级。
 - `vite.config.ts` 是唯一 Vite / Vitest 配置，`tsconfig.json` 保持 strict TypeScript 检查。
-- `npm test` 运行 `tests/spa/` 中的 Vitest、Testing Library 与 MSW 测试；这些是离线协议/UI 回归，不代表真实 LabVIEW、模型端到端或迁移验收。
+- `npm test` 先运行Node契约工具回归，再运行 `tests/spa/` 中的 Vitest、Testing Library 与 MSW 测试；这些是离线协议/UI 回归，不代表真实 LabVIEW、模型端到端或迁移验收。
 - 构建输出为 `dist-spa/`，不直接写入 Python 包内资产。
 - `.gitattributes` 将源 `index.html` 固定为 LF，避免 Windows 换行经 Vite 保留后造成入口产物混合换行；不要手改包内 HTML 来绕过构建/同步一致性检查。
 
@@ -56,4 +56,31 @@ Vite 默认端口为 5183，占用时可选择其他端口；`/api` 默认代理
 - `src/styles/`：工作台样式；`public/`：保留的公共静态资源。
 - `tests/spa/`：前端回归与共享 SSE wire 夹具。
 
-`npm run contracts:generate` 调用 Python 3.10-32 的 schema exporter，再由 openapi-typescript 生成类型，需要后端依赖已安装。`npm run contracts:check` 重新生成并检查 `schema.d.ts` 与 Git 基线的差异；不要手工编辑生成类型以掩盖契约不一致。
+### 契约生成与只读检查
+
+三个命令共用正式入口 `scripts/contracts.mjs`，使用已有后端依赖和本地 openapi-typescript；不会安装依赖或通过 npx 下载工具。Python 按 `--python`、`LV_TRANS_CONTRACT_PYTHON`、项目 `.venv` 的顺序选择；显式无效值直接失败，不回退。带目录分隔符的相对解释器路径按调用工作目录解析，裸名称按PATH查找；不接受带参数的命令串。默认不限32位，schema-only导出不连接LabVIEW。
+
+```powershell
+npm run contracts:check
+# 可选：明确一个已装依赖的解释器路径（不是带参数的命令串）
+npm run contracts:check -- --python "D:\Python Env\python.exe"
+# 或 $env:LV_TRANS_CONTRACT_PYTHON = 'D:\Python Env\python.exe'
+npm run contracts:generate
+npm run contracts:openapi
+# 隔离预览输出，不覆盖 web 基线；相对路径基于当前工作目录
+npm run contracts:generate -- --out-dir ../output/contracts-preview
+```
+
+`check` 在独立系统临时目录生成，再逐字节比较工作树的 `openapi.workbench.json` 与 `src/contracts/schema.d.ts`；不依赖Git、不覆写基线，重复或失败检查保持基线内容/mtime。临时生成与清理仍有受控磁盘写入，不能称零副作用。退出码0表示一致，1表示缺文件/字节漂移，2表示配置、生成、路径类型或清理错误；应修复后端契约并明确运行generate，不要手改生成类型掩盖漂移。
+
+`generate` 显式写两个文件；`openapi` 只写JSON。两者支持 `--out-dir` 指定输出根，内部相对路径固定；check拒绝该选项。生成不是跨文件原子事务，IO失败需核对两个文件后重试；不构成发布。未知/重复/缺值参数、基线目录或符号链接、无效解释器/缺依赖、空类型产物均拒绝。仅支持OpenAPI3.0/3.1、本地片段 `$ref`、inline discriminator及本地片段mapping值；拒绝discriminator/mapping对象自身的 `$ref`、字符串externalValue、远程/文件ref、应用根或web中的Redocly配置。这些限制在类型生成前检查，不自动加载用户配置。
+
+`npm test` 先运行 `tests/contracts/*.test.mjs` 的Node文件/进程边界回归，再运行既有SPA回归；lint同时覆盖正式驱动及其测试。schema检查或SPA通过都不是实际浏览器、COM/模型或发行资格。
+
+### HTTP运行时解码
+
+`src/contracts/responses.ts`与`transport/client.ts`逐端点绑定运行时解码/请求身份，`request`没有未校验的默认路径。坏JSON、错型、未知API/event版本或非法sequence以固定`protocol_error`失败；204仅secret端点，幂等GET的JSON null仍不证明请求未接受。Composer协议失败保持接受未知并GET核对，禁止重发可能已消费grant的POST。
+
+允许兼容附加字段；仅schema明确defaults补合法缺失，显式null/错型拒绝。HTTP run快照投影为现有store字段，nullable工具可选值转省略；SSE规则未改。后端Summary/Detail、取消三值域、challenge字符串及shutdown ID数组按真实契约消费，不能沿用旧假数据形状。新增/修改端点须同步生成契约、API类型、decoder和真实正例/坏输入回归；只读contracts:check不等于runtime decoder已覆盖新字段。
+
+本组Node41/SPA314、lint/typecheck与只读check通过，完整记录见[实施报告](../docs/项目更新文档.md#history)。这是源码离线验证，未build/同步包内资产；性能、真实浏览器及发行资格未验收。

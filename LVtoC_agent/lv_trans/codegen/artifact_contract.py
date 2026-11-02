@@ -301,3 +301,9 @@ class GeneratedArtifactContract:
             violations.append("artifact parse failed")
         return {"fingerprint": self.fingerprint, "status": "failed" if violations else status,
                 "violations": violations}
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

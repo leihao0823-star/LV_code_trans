@@ -103,3 +103,14 @@ def build_vi_plan(vi_key: str, pseudo: str, subvi_info: str) -> ViCapabilityPlan
         ConversionStrategy.SEMANTIC_ENHANCED: "Enable domain semantic frontend",
     }.get(strategy, "")
     return ViCapabilityPlan(vi_key=vi_key, features=features, strategy=strategy, pipeline=pipeline, notes=notes)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "ConversionStrategy": ConversionStrategy,
+    "PipelineStage": PipelineStage,
+    "ViCapabilityPlan": ViCapabilityPlan,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]

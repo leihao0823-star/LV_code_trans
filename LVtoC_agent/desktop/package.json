@@ -1,0 +1,14 @@
+{
+  "name": "lv-agent-desktop",
+  "version": "0.3.0",
+  "private": true,
+  "description": "LV Agent integrated desktop application",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.2.1",
+    "electron-builder": "26.18.1"
+  }
+}

@@ -10,6 +10,8 @@ import { useUiStore } from "../../src/stores/ui";
 
 const STYLES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "styles");
 const readStyle = (name: string): string => readFileSync(join(STYLES, name), "utf-8");
+const readFeatureStyles = (): string => [...readStyle("features.css").matchAll(/@import "\.\/(features\/[^\"]+\.css)";/g)]
+  .map((match) => readStyle(match[1]!)).join("\n");
 
 describe("样式契约", () => {
   it("明暗主题正文和主要/危险按钮的普通及 hover 文本对比度至少4.5:1", () => {
@@ -41,7 +43,7 @@ describe("样式契约", () => {
 
   it("共享阅读列、页边距与低高度输入限制存在；模态抽屉代替 fixed 覆盖栏", () => {
     const layout = readStyle("layout.css");
-    const features = readStyle("features.css");
+    const features = readFeatureStyles();
     expect(layout).toContain("minmax(0, 1fr)");
     expect(layout).toContain("min-width: 0");
     expect(layout).toContain("@media (max-height: 600px)");
@@ -52,7 +54,7 @@ describe("样式契约", () => {
   });
   it("导航 rail 保持52px，footer 不覆盖列表，旧 hidden 保活链已退出", () => {
     const css = readStyle("layout.css");
-    const features = readStyle("features.css");
+    const features = readFeatureStyles();
     expect(css).toMatch(/\[data-sidebar="closed"\]\s*\{\s*--wb-sidebar-width: 52px/);
     expect(css).toContain("var(--wb-sidebar-width) minmax(0, 1fr)");
     expect(features).toMatch(/\.wb-sidebar-list\s*\{[^}]*min-height: 0/);

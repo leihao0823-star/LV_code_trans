@@ -76,3 +76,13 @@ def _extract_vi_paths(text: str) -> list[str]:
                 seen.add(p.lower())
                 paths.append(p)
     return paths
+
+
+_PURE_CALL_GRAPH = parse_call_graph
+_PURE_CALL_GRAPH_PATHS = _extract_vi_paths
+
+_PURE_FACT_TYPES = (CallGraph,)
+
+from ..common.native_snapshot import capture_native_namespace as _capture_fact_native
+
+_PURE_FACT_NATIVE = _capture_fact_native(globals())

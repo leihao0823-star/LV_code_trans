@@ -466,3 +466,8 @@ def _order_by_connector_pane(
         return (direction_rank, pane_rank, t.name.lower())
 
     return sorted(merged, key=sort_key)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

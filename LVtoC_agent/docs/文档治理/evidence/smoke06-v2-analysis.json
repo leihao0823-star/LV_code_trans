@@ -1,0 +1,293 @@
+{
+  "status": "functional_only",
+  "mode": "smoke",
+  "retest": false,
+  "retest_cell": null,
+  "expected_rounds": 18,
+  "rounds": [
+    {
+      "folder": "round-0000-H0S1",
+      "spec": {
+        "phase": "H0S1",
+        "size": 10000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 317.1000000089407,
+        "first_screen_static_bytes": 551776,
+        "highlight_observed_ms": 156.91304206848145,
+        "background_takeover_ms": 127.4229,
+        "private_ws_sampled_peak_bytes": 275918848
+      }
+    },
+    {
+      "folder": "round-0001-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 315.09999999403954,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 111.1149787902832,
+        "background_takeover_ms": 138.0083,
+        "private_ws_sampled_peak_bytes": 269328384
+      }
+    },
+    {
+      "folder": "round-0002-H0S1",
+      "spec": {
+        "phase": "H0S1",
+        "size": 100000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 314.1000000089407,
+        "first_screen_static_bytes": 551776,
+        "highlight_observed_ms": 408.57410430908203,
+        "background_takeover_ms": 129.3504,
+        "private_ws_sampled_peak_bytes": 464748544
+      }
+    },
+    {
+      "folder": "round-0003-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 100000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 315.1000000089407,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 356.19592666625977,
+        "background_takeover_ms": 133.1739,
+        "private_ws_sampled_peak_bytes": 466071552
+      }
+    },
+    {
+      "folder": "round-0004-H0S1",
+      "spec": {
+        "phase": "H0S1",
+        "size": 1000000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 330.5,
+        "first_screen_static_bytes": 551776,
+        "highlight_observed_ms": 2880.0079822540283,
+        "background_takeover_ms": 131.1807,
+        "private_ws_sampled_peak_bytes": 2331013120
+      }
+    },
+    {
+      "folder": "round-0005-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 1000000,
+        "concurrency": 1
+      },
+      "metrics": {
+        "first_input_ms": 317,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 2827.9411792755127,
+        "background_takeover_ms": 127.3121,
+        "private_ws_sampled_peak_bytes": 2363486208
+      }
+    },
+    {
+      "folder": "round-0006-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "width": 1280,
+        "height": 900,
+        "theme": "dark"
+      },
+      "metrics": {
+        "first_input_ms": 333.09999999403954,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 116.2559986114502,
+        "background_takeover_ms": 131.0964,
+        "private_ws_sampled_peak_bytes": 274108416
+      }
+    },
+    {
+      "folder": "round-0007-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "width": 400,
+        "height": 700,
+        "theme": "light"
+      },
+      "metrics": {
+        "first_input_ms": 314.5,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 107.80000686645508,
+        "background_takeover_ms": 213.6937,
+        "private_ws_sampled_peak_bytes": 264110080
+      }
+    },
+    {
+      "folder": "round-0008-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "width": 400,
+        "height": 700,
+        "theme": "dark"
+      },
+      "metrics": {
+        "first_input_ms": 313.40000000596046,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 107.40399360656738,
+        "background_takeover_ms": 200.7572,
+        "private_ws_sampled_peak_bytes": 263069696
+      }
+    },
+    {
+      "folder": "round-0009-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "scenario": "single-root"
+      },
+      "metrics": {
+        "first_input_ms": 319.90000000596046,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 112.80512809753418,
+        "background_takeover_ms": 132.3245,
+        "private_ws_sampled_peak_bytes": 275144704
+      }
+    },
+    {
+      "folder": "round-0010-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 3,
+        "scenario": "shared-multi-root"
+      },
+      "metrics": {
+        "first_input_ms": 319.70000000298023,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 114.77088928222656,
+        "background_takeover_ms": 185.6192,
+        "private_ws_sampled_peak_bytes": 279941120
+      }
+    },
+    {
+      "folder": "round-0011-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "scenario": "scc-blocked"
+      },
+      "metrics": {
+        "first_input_ms": 314.70000000298023,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 112.64514923095703,
+        "background_takeover_ms": 130.5765,
+        "private_ws_sampled_peak_bytes": 265723904
+      }
+    },
+    {
+      "folder": "round-0012-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "scenario": "cancel"
+      },
+      "metrics": {
+        "first_input_ms": 319.1000000089407,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 122.47109413146973,
+        "background_takeover_ms": 131.48,
+        "private_ws_sampled_peak_bytes": 281489408
+      }
+    },
+    {
+      "folder": "round-0013-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "scenario": "sse-resume"
+      },
+      "metrics": {
+        "first_input_ms": 316.79999999701977,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 109.44509506225586,
+        "background_takeover_ms": 125.7331,
+        "private_ws_sampled_peak_bytes": 271683584
+      }
+    },
+    {
+      "folder": "round-0014-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "fault": "delay"
+      },
+      "metrics": null,
+      "scope": "predeclared functional failure/delay profile, no performance comparison"
+    },
+    {
+      "folder": "round-0015-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "fault": "fail"
+      },
+      "metrics": null,
+      "scope": "predeclared functional failure/delay profile, no performance comparison"
+    },
+    {
+      "folder": "round-0016-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 3,
+        "warm": true,
+        "history": 1000
+      },
+      "metrics": {
+        "first_input_ms": 315.09999999403954,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 42.584896087646484,
+        "background_takeover_ms": 265.1785,
+        "private_ws_sampled_peak_bytes": 384512000
+      }
+    },
+    {
+      "folder": "round-0017-H1S1",
+      "spec": {
+        "phase": "H1S1",
+        "size": 10000,
+        "concurrency": 1,
+        "theme": "dark",
+        "system": true
+      },
+      "metrics": {
+        "first_input_ms": 315,
+        "first_screen_static_bytes": 551694,
+        "highlight_observed_ms": 110.65793037414551,
+        "background_takeover_ms": 137.2934,
+        "private_ws_sampled_peak_bytes": 273985536
+      }
+    }
+  ],
+  "errors": [],
+  "comparisons": [],
+  "performance_accepted": false,
+  "scope": "one batch only; requires complete fixed matrix, allowed retest disposition and independent review for A16"
+}

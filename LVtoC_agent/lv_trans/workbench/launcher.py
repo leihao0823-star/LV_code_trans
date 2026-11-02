@@ -51,7 +51,8 @@ def _assets_candidates(explicit: Optional[str] = None) -> list:
     if env_value:
         candidates.append(Path(env_value))
     candidates.append(Path(__file__).resolve().parent / "webassets")
-    candidates.append(Path(__file__).resolve().parents[2] / "web" / "dist-spa")
+    if not getattr(sys, "frozen", False):
+        candidates.append(Path(__file__).resolve().parents[2] / "web" / "dist-spa")
     return candidates
 
 
@@ -83,6 +84,10 @@ def web_runtime_problem() -> str:
     ]
     if not missing:
         return ""
+    if getattr(sys, "frozen", False):
+        return "应用发行包缺少运行组件（{}）；请重新构建或更换完整发行包。".format(
+            "、".join(missing)
+        )
     return (
         "当前 Python 缺少工作台 HTTP 运行依赖（{}）。\n\n"
         "请执行：\"{}\" -m pip install -r requirements.txt".format(
@@ -101,12 +106,18 @@ class WorkbenchLauncher:
         assets_root: Optional[str] = None,
         dialog_runner: Optional[Callable[[Any], Optional[str]]] = None,
         browser_opener: Optional[Callable[[str], bool]] = None,
+        stop_requested: Optional[threading.Event] = None,
+        stop_is_final: Optional[threading.Event] = None,
+        stop_busy: Optional[Callable[[], None]] = None,
         stderr: Any = None,
     ) -> None:
         self._data_dir_override = data_dir
         self._assets_override = assets_root
         self._dialog_runner = dialog_runner
         self._browser_opener = browser_opener
+        self._stop_requested = stop_requested
+        self._stop_is_final = stop_is_final
+        self._stop_busy = stop_busy
         self._stderr = stderr or sys.stderr
         # 运行期状态（start 后可观测，供测试断言线程回收/端口等）。
         self.service: Any = None
@@ -182,22 +193,24 @@ class WorkbenchLauncher:
         assert self.data_dir is not None
         db_path = self.data_dir / "workbench.db"
         legacy_source = self.data_dir / "conversations.json"
-        if legacy_source.exists():
-            # §5.3：迁移一次完成；失败如实退出（EXIT_MIGRATION），不当空历史。
-            migration_store = WorkbenchStore(db_path)
-            try:
-                run_json_migration(
-                    migration_store, legacy_source, lock=self.lock
-                )
-            except WorkbenchError as error:
-                self._fail("旧会话导入失败：{}".format(error.message))
-                return EXIT_MIGRATION
-            finally:
-                migration_store.close()
-
         code = EXIT_ERROR
-        stage = "Windows native picker 初始化（请检查 pywin32 与主线程 STA apartment）"
+        stage = "旧会话导入（请保留原始文件，检查数据目录与数据库）"
         try:
+            if legacy_source.exists():
+                # 打开数据库也可能失败；不得继续启动成空历史或泄漏异常。
+                migration_store = None
+                try:
+                    migration_store = WorkbenchStore(db_path)
+                    run_json_migration(migration_store, legacy_source, lock=self.lock)
+                except Exception as error:
+                    message = error.message if isinstance(error, WorkbenchError) else str(error)
+                    self._fail("旧会话导入失败：{}".format(message))
+                    return EXIT_MIGRATION
+                finally:
+                    if migration_store is not None:
+                        migration_store.close()
+
+            stage = "Windows native picker 初始化（请检查 pywin32 与主线程 STA apartment）"
             dialog_runner = self._dialog_runner
             if dialog_runner is None:
                 from .windows_picker import WindowsDialogRunner
@@ -229,6 +242,7 @@ class WorkbenchLauncher:
                 registry_factory=make_registry_factory(
                     com_broker=self.com_broker,
                     conversations_reader=conversations_reader,
+                    output_root=self.data_dir / "artifacts",
                 ),
                 scheduler_factory=lambda: self.scheduler,
                 hooks_factory=make_hooks_factory(self.com_broker),
@@ -285,8 +299,8 @@ class WorkbenchLauncher:
         self.server = server
         self.port = port
         thread = threading.Thread(
-            target=server.run,
-            args=([sock],),
+            target=self._run_http_server,
+            args=(server, sock),
             name="lvagent-workbench-http",
             daemon=True,
         )
@@ -325,6 +339,51 @@ class WorkbenchLauncher:
 
         return self._picker_loop()
 
+    def _run_http_server(self, server: Any, sock: socket.socket) -> None:
+        """Own the Windows HTTP loop in its thread; propagate teardown failures.
+
+        Python 3.8.0's Proactor loop calls set_wakeup_fd on close even outside
+        the main thread. A thread-local Selector loop serves our single socket
+        without changing the process-wide policy or installing signal handlers.
+        """
+        import asyncio
+
+        try:
+            if sys.platform != "win32":
+                server.run([sock])
+                return
+            loop = asyncio.SelectorEventLoop()
+            try:
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_until_complete(server.serve(sockets=[sock]))
+                finally:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(
+                            *pending, return_exceptions=True
+                        ))
+                        for task in pending:
+                            if not task.cancelled() and task.exception() is not None:
+                                self._cleanup_failed = True
+                                self._fail("HTTP 异步任务关闭失败：{}".format(task.exception()))
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    shutdown_executor = getattr(loop, "shutdown_default_executor", None)
+                    if shutdown_executor is not None:
+                        loop.run_until_complete(shutdown_executor())
+            finally:
+                try:
+                    asyncio.set_event_loop(None)
+                finally:
+                    loop.close()
+        except BaseException as error:
+            # A worker exception must not become a successful launcher exit.
+            self._cleanup_failed = True
+            server.should_exit = True
+            self._fail("HTTP 服务线程失败：{}: {}".format(type(error).__name__, error))
+
     def _picker_loop(self) -> int:
         """owner thread 服务 picker 队列；原生模态对话框自行处理 Windows 消息。"""
 
@@ -333,6 +392,13 @@ class WorkbenchLauncher:
             while (
                 not self.service.engine.closed and not self.server.should_exit
             ):
+                if self._stop_requested is not None and self._stop_requested.is_set():
+                    if not self.service.engine.active_request_ids():
+                        return EXIT_OK
+                    if self._stop_is_final is None or not self._stop_is_final.is_set():
+                        self._stop_requested.clear()
+                        if self._stop_busy is not None:
+                            self._stop_busy()
                 self.service.serve_picker_one(timeout_seconds=PICKER_POLL_SECONDS)
                 if (
                     not self.service.engine.closed

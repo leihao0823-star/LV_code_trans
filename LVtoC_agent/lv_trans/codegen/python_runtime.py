@@ -91,3 +91,9 @@ def emit_runtime(features):
         imports.append("import time")
     helpers = "\n\n".join(_RUNTIME[name].rstrip() for name in _RUNTIME if name in features)
     return imports, helpers
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

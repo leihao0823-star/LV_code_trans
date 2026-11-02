@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..bridge.agent import TargetLanguage
+from ..contracts.targets import TargetLanguage
 from ..output_layout import ensure_reports_dir, report_path, resolve_report_file
 from .hashing import (
     COMPAT_VERSION,
@@ -195,9 +196,13 @@ class ConversionRegistry:
             raise ValueError("Cannot overwrite rejected target registry")
         ensure_reports_dir(self.output_dir)
         entries = [asdict(self._by_path[k]) for k in sorted(self._by_path)]
+        options = {}
+        guard = getattr(self, "_component_commit_guard", None)
+        if guard is not None:
+            options["commit_guard"] = guard
         atomic_write_text(self._path, json.dumps({"version": REGISTRY_SCHEMA_VERSION,
             "target": self.target.value, "output_key": canonical_path_key(self.output_dir),
-            "entries": entries}, ensure_ascii=False, indent=2))
+            "entries": entries}, ensure_ascii=False, indent=2), **options)
 
     @staticmethod
     def _valid_hash(value) -> bool:
@@ -275,7 +280,8 @@ class ConversionRegistry:
                         generation_policy: str = "", mode: str = "dev",
                         component_fingerprint: str | None = None,
                         exported_dependency_fingerprint: str | None = None,
-                        target_entry_hash: str | None = None):
+                        target_entry_hash: str | None = None,
+                        allow_requalify: bool = True):
         from ..artifacts import ArtifactProof, artifact_accepted
         from ..batch.freshness import FreshnessResult, SourceIdentity, load_extraction_record, validate_manifest
 
@@ -351,7 +357,7 @@ class ConversionRegistry:
         reasons = tuple(dict.fromkeys(reasons))
         if reasons:
             self.qualified_keys.discard(rec.path_key)
-        else:
+        elif allow_requalify:
             self.qualified_keys.add(rec.path_key)
         return FreshnessResult(True, not reasons, reasons, "registry_reused" if not reasons else "not_eligible")
 
@@ -460,7 +466,8 @@ class ConversionRegistry:
             raise
         return rec
 
-    def register_many(self, registrations: list[dict], *, component_members) -> list[ConvertedVI]:
+    def register_many(self, registrations: list[dict], *, component_members, context=None,
+                      component_effects=None) -> list[ConvertedVI]:
         """Publish one complete component in one atomic target-registry replacement.
 
         Artifact writes precede this barrier and may survive failure. They cannot
@@ -469,6 +476,9 @@ class ConversionRegistry:
         """
         from copy import copy
 
+        if getattr(self, "_component_commit_guard", None) is not None:
+            raise ValueError("component_commit_already_active")
+        epoch = context.scope.epoch() if context is not None else None
         expected = {canonical_path_key(path) for path in component_members}
         actual = [canonical_path_key(values["vi_path"]) for values in registrations]
         if not expected or set(actual) != expected or len(actual) != len(expected):
@@ -485,16 +495,94 @@ class ConversionRegistry:
         records = [staged.register(**values) for values in registrations]
         if any(record.candidate_only for record in records):
             raise ValueError("component_proof_incomplete")
+        if any(record.artifact.get("code_review", {}).get("blocked") is True for record in records):
+            raise ValueError("component_quality_blocked")
+        if component_effects is not None:
+            from ..sdk.component import ComponentEffects
+            if type(component_effects) is not ComponentEffects or component_effects.context is not context:
+                raise ValueError("component_effect_owner_mismatch")
+            component_effects.prepare(staged, records)
+        snapshots = [asdict(record) for record in records]
+        committed = False
+
+        @contextmanager
+        def guard():
+            nonlocal committed
+            with component_effects.guard() if component_effects is not None else nullcontext():
+                with self._component_admission(records, snapshots, context, epoch, component_effects):
+                    yield
+                    if component_effects is not None:
+                        component_effects.finish()
+                    committed = True
+
         previous = self._by_path, self._by_name_key, self.qualified_keys
         self._by_path, self._by_name_key, self.qualified_keys = (
             staged._by_path, staged._by_name_key, staged.qualified_keys,
         )
+        self._component_commit_guard = guard
         try:
             self.save()
-        except Exception:
-            self._by_path, self._by_name_key, self.qualified_keys = previous
+        except BaseException:
+            # Never regrant a qualification removed while the staged component
+            # was awaiting its final single-writer commit barrier.
+            if not committed:
+                previous[2].intersection_update(self.qualified_keys)
+                self._by_path, self._by_name_key, self.qualified_keys = previous
             raise
+        finally:
+            self._component_commit_guard = None
         return records
+
+    @contextmanager
+    def _component_admission(self, records, snapshots, context, epoch, effects):
+        def current():
+            if any(self.get_by_path(Path(record.vi_path)) is not record
+                   or asdict(record) != snapshot or record.path_key not in self.qualified_keys
+                   for record, snapshot in zip(records, snapshots)):
+                raise ValueError("component_admission_changed")
+        current()
+        for record in records:
+            decision = self.check_freshness(Path(record.vi_path), ir_hash=record.ir_hash,
+                interface_hash=record.interface_hash, semantic_hash=record.semantic_hash,
+                dep_keys=list(record.dep_hashes), dep_hashes=record.dep_hashes,
+                source_identity=record.source_identity, semantic_state=record.semantic_state,
+                generation_policy=record.generation_policy, mode=record.mode,
+                component_fingerprint=record.component_fingerprint,
+                exported_dependency_fingerprint=record.exported_dependency_fingerprint,
+                target_entry_hash=record.target_entry_hash, allow_requalify=False)
+            if not decision.eligible:
+                raise ValueError("component_final_freshness_rejected")
+        # No source reads under the cancellation lock. A later cancellation
+        # does not undo a completed registry/effect commit.
+        with context.ledger._lock if context is not None else nullcontext():
+            current()
+            if effects is not None:
+                effects.check_prepared()
+            if context is not None and not context.scope.accepts(epoch):
+                from ..application.context import AdmissionRejected
+                raise AdmissionRejected("Component scope no longer current")
+            yield
+
+    def reuse_component_effects(self, component_members, *, context, component_effects):
+        """Admit preparation effects against existing qualified component bytes.
+
+        Reuse does not rewrite a registry or grant qualification. It shares the
+        final admission barrier with a newly generated component.
+        """
+        from ..sdk.component import ComponentEffects
+        if type(component_effects) is not ComponentEffects or component_effects.context is not context:
+            raise ValueError("component_effect_owner_mismatch")
+        members = {canonical_path_key(path) for path in component_members}
+        records = [self.get_by_path(Path(path)) for path in sorted(members)]
+        if (not members or any(record is None or record.candidate_only
+                or record.artifact.get("code_review", {}).get("blocked") is True for record in records)):
+            raise ValueError("component_proof_incomplete")
+        snapshots = [asdict(record) for record in records]
+        epoch = context.scope.epoch()
+        component_effects.prepare(self, records)
+        with component_effects.guard(), self._component_admission(
+                records, snapshots, context, epoch, component_effects):
+            component_effects.finish()
 
     def lookup_many(self, vi_paths: list[Path]) -> list[ConvertedVI]:
         """按路径批量查询，去重保序。"""
@@ -513,3 +601,12 @@ class ConversionRegistry:
 
     def all_entries(self) -> list[ConvertedVI]:
         return list(self._by_path.values())
+
+
+# Observe only the inert ConvertedVI record; registry I/O is not cached.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_record
+
+_EMISSION_RECORD_NATIVE = _capture_emission_record({
+    "__name__": __name__, "ConvertedVI": ConvertedVI,
+})
+_EMISSION_RECORD_NATIVE = (globals(),) + _EMISSION_RECORD_NATIVE[1:]

@@ -116,3 +116,8 @@ class IrModule:
     dataflow_diagnostics: list[dict[str, str]] = field(default_factory=list)
     execution_outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
     panel_defaults: dict[str, Any] = field(default_factory=dict)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

@@ -65,7 +65,7 @@ class ArtifactProof:
                         failures.append("artifact_%s_missing" % role)
                 except (OSError, TypeError, ValueError):
                     failures.append("artifact_%s_missing" % role)
-        for stage in ("contract", "syntax", "lowering", "compile", "runtime", "behavior"):
+        for stage in ("contract", "code_review", "syntax", "lowering", "compile", "runtime", "behavior"):
             state = _state(data.get(stage))
             if state in ("failed", "error", "invalid", "failure"):
                 failures.append(stage + "_failed")
@@ -90,7 +90,7 @@ class ArtifactProof:
                 states = {}
                 readability["states"] = states
             states.update({key: deepcopy(data[key]) for key in
-                           ("syntax", "lowering", "compile", "runtime", "behavior") if key in data})
+                           ("code_review", "syntax", "lowering", "compile", "runtime", "behavior") if key in data})
             states["status"] = self.status.value
         return data
 

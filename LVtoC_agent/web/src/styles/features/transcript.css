@@ -1,0 +1,198 @@
+/* -- 记录区 -------------------------------------------------------------------- */
+
+.wb-transcript-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--wb-message-gap);
+  scrollbar-gutter: stable;
+}
+
+.wb-transcript-empty {
+  margin: auto;
+  color: var(--text-secondary);
+}
+
+.wb-message {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wb-message-role {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-1);
+}
+
+.wb-message[data-role="user"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.wb-message[data-role="user"] .wb-message-body {
+  width: fit-content;
+  min-width: 0;
+  max-width: 82%;
+  background: var(--surface-user-message);
+  border: 1px solid var(--border-user-message);
+  border-radius: 16px 16px 4px 16px;
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.wb-message-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  min-height: 32px;
+  color: var(--text-secondary);
+}
+.wb-message-actions button, .wb-message-quote header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: var(--space-1);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.wb-message-actions button:hover, .wb-message-quote header button:hover { background: var(--surface-hover); }
+.wb-message-feedback { font-size: 12px; }
+.wb-message-quote {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--focus-ring);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-2);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.wb-message-quote header { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; }
+.wb-message-quote header button { margin-left: auto; }
+.wb-message-quote p { white-space: pre-wrap; margin: var(--space-1) 0; }
+.wb-message-quote details { max-height: 180px; overflow-y: auto; }
+.wb-message-quote summary { cursor: pointer; }
+.wb-composer > .wb-message-quote { max-height: 200px; overflow-y: auto; margin: 0; flex-shrink: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .wb-message-actions button { opacity: .45; }
+  .wb-message:hover .wb-message-actions button, .wb-message:focus-within .wb-message-actions button { opacity: 1; }
+}
+@media (max-width: 480px) {
+  .wb-message[data-role="user"] .wb-message-body { max-width: 94%; }
+  .wb-message-actions button, .wb-message-quote header button { min-width: 40px; min-height: 40px; }
+}
+
+.wb-message[data-role="assistant"] .wb-message-body {
+  padding: 0;
+}
+
+.wb-active-run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.wb-reasoning {
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.wb-reasoning summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.wb-reasoning-body {
+  margin-top: var(--space-2);
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+}
+
+.wb-tool-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.wb-tool-row[data-status="completed"] {
+  color: var(--status-success);
+}
+
+.wb-tool-row[data-status="failed"] {
+  color: var(--status-error);
+}
+
+.wb-run-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--status-running);
+  font-size: 13px;
+}
+
+.wb-run-terminal {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  margin: 0;
+}
+
+.wb-run-terminal[data-status="failed"],
+.wb-run-terminal[data-status="interrupted"] {
+  color: var(--status-error);
+}
+
+.wb-run-terminal[data-status="canceled"] {
+  color: var(--status-warning);
+}
+
+.wb-artifact-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.wb-new-content-pill {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  cursor: pointer;
+  z-index: 5;
+}

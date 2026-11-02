@@ -1,0 +1,292 @@
+"""Offline desktop exe configuration and local startup failure contracts."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import runpy
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+# These contracts never start HTTP; dependency errors are part of the subject.
+
+from lv_trans.workbench import launcher as launcher_mod
+from lv_trans.workbench.locking import SingleInstanceLock
+
+
+@pytest.fixture(autouse=True)
+def isolated_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "profile"))
+
+
+def _quiet_runtime(monkeypatch):
+    monkeypatch.setattr("lv_trans.desktop_runtime.desktop_runtime_problem", lambda: "")
+    monkeypatch.setattr(launcher_mod, "web_runtime_problem", lambda: "")
+
+
+def _assets_dir(tmp_path):
+    path = tmp_path / "assets"
+    path.mkdir()
+    (path / "index.html").write_text("fixture", encoding="utf-8")
+    return path
+
+
+def _assert_launcher_released(launcher):
+    assert launcher.scheduler is None and launcher.server_thread is None
+    lock = SingleInstanceLock(launcher.data_dir / "workbench.lock")
+    assert lock.acquire()
+    lock.release()
+
+
+def test_launcher_places_tool_artifacts_in_user_data_dir(tmp_path, monkeypatch):
+    from lv_trans.workbench import production
+
+    _quiet_runtime(monkeypatch)
+    data_dir = tmp_path / "data"
+    observed = []
+    original = production.make_registry_factory
+
+    def capture_factory(**kwargs):
+        observed.append(kwargs["output_root"])
+        return original(**kwargs)
+
+    monkeypatch.setattr(production, "make_registry_factory", capture_factory)
+    launcher = launcher_mod.WorkbenchLauncher(
+        data_dir=data_dir,
+        assets_root=str(_assets_dir(tmp_path)),
+        dialog_runner=lambda _request: None,
+    )
+    monkeypatch.setattr(launcher, "_serve", lambda _session: launcher_mod.EXIT_OK)
+
+    assert launcher.start() == launcher_mod.EXIT_OK
+    assert observed == [data_dir / "artifacts"]
+    lock = SingleInstanceLock(data_dir / "workbench.lock")
+    assert lock.acquire()
+    lock.release()
+
+
+def test_frozen_assets_and_dependency_diagnostic_do_not_use_source_tree(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv(launcher_mod.ASSETS_ENV, raising=False)
+    candidates = launcher_mod._assets_candidates()
+    assert len(candidates) == 1 and candidates[0].name == "webassets"
+    monkeypatch.setattr(launcher_mod.importlib.util, "find_spec", lambda name: None)
+    assert "发行包" in launcher_mod.web_runtime_problem()
+    assert "pip install" not in launcher_mod.web_runtime_problem()
+    from lv_trans import desktop_runtime
+    monkeypatch.setattr(desktop_runtime.labview_bitness, "labview_com_bitness_problem", lambda: "")
+    monkeypatch.setattr(desktop_runtime, "missing_desktop_modules", lambda: ["pythoncom"])
+    assert "发行包" in desktop_runtime.desktop_runtime_problem()
+    assert "pip install" not in desktop_runtime.desktop_runtime_problem()
+
+
+@pytest.mark.parametrize("override", [None, "64"])
+@pytest.mark.parametrize("frozen", [False, True])
+def test_entry_bitness_preserves_source_default_and_explicit_selection(monkeypatch, override, frozen):
+    import struct
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    if override is None:
+        monkeypatch.delenv("LV_TRANS_LABVIEW_BITNESS", raising=False)
+    else:
+        monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", override)
+    observed = []
+    monkeypatch.setattr(launcher_mod, "main", lambda: observed.append(
+        launcher_mod.os.environ.get("LV_TRANS_LABVIEW_BITNESS")))
+    runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/run_desktop_agent.py"),
+                   run_name="__main__")
+    assert observed == [override or (str(struct.calcsize("P") * 8) if frozen else None)]
+
+
+def test_desktop_exe_plan_includes_runtime_resources_without_user_data(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    arguments = module["build_arguments"](tmp_path, tmp_path / "output" / "build")
+    data = [arguments[i + 1] for i, arg in enumerate(arguments) if arg == "--add-data"]
+    assert len(data) == 3
+    assert all(any(relative in value.replace("\\", "/") for value in data)
+               for relative in module["DATA_DIRECTORIES"])
+    assert "--onedir" in arguments and "--console" in arguments
+    hidden = [arguments[i + 1] for i, arg in enumerate(arguments) if arg == "--hidden-import"]
+    assert all(name in hidden for name in (
+        "pythoncom", "win32gui", "win32con", "win32com.shell.shell", "win32com.shell.shellcon"))
+    assert "--noconfirm" not in arguments
+    assert not any(name in " ".join(data) for name in ("config", "settings.json", "workbench.db", "sdk"))
+    output = module["prepare_output"](tmp_path, tmp_path / "output" / "build")
+    marker = output / "user-report.txt"
+    marker.write_text("retain", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        module["prepare_output"](tmp_path, output)
+    with pytest.raises(ValueError):
+        module["prepare_output"](tmp_path, tmp_path / "outside")
+    assert marker.read_text(encoding="utf-8") == "retain"
+
+
+def test_electron_backend_plan_uses_packaged_service_entry(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    arguments = module["build_arguments"](
+        tmp_path, tmp_path / "output" / "build", electron_backend=True
+    )
+    assert Path(arguments[0]).name == "run_electron_backend.py"
+    assert "--onedir" in arguments and "--console" in arguments
+    assert any("webassets" in value for value in arguments)
+
+
+def test_electron_stop_waits_for_active_run_then_exits(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    stop_requested = threading.Event()
+    stop_requested.set()
+    active = ["running-request"]
+    busy = []
+    picker_calls = []
+
+    def serve_picker_one(*, timeout_seconds):
+        picker_calls.append(timeout_seconds)
+        active.clear()
+        stop_requested.set()
+
+    engine = SimpleNamespace(closed=False, active_request_ids=lambda: tuple(active))
+    service = SimpleNamespace(engine=engine, serve_picker_one=serve_picker_one)
+    launcher = launcher_mod.WorkbenchLauncher(
+        stop_requested=stop_requested, stop_busy=lambda: busy.append(True)
+    )
+    launcher.service = service
+    launcher.server = SimpleNamespace(should_exit=False)
+    launcher.server_thread = SimpleNamespace(is_alive=lambda: True)
+
+    assert launcher._picker_loop() == launcher_mod.EXIT_OK
+    assert busy == [True]
+    assert picker_calls == [launcher_mod.PICKER_POLL_SECONDS]
+
+
+def test_desktop_exe_plan_only_does_not_import_bundler(tmp_path, monkeypatch):
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    root = tmp_path / "source"
+    for relative in ("scripts/run_desktop_agent.py", "lv_trans/workbench/webassets/index.html",
+                     "lv_trans/agent/resources/vi-inspection.txt",
+                     "lv_trans/extraction/schemas/vi_graph_v0_1.schema.json"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    monkeypatch.setitem(module["main"].__globals__, "ROOT", root)
+    monkeypatch.setitem(sys.modules, "PyInstaller", None)
+    output = root / "output" / "plan"
+    assert module["main"](["--out", str(output), "--plan-only"]) == 0
+    plan = json.loads((output / "plan.json").read_text(encoding="utf-8"))
+    assert plan["target_bitness"] == 64 and plan["status"] == "prepared_only"
+    assert plan["built"] is False and plan["installed_verified"] is False
+    assert not (output / "dist").exists()
+
+
+@pytest.mark.parametrize("layout", ["_internal", "legacy"])
+def test_desktop_bundle_receipt_requires_exe_and_packaged_resources(tmp_path, layout):
+    import hashlib
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    output = tmp_path / "build"
+    distribution = output / "dist" / "LVAgent"
+    data_root = distribution / "_internal" if layout == "_internal" else distribution
+    data_root.mkdir(parents=True)
+    with pytest.raises(ValueError, match="executable missing"):
+        module["verify_bundle"](output)
+    executable = distribution / "LVAgent.exe"
+    executable.write_bytes(b"fixture exe")
+    with pytest.raises(ValueError, match="resources missing"):
+        module["verify_bundle"](output)
+    for relative in module["REQUIRED_BUNDLE_FILES"]:
+        path = data_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    receipt = module["verify_bundle"](output)
+    assert receipt["status"] == "bundle_files_verified"
+    assert receipt["built"] is True and receipt["installed_verified"] is False
+    assert receipt["executable"] == "dist/LVAgent/LVAgent.exe"
+    assert receipt["executable_sha256"] == hashlib.sha256(b"fixture exe").hexdigest()
+    assert receipt["resources"] == list(module["REQUIRED_BUNDLE_FILES"])
+
+
+@pytest.mark.parametrize("failure", [OSError("database unavailable"), ValueError("invalid schema")])
+def test_migration_open_failure_preserves_history_and_releases_lock(tmp_path, monkeypatch, failure):
+    from lv_trans.workbench import store as store_mod
+    _quiet_runtime(monkeypatch)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    legacy = data_dir / "conversations.json"
+    legacy.write_bytes(b"original history")
+    database = data_dir / "workbench.db"
+    database.write_bytes(b"original database")
+    def fail_open(path):
+        assert path == database
+        raise failure
+    monkeypatch.setattr(store_mod, "WorkbenchStore", fail_open)
+    err = io.StringIO()
+    launcher = launcher_mod.WorkbenchLauncher(
+        data_dir=data_dir, assets_root=str(_assets_dir(tmp_path)), stderr=err)
+    assert launcher.start() == launcher_mod.EXIT_MIGRATION
+    assert "旧会话导入失败" in err.getvalue()
+    assert launcher.service is None and launcher.com_broker is None
+    assert legacy.read_bytes() == b"original history"
+    assert database.read_bytes() == b"original database"
+    _assert_launcher_released(launcher)
+
+
+@pytest.mark.parametrize("failure", [None, "serve", "close"])
+def test_windows_http_loop_is_thread_owned_and_reports_failures(monkeypatch, failure):
+    import asyncio
+    from types import SimpleNamespace
+    observed = []
+    class Loop:
+        def run_until_complete(self, operation):
+            observed.append(operation)
+            if operation == failure:
+                raise RuntimeError("HTTP failure")
+
+        def shutdown_asyncgens(self):
+            return "asyncgens"
+
+        def shutdown_default_executor(self):
+            return "executor"
+
+        def close(self):
+            observed.append("close")
+            if failure == "close":
+                raise ValueError("set_wakeup_fd only works in main thread")
+
+    loop = Loop()
+    policy = asyncio.get_event_loop_policy()
+    monkeypatch.setattr(launcher_mod.sys, "platform", "win32")
+    monkeypatch.setattr(asyncio, "SelectorEventLoop", lambda: loop)
+    monkeypatch.setattr(asyncio, "set_event_loop", lambda value: observed.append(value))
+    monkeypatch.setattr(asyncio, "all_tasks", lambda value: set())
+    sock = object()
+    def serve(*, sockets):
+        assert sockets == [sock]
+        return "serve"
+    server = SimpleNamespace(serve=serve, should_exit=False)
+    err = io.StringIO()
+    launcher = launcher_mod.WorkbenchLauncher(stderr=err)
+    launcher._run_http_server(server, sock)
+    assert observed == [loop, "serve", "asyncgens", "executor", None, "close"]
+    assert asyncio.get_event_loop_policy() is policy
+    assert launcher._cleanup_failed is (failure is not None)
+    assert server.should_exit is (failure is not None)
+    assert ("HTTP 服务线程失败" in err.getvalue()) is (failure is not None)
+
+
+def test_http_worker_system_exit_is_not_reported_as_success(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(launcher_mod.sys, "platform", "linux")
+    def failed_run(sockets):
+        raise SystemExit(1)
+    server = SimpleNamespace(run=failed_run, should_exit=False)
+    err = io.StringIO()
+    launcher = launcher_mod.WorkbenchLauncher(stderr=err)
+    launcher._run_http_server(server, object())
+    assert launcher._cleanup_failed and server.should_exit
+    assert "SystemExit: 1" in err.getvalue()

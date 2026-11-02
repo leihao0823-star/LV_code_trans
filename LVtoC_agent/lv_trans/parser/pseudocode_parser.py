@@ -487,3 +487,22 @@ class PseudocodeParser:
                 instance = str(op.attrs.get("instance_path", ""))
                 add(instance or str(op.attrs.get("callee_path", "")))
         return out
+
+
+# Native identities bound before consumers may replace their local aliases.
+_PURE_PARSE_METHODS = tuple(vars(PseudocodeParser).items())
+_PURE_PARSE_HELPERS = tuple((name, value) for name, value in list(globals().items())
+                            if callable(value) or isinstance(value, type(_SUBVI_RE)))
+
+_PURE_PARSE_CLASS = PseudocodeParser
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "PseudocodeParser": PseudocodeParser,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]
+
+_PURE_FACT_NATIVE = _capture_producer_records(globals())

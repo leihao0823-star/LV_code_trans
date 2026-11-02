@@ -8,12 +8,12 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "vitest run",
+    "test": "node --test tests/contracts/*.test.mjs && vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint src tests/spa vite.config.ts eslint.config.mjs",
-    "contracts:openapi": "cd .. && .venv\\Scripts\\python.exe -B -m lv_trans.workbench.api.export_schema --out web/openapi.workbench.json",
-    "contracts:generate": "npm run contracts:openapi && openapi-typescript openapi.workbench.json -o src/contracts/schema.d.ts",
-    "contracts:check": "npm run contracts:generate && git diff --exit-code -- src/contracts/schema.d.ts"
+    "lint": "eslint src tests/spa scripts tests/contracts vite.config.ts eslint.config.mjs",
+    "contracts:openapi": "node scripts/contracts.mjs openapi",
+    "contracts:generate": "node scripts/contracts.mjs generate",
+    "contracts:check": "node scripts/contracts.mjs check"
   },
   "dependencies": {
     "react": "19.2.6",

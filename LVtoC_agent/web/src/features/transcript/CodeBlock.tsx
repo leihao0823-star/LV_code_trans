@@ -11,6 +11,7 @@ import type { JSX } from "react";
 interface CodeBlockProps {
   code: string;
   language: string | undefined;
+  readCopyText?: () => Promise<string>;
 }
 
 type Highlighter = {
@@ -19,15 +20,23 @@ type Highlighter = {
 
 let highlighterPromise: Promise<Highlighter | null> | null = null;
 
+// Presentation work only: keep the original text and copy authorization intact.
+const MAX_HIGHLIGHT_CHARACTERS = 100_000;
+const MAX_HIGHLIGHT_LINES = 2_000;
+
+function canHighlight(code: string): boolean {
+  if (code.length > MAX_HIGHLIGHT_CHARACTERS) return false;
+  let lines = 1;
+  for (let index = 0; index < code.length; index += 1) {
+    if (code[index] === "\n" && ++lines > MAX_HIGHLIGHT_LINES) return false;
+  }
+  return true;
+}
+
 function loadHighlighter(): Promise<Highlighter | null> {
   if (highlighterPromise === null) {
-    highlighterPromise = import("shiki")
-      .then((shiki) =>
-        shiki.createHighlighter({
-          themes: ["github-light", "github-dark"],
-          langs: ["python", "c", "json", "markdown", "text"],
-        }),
-      )
+    highlighterPromise = import("./highlighter")
+      .then((module) => module.createCodeHighlighter())
       .catch(() => null);
   }
   return highlighterPromise;
@@ -40,7 +49,7 @@ function subscribeSystemTheme(callback: () => void): () => void {
 }
 const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
 
-export function CodeBlock({ code, language }: CodeBlockProps): JSX.Element {
+export function CodeBlock({ code, language, readCopyText }: CodeBlockProps): JSX.Element {
   const preference = useUiStore((state) => state.theme);
   const dark = useSyncExternalStore(subscribeSystemTheme, systemDark, () => false);
   const theme = (preference === "system" ? dark : preference === "dark") ? "github-dark" : "github-light";
@@ -53,15 +62,17 @@ export function CodeBlock({ code, language }: CodeBlockProps): JSX.Element {
       return;
     }
     try {
-      await navigator.clipboard.writeText(code);
+      const current = readCopyText ? await readCopyText() : code;
+      await navigator.clipboard.writeText(current);
       setFeedback({ code, status: "已复制" });
     } catch {
-      setFeedback({ code, status: "复制失败，请手动选择" });
+      setFeedback({ code, status: readCopyText ? "核验或复制失败，请重试" : "复制失败，请手动选择" });
     }
   };
   const html = highlight?.code === code && highlight.language === language && highlight.theme === theme ? highlight.html : null;
 
   useEffect(() => {
+    if (!canHighlight(code)) return;
     let alive = true;
     const lang = normalizeLanguage(language);
     void loadHighlighter().then((highlighter) => {

@@ -112,3 +112,7 @@ def _changed_lines(before: str, after: str) -> int:
     shared = min(len(before_lines), len(after_lines))
     changed = sum(1 for index in range(shared) if before_lines[index] != after_lines[index])
     return changed + abs(len(before_lines) - len(after_lines))
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_ai_reentry
+_AI_REENTRY_NATIVE = _capture_ai_reentry(globals())

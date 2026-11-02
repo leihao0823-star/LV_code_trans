@@ -4,3 +4,12 @@ Source_code
 
 # Personal Claude Code permission settings.
 .claude/settings.local.json
+
+# Isolated 64-bit desktop runtime verification environment.
+.venv-http-x64-20261031/
+
+# Published desktop binaries are local build artifacts.
+dist/
+
+# Local Vitest run cache.
+.vite/

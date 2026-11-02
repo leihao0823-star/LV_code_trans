@@ -16,8 +16,8 @@ from typing import Any, Iterable, Mapping, Tuple
 REGISTRY_SCHEMA_VERSION = 5
 IR_VERSION = 3
 SEMANTIC_VERSION = 1
-# Epoch 9 adds Python I32 wraparound and typed, snake-case local naming.
-GENERATOR_VERSION = 9
+# Epoch 10 binds legacy scalar C calls to their candidate output-pointer declaration.
+GENERATOR_VERSION = 10
 TYPE_SYSTEM_VERSION = 2
 COMPAT_VERSION = 1
 

@@ -12,16 +12,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from ..artifacts import ArtifactProof
+from ..agent.tool_definitions import TOOL_DEFINITIONS
+from ..agent.tool_results import decode_tool_result
 
-INSPECT_TOOLS = frozenset({"inspect_vi", "inspect_vi_batch", "inspect_vi_folder"})
-CONVERT_TOOLS = frozenset({"convert_vi", "convert_vi_batch", "convert_vi_folder"})
+INSPECT_TOOLS = frozenset(item.name for item in TOOL_DEFINITIONS if item.artifact_role == "inspect")
+CONVERT_TOOLS = frozenset(item.name for item in TOOL_DEFINITIONS if item.artifact_role == "convert")
 TRUSTED_TOOLS = INSPECT_TOOLS | CONVERT_TOOLS
 _PROOF_STATES = frozenset({
     "passed", "failed", "not_run", "not_verified", "succeeded", "degraded",
     "success", "unknown", "not_required", "skipped", "not_configured",
     "ok", "complete", "error", "invalid", "failure", "partial", "unsupported",
 })
-_TARGET_STATES = frozenset({"succeeded", "degraded", "not_verified", "failed"})
 
 
 def _mapping(value: Any) -> Dict[str, Any]:
@@ -39,7 +40,7 @@ def proof_summary(value: Any) -> Dict[str, Any]:
     summary: Dict[str, Any] = {}
     if isinstance(value.get("generated"), bool):
         summary["generated"] = value["generated"]
-    for stage in ("status", "contract", "lowering", "syntax", "compile", "runtime", "behavior"):
+    for stage in ("status", "contract", "code_review", "lowering", "syntax", "compile", "runtime", "behavior"):
         state = value.get(stage)
         # The real pipeline contract is {status, ...}; retain only its scalar
         # status, never diagnostics/reasons/paths from that structured evidence.
@@ -53,53 +54,8 @@ def proof_summary(value: Any) -> Dict[str, Any]:
 
 
 def normalize_tool_status(name: str, result: Any) -> str:
-    """No error is not success; only explicit operation/target facts qualify."""
-
-    value = _mapping(result)
-    if value.get("canceled") is True:
-        return "canceled"
-    if value.get("error") or value.get("errors") or value.get("ok") is False:
-        return "failed"
-    if name == "read_vi_section":
-        total = value.get("total_chars")
-        return "succeeded" if type(total) is int and total > 0 else "failed"
-    if value.get("ok") is not True:
-        return "failed"
-    if any(type(value.get(key)) is int and value[key] > 0
-           for key in ("failed", "parse_failed")):
-        return "failed"
-    degraded = value.get("degraded") is True
-    if name in CONVERT_TOOLS:
-        target = value.get("target")
-        if target not in ("python", "c"):
-            return "failed"
-        members = _items(value.get("dependency_results")) or _items(value.get("results"))
-        # Batch envelopes have no root artifact; each returned member has its own.
-        if "requested_artifact" in value or "requested_target_status" in value or not members:
-            members = [value] + members
-        for member in members:
-            if member.get("canceled") is True:
-                return "canceled"
-            if (member.get("ok") is not True or member.get("errors") or member.get("error")
-                    or member.get("target", target) != target):
-                return "failed"
-            artifact = _mapping(member.get("requested_artifact"))
-            status = member.get("requested_target_status", artifact.get("status"))
-            proof = ArtifactProof.from_dict(target, artifact, check_files=False)
-            if status == "failed" or artifact.get("status") == "failed" or proof.status.value == "failed":
-                return "failed"
-            if status not in _TARGET_STATES or status in {"degraded", "not_verified"}:
-                degraded = True
-            degraded = (degraded or member.get("degraded") is True
-                        or proof.status.value != "succeeded")
-    else:
-        for member in _items(value.get("results")):
-            if member.get("canceled") is True:
-                return "canceled"
-            if member.get("ok") is not True or member.get("errors") or member.get("error"):
-                return "failed"
-            degraded = degraded or member.get("degraded") is True
-    return "degraded" if degraded else "succeeded"
+    """Shared operation interpretation; no execution or publication rights."""
+    return decode_tool_result(name, result).operation_status
 
 
 @dataclass(frozen=True)
@@ -135,6 +91,8 @@ def adapt_tool_result(name: str, result: Any, *, output_root: str, target: str =
         return TrustedToolResult(name, output_root, "failed", ())
 
     def add(path: Any, kind: str, language: str = "", proof: Any = None) -> None:
+        if kind == "code" and proof_summary(proof).get("code_review") not in ("passed", "degraded"):
+            return
         if not isinstance(path, str) or not path or not Path(path).is_absolute():
             return
         suffix = Path(path).suffix.lower()

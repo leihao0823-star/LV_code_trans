@@ -223,3 +223,16 @@ def _infer_mode(blob: str) -> str | None:
     if re.search(r"dfig|pmsg|mmc|pll|svpwm", blob):
         return "function"
     return None
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_rule_native
+
+_NATIVE_ANALYZE_RULES = analyze_rules
+_RULE_RE_BINDINGS = tuple(
+    (name, vars(re)[name], getattr(vars(re)[name], "__code__", None),
+     getattr(vars(re)[name], "__defaults__", None),
+     getattr(vars(re)[name], "__kwdefaults__", None))
+    for name in ("findall", "finditer", "search", "sub", "_compile")
+)
+_RULE_RE_FLAGS = (re.I, re.IGNORECASE)
+_RULE_NATIVE = _capture_rule_native(globals())

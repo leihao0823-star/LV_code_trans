@@ -14,13 +14,15 @@ from ..ai.semantic_adapter import make_ai_semantic_fn
 from ..ai.service import resolve_ai_runtime
 from ..artifacts import reduce_artifact, artifact_accepted, claim_artifact_paths
 from ..common.atomic import atomic_write_text
+from ..application.materials import _producer_call, _producer_artifact, _producer_locator, _producer_extraction_source
 from .freshness import (SourceIdentity, make_extraction_record, validate_extraction_record,
                         ai_policy_identity, member_facts, component_identity, resolve_source_dependencies)
 from ..bridge.agent import ConversionTask, LvTransAgent, TargetLanguage
 from ..bridge.extract_guard import check_after_extract, check_before_extract
 from ..common.exceptions import ExtractError, ExtractErrorCode
 from ..capability.strategy import ConversionStrategy, PipelineStage, build_vi_plan
-from ..codegen import generate_from_ir
+from ..codegen import (generate_from_ir, _NATIVE_GENERATE_FROM_IR,
+                       _NATIVE_GENERATE_FROM_IR_CODE)
 from ..compat import normalize_advisor_output, parse_raw_output
 from ..graph.call_graph import parse_call_graph, resolve_callees
 from ..graph.dependency import (
@@ -31,10 +33,13 @@ from ..graph.dependency import (
     topological_layers,
 )
 from ..graph.discovery import discover_vis
+from ..graph.plan import NodeKey, PlanIssue, plan_and_classify_dependency_graph
 from ..graph.interface_parser import parse_interface
 from ..ir.serialize import compute_ir_hash, module_to_dict
 from ..registry import ConversionRegistry, hashing
 from ..semantic.document import build_semantic_document, save_semantic_json
+from ..semantic.document import (_NATIVE_BUILD_SEMANTIC_DOCUMENT,
+                                 _NATIVE_BUILD_SEMANTIC_DOCUMENT_CODE)
 from ..semantic.merge import apply_semantic_to_ir
 from ..conversion_config import ConversionConfig
 from ..conversion_record import ConversionRecordBook
@@ -61,6 +66,9 @@ from ..validation.runner import noop_code_runner, run_golden_for_vi
 from .metrics import MetricsCollector
 from .retry import with_retry
 from .state import BatchState, BatchStateStore, TaskStatus
+from ..application.ports import ConversionApplicationConsumer
+from ..composition.conversion import compose_conversion, project_batch_outcome
+from ..contracts.errors import InternalContractError
 
 
 @dataclass
@@ -108,6 +116,7 @@ class BatchResult:
     agent_report_file: str = ""
     items: list[BatchItemResult] = field(default_factory=list)
     failure_reasons: dict[str, int] = field(default_factory=dict)
+    validation_preflight: dict | None = None
 
     def record_failure(self, reason: str) -> None:
         """截断原因键，避免报告里出现超长唯一字符串。"""
@@ -126,7 +135,7 @@ class BatchResult:
             return 0
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             "root": self.root,
             "target": self.target,
             "total": self.total,
@@ -144,9 +153,12 @@ class BatchResult:
             "failure_reasons": self.failure_reasons,
             "items": [item.__dict__ for item in self.items],
         }
+        if self.validation_preflight is not None:
+            result["validation_preflight"] = self.validation_preflight
+        return result
 
 
-class BatchConverter:
+class BatchConverter(ConversionApplicationConsumer):
     """
     目录级批量转换入口。
 
@@ -165,7 +177,13 @@ class BatchConverter:
         run_golden: bool = False,
         config: ConversionConfig | None = None,
         ai_runtime=None,
+        validation_suites=None,
     ):
+        self._validation_suites = None
+        if validation_suites is not None:
+            from ..validation.admission import freeze_suites
+            self._validation_suites = freeze_suites(validation_suites)
+        self._validation_observations = {}
         self.config = config
         self.agent = agent or LvTransAgent()
         # config 优先：CLI/JSON 统一入口，避免散落参数与配置不一致
@@ -175,14 +193,82 @@ class BatchConverter:
         self.run_golden = run_golden if config is None else config.run_golden
         if config is not None and config.use_ai is False:
             use_ai = False
-        self.ai_runtime = ai_runtime or resolve_ai_runtime(use_ai=use_ai)
+        self._application = compose_conversion(host_factories={'agent': lambda: self.agent},
+                                              ai_runtime=ai_runtime, use_ai=use_ai)
+        self.ai_runtime = self._application.model_runtime
         self.ai_client = self.ai_runtime.client
         self.use_ai = self.ai_runtime.effective
         self._ai_fn = make_ai_semantic_fn(self.ai_client) if self.use_ai else None
         self.mode = config.mode if config is not None else ConversionMode.DEV
         self.metrics = MetricsCollector()
 
-    def convert_folder(
+    def bind_conversion_application(self, application):
+        if application.model_runtime is not self.ai_runtime:
+            raise ValueError('Conversion application must use the captured model runtime')
+        self._application = application
+
+    def convert_folder(self, folder, target, output_dir, *, recursive=True,
+                       skip_path_keys=None, order_paths=None):
+        service = self._application.publication_service
+        if service is not None:
+            from ..delivery.publication import PublicationError
+            if self.run_golden:
+                raise PublicationError('legacy_host_execution_forbidden')
+            output_dir = service.candidate_directory(output_dir, 'batch')
+        try:
+            return self._application.run('directory', (folder,), (target,),
+                {'target': target, 'output_dir': output_dir, 'recursive': recursive,
+                 'force': self.force, 'resume': self.resume, 'max_retries': self.max_retries,
+                 'use_ai': self.use_ai, 'run_golden': self.run_golden, 'mode': self.mode},
+                lambda targets: self._convert_folder_legacy(folder, targets[0], output_dir,
+                    recursive=recursive, skip_path_keys=skip_path_keys, order_paths=order_paths),
+                projector=self._project_result)
+        finally:
+            self._validation_observations.clear()
+
+    @staticmethod
+    def _project_result(request, value, stage_results, descendants=()):
+        if not isinstance(value, BatchResult):
+            raise InternalContractError('Expected BatchResult')
+        return project_batch_outcome(request, value, stage_results, descendants)
+
+    def _stage_retry(self, stage, callback, **kwargs):
+        return with_retry(lambda: self._application.attempt(stage, callback), **kwargs)
+
+    def stage_retry_materials(self, vi_path, recipe, *, max_bytes, max_attempts):
+        """Capture one selected producer; retries remain detached SCC candidates."""
+        from .stage_retry import BatchStageRetry
+        return BatchStageRetry(self, vi_path, recipe, max_bytes=max_bytes, max_attempts=max_attempts)
+
+    def _material_recipe(self, vi_path, recipe, registry, target, inputs, callback):
+        retry = getattr(self, '_batch_stage_retry', None)
+        if retry is None:
+            from ..application.stage_selection import current_selection
+            selection = current_selection()
+            if selection is not None:
+                with selection.capture_batch(self, vi_path, recipe):
+                    return self._material_recipe(vi_path, recipe, registry, target, inputs, callback)
+        if retry is None or not retry.selected(vi_path, recipe):
+            return callback()
+        retry.capture_material(self._current_sdk, registry, target, inputs())
+        try:
+            value = callback()
+        except BaseException as error:
+            retry.failed(self._current_sdk)
+            recovered = retry.recover_failure(error)
+            if recovered is not None:
+                return recovered['value']
+            raise
+        if (recipe == 'quality.post-codegen' and value.blocked
+                and getattr(retry, '_on_failure', None) is not None):
+            retry.failed(self._current_sdk)
+            recovered = retry.recover_failure(RuntimeError('quality_stage_blocked'))
+            if recovered is not None:
+                return recovered['value']
+        retry.succeeded()
+        return value
+
+    def _convert_folder_legacy(
         self,
         folder: Path,
         target: TargetLanguage,
@@ -202,6 +288,7 @@ class BatchConverter:
         order_paths:
             Same-layer preference only. Dependencies always precede callers.
         """
+        self._validation_observations.clear()
         folder = folder.resolve()
         output_dir = output_dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -266,7 +353,7 @@ class BatchConverter:
 
             try:
                 self._source_identities[path_key] = SourceIdentity.capture(vi_path).to_dict()
-                extract = with_retry(
+                extract = self._stage_retry('extract',
                     lambda: self._extract_one(vi_path, target, output_dir, registry),
                     max_attempts=self.max_retries,
                     on_retry=lambda n, e: self._on_retry(n, e),
@@ -316,18 +403,32 @@ class BatchConverter:
         parsed_dependencies = {str(Path(value.vi_path)).lower(): value.dependencies for value in parse_results}
         self._dependencies = {}
         for key in index.by_path:
-            references = set(parse_call_graph(subvi_by_path.get(key, "")).callee_paths)
+            references = set(self._application.facts_access.subvi_references(
+                str(index.by_path[key]), subvi_by_path.get(key, ""), parse_call_graph).callee_paths)
             references.update(parsed_dependencies.get(key, []))
             paths, unresolved = resolve_source_dependencies(references, index.by_path.values())
             self._dependencies[key] = paths, unresolved
             graph.edges[key] = [str(path).lower() for path in paths if str(path).lower() in index.by_path]
-        scc_groups = find_scc_groups(graph, index, pseudo_by_path)
+        node_keys = {key: NodeKey(key, "batch:" + str(index.root).lower())
+                     for key in index.by_path}
+        frontier = []
+        for key, (paths, unresolved) in self._dependencies.items():
+            node = node_keys[key]
+            if key not in pseudo_by_path:
+                frontier.append(PlanIssue(node, key, "extraction_unavailable"))
+            frontier.extend(PlanIssue(node, reference, "unresolved_dependency")
+                            for reference in unresolved)
+            frontier.extend(PlanIssue(node, str(path), "out_of_index_dependency")
+                            for path in paths if str(path).lower() not in node_keys)
+        dependency_plan, scc_groups = plan_and_classify_dependency_graph(
+            graph, index, node_keys, roots=list(node_keys.values()),
+            frontier=frontier, pseudo_by_path=pseudo_by_path)
         scc_map = {str(p).lower(): g.group_id for g in scc_groups for p in g.vi_paths}
         preference = {str(Path(p).resolve()).lower(): n for n, p in enumerate(order_paths or [])}
         group_by_id = {group.group_id: group for group in scc_groups}
         ordered_groups = []
-        for layer in topological_layers(graph, index, scc_groups):
-            ids = {scc_map[str(path).lower()] for path in layer}
+        for layer in dependency_plan.layers:
+            ids = {scc_map[node.locator] for node in layer}
             ordered_groups.extend(sorted(ids, key=lambda gid: (
                 min(preference.get(str(p).lower(), len(preference)) for p in group_by_id[gid].vi_paths),
                 sorted(str(p).lower() for p in group_by_id[gid].vi_paths),
@@ -336,6 +437,8 @@ class BatchConverter:
         from ..registry.sdk_bridge import sdk_from_registry
         from ..pipeline.subvi_cache import register_subvi_from_info
         self._current_sdk = sdk_from_registry(registry)
+        if self._application.publication_service is not None:
+            self._current_sdk = self._application.publication_service.private_sdk(self._current_sdk)
         for key in sorted(subvi_by_path):
             register_subvi_from_info(self._current_sdk, str(index.by_path[key]), subvi_by_path[key])
 
@@ -345,13 +448,26 @@ class BatchConverter:
 
         # —— Phase 2: current facts → whole-component decision → publication ——
         exports, qualified = {}, {}
-        ai_identity = ai_policy_identity(self.ai_runtime)
+        self._quality_config = CodeQualityGateConfig.from_env()
+        ai_identity = ai_policy_identity(self.ai_runtime, quality_gate=self._quality_config)
         ai_identity["llm_codegen"] = bool(self.use_ai)
         ai_identity["run_golden"] = bool(self.run_golden)
-        self._quality_config = CodeQualityGateConfig.from_env()
         # Review policy is separate from proof; old entries must be reviewed again.
         ai_identity["strict_review"] = self._quality_config.strict_review
-        for gid in ordered_groups:
+        component_groups = {
+            frozenset(node_keys[str(path).lower()] for path in group.vi_paths): group.group_id
+            for group in scc_groups
+        }
+        execution_order = tuple(
+            tuple(node_keys[str(path).lower()] for path in group_by_id[gid].vi_paths)
+            for gid in ordered_groups
+        )
+
+        self._committed_sdk = self._current_sdk
+        self._active_component = None
+
+        def convert_component_work(component, effects):
+            gid = component_groups[frozenset(component.members)]
             members = sorted(group_by_id[gid].vi_paths, key=lambda p: str(p).lower())
             keys = {str(path).lower() for path in members}
             preparation_errors = {}
@@ -403,7 +519,7 @@ class BatchConverter:
                     source_identity=self._source_identities[key], generation_policy="batch_codegen",
                     mode=self.mode.value, **context,
                 )
-            reuse = (not self.force and complete and deps_ready
+            reuse = (self._application.source_text_profile is None and not self.force and complete and deps_ready
                      and all(not self._prepared[key]["unresolved"] for key in intrinsic)
                      and all(decision.eligible for decision in decisions.values()))
             component_items = []
@@ -424,6 +540,11 @@ class BatchConverter:
                             message="component preparation incomplete; generation/publication withheld")
                     elif reuse:
                         rec = registry.get_by_path(vi_path)
+                        if self._validation_suites is not None:
+                            from ..validation.admission import observe_manifest
+                            self._validation_observations[key] = observe_manifest(
+                                str(vi_path), target.value, vi_to_function_name(vi_path, target),
+                                rec.manifest, interface_hash=self._prepared[key]["interface_hash"])
                         item = BatchItemResult(vi_path=str(vi_path), status=TaskStatus.REUSED.value,
                             source_file=rec.source_file, header_file=rec.header_file or "",
                             artifact=rec.artifact, producer="reused", message="validated component reuse")
@@ -459,11 +580,16 @@ class BatchConverter:
                 item.status in {TaskStatus.SUCCESS.value, TaskStatus.DEGRADED.value, TaskStatus.REUSED.value}
                 and artifact_accepted(item.artifact.get("status", "failed"), self.mode)
                 for item in component_items)
-            if component_ok and not reuse:
+            if component_ok:
                 try:
-                    registrations = [self._publication_facts(item, target, output_dir, subvi_by_path, scc_map)
-                                     for item in component_items]
-                    registry.register_many(registrations, component_members=keys)
+                    if reuse:
+                        registry.reuse_component_effects(keys, context=self._application.context,
+                                                         component_effects=effects)
+                    else:
+                        registrations = [self._publication_facts(item, target, output_dir, subvi_by_path, scc_map)
+                                         for item in component_items]
+                        registry.register_many(registrations, component_members=keys,
+                                               context=self._application.context, component_effects=effects)
                 except Exception as exc:
                     component_ok = False
                     for item in component_items:
@@ -480,6 +606,24 @@ class BatchConverter:
                     source_file=item.source_file, artifact=item.artifact, producer=item.producer,
                     **(generation_context if component_ok else {}))
                 state_store.save(batch_state)
+
+        def convert_component(component):
+            from ..sdk.component import ComponentEffects
+            gid = component_groups[frozenset(component.members)]
+            effects = ComponentEffects(self._committed_sdk, self._application.context,
+                                       group_by_id[gid].vi_paths)
+            self._active_component = effects
+            self._current_sdk = effects.working
+            try:
+                return convert_component_work(component, effects)
+            finally:
+                self._active_component = None
+                # Keep the final detached working reference for the existing
+                # manual stage-retry API. The next component uses committed SDK.
+                effects.close()
+
+        self._application.execute_dependency_plan(
+            dependency_plan, convert_component, order=execution_order)
 
         self._write_capability_plans(plans, cache_dir(output_dir) / "capability_strategy.json")
         self._finalize(output_dir, result, batch_state, state_store, target, str(folder), registry)
@@ -541,32 +685,49 @@ class BatchConverter:
         dep_paths, unresolved = self._dependencies[path_key]
         dep_keys = [str(d).lower() for d in dep_paths]
 
+        from ..ir.source_ledger import active_profile, check_frontend, check_normalization
+        check_frontend(pseudo)
         raw = parse_raw_output(vi_path, pseudo, subvi_info)
-        internal = normalize_advisor_output(raw)
+        internal = self._application.facts_access.normalize(raw, normalize_advisor_output)
+        check_normalization(pseudo, internal.pseudo)
+        if active_profile() is not None:
+            from dataclasses import replace
+            internal = replace(internal, pseudo=pseudo)
 
         use_semantic = PipelineStage.SEMANTIC.value in plan.pipeline
         semantic_doc = None
         if use_semantic:
-            semantic_doc = with_retry(
-                lambda: build_semantic_document(internal, ai_fn=self._ai_fn),
+            semantic_doc = self._material_recipe(vi_path, 'batch.semantic-document', registry, target,
+                lambda: dict(internal=internal, plan=plan), lambda: self._stage_retry('semantic',
+                lambda: _producer_call("batch.semantic-document",
+                    lambda: build_semantic_document(internal, ai_fn=self._ai_fn,
+                        **({"facts_access": self._application.facts_access}
+                           if build_semantic_document is _NATIVE_BUILD_SEMANTIC_DOCUMENT
+                           and build_semantic_document.__code__ is _NATIVE_BUILD_SEMANTIC_DOCUMENT_CODE else {})),
+                    lambda: dict(internal=internal, ai_configured=self._ai_fn is not None,
+                                 plan=plan)),
                 max_attempts=self.max_retries if self.use_ai else 1,
                 on_retry=lambda n, e: self._on_retry(n, e),
-            )
+            ))
             save_semantic_json(semantic_doc, semantic_dir(output_dir) / f"{internal_artifact_key(vi_path)}.semantic.json")
 
         strategy = scc_strategy_for_vi(path_key, scc_groups)
-        from ..pipeline.ir_stage import build_module_from_pseudo
+        from ..pipeline.ir_stage import _NATIVE_BUILD_MODULE, build_module_from_pseudo
         from ..registry.sdk_bridge import sdk_from_registry
 
         # Interfaces come from this run's complete extraction, not stale entries.
         sdk = self._current_sdk
-        module = build_module_from_pseudo(
+        module = self._material_recipe(vi_path, 'batch.ir', registry, target,
+            lambda: dict(pseudo=internal.pseudo, subvi_info=internal.subvi_info, strategy=strategy),
+            lambda: build_module_from_pseudo(
             vi_path,
             internal.pseudo,
             internal.subvi_info,
             sdk,
             scc_strategy=strategy,
-        )
+            **({'facts_access': self._application.facts_access}
+               if build_module_from_pseudo is _NATIVE_BUILD_MODULE else {}),
+        ))
         module.capability_strategy = plan.strategy.value
         sources = getattr(self, "_extract_sources", {})
         module.extraction_source = sources.get(path_key, "vi_advisor")
@@ -622,19 +783,22 @@ class BatchConverter:
         lowering_report = None
 
         def _generate():
-            nonlocal quality_report, lowering_report
-            source_content, header_content, quality_report, lowering_report = generate_from_ir(
+            codegen_facts = ({"facts_access": self._application.facts_access}
+                             if generate_from_ir is _NATIVE_GENERATE_FROM_IR
+                             and generate_from_ir.__code__ is _NATIVE_GENERATE_FROM_IR_CODE else {})
+            return generate_from_ir(
                 module, subvis, target,
-                use_llm=self.use_ai, ai_client=self.ai_client, sdk=sdk,
+                use_llm=self.use_ai, ai_client=self.ai_client, sdk=sdk, **codegen_facts,
             )
-            return source_content, header_content
 
-        source_content, header_content = with_retry(
+        source_content, header_content, quality_report, lowering_report = self._material_recipe(vi_path, 'codegen.request', registry, target,
+            lambda: dict(module=module, subvis=subvis, target=target),
+            lambda: self._stage_retry('codegen',
             _generate,
             max_attempts=self.max_retries,
             on_retry=lambda n, e: self._on_retry(n, e),
-        )
-        quality_gate = run_code_quality_gate(
+        ))
+        quality_arguments = dict(
             vi_name=vi_path.stem,
             vi_path=vi_path,
             target=target.value,
@@ -652,11 +816,15 @@ class BatchConverter:
             },
             quality_report=quality_report or {},
             lowering_report=lowering_report,
-            ai_client=self.ai_client,
-            ai_runtime=self.ai_runtime,
             config=self._quality_config,
         )
+        quality_gate = self._material_recipe(vi_path, 'quality.post-codegen', registry, target,
+            lambda: dict(quality_arguments, vi_path=str(vi_path), output_dir=str(output_dir)),
+            lambda: run_code_quality_gate(**quality_arguments, ai_client=self.ai_client,
+                ai_runtime=self.ai_runtime, stage_attempt=self._application.attempt))
         source_content = quality_gate.source
+        from ..ir.source_ledger import check_result
+        check_result(module, quality_report, source_content, header_content)
         if quality_report:
             quality_report["code_agents"] = {
                 "report_file": quality_gate.report_file,
@@ -672,9 +840,25 @@ class BatchConverter:
                 lowering_report,
                 lowering_dir(output_dir) / f"{internal_artifact_key(vi_path)}.lowering.json",
             )
+        _producer_artifact("batch.artifact", lambda: dict(
+            vi_path=_producer_locator(vi_path), target=target, source=source_content,
+            header=header_content, quality_report=quality_report, lowering=lowering_report,
+            quality_gate=quality_gate, output_dir=_producer_locator(lang_dir),
+            extraction_source=_producer_extraction_source(module), plan=plan,
+        ))
         source_file, header_file = self._write_sources(
             vi_path, target, lang_dir, source_content, header_content,
         )
+        if getattr(module, '_source_text_profile', None) is not None:
+            facts['source_ledger_artifact'] = (quality_report, source_content, header_content,
+                                              source_file, header_file)
+            self._check_source_ledger_artifact(facts)
+        if self._validation_suites is not None:
+            from ..validation.admission import observe_generated
+            self._validation_observations[path_key] = observe_generated(
+                str(vi_path), target.value, vi_to_function_name(vi_path, target),
+                source_file.name, source_content, header_name=header_file.name if header_file else "",
+                header=header_content or "", interface_hash=interface_hash)
 
         golden_passed: bool | None = None
         status = TaskStatus.SUCCESS.value
@@ -709,7 +893,7 @@ class BatchConverter:
 
         if self.run_golden and status != TaskStatus.FAILED.value:
             try:
-                golden_result = with_retry(
+                golden_result = self._stage_retry('golden',
                     lambda: run_golden_for_vi(
                         GoldenCase(vi_path=str(vi_path), inputs={}, expected_outputs={}),
                         run_code_fn=noop_code_runner,
@@ -765,6 +949,13 @@ class BatchConverter:
             elif status == TaskStatus.SUCCESS.value and artifact["status"] != "succeeded":
                 status = TaskStatus.DEGRADED.value
         facts["ir_file"] = str(ir_path)
+        self._check_source_ledger_artifact(facts)
+        if self._application.publication_service is not None:
+            self._application.capture_generated_bundle(
+                vi_path, (target,),
+                source_content if target is TargetLanguage.PYTHON else None,
+                source_content if target is TargetLanguage.C else None,
+                header_content, status == TaskStatus.FAILED.value)
 
         return BatchItemResult(
             vi_path=str(vi_path),
@@ -784,6 +975,17 @@ class BatchConverter:
             producer="failed" if status == TaskStatus.FAILED.value else "generated",
         )
 
+    @staticmethod
+    def _check_source_ledger_artifact(facts):
+        from ..ir.source_ledger import SourceLedgerError, check_result
+        artifact = facts.get('source_ledger_artifact')
+        if artifact is not None:
+            quality, source, header, path, header_path = artifact
+            if path.read_bytes() != source.encode('utf-8') or (
+                    header_path is not None and header_path.read_bytes() != header.encode('utf-8')):
+                raise SourceLedgerError('generated file bytes changed before final recording')
+            check_result(facts['module'], quality, source, header)
+
     def _write_artifact_report(self, item, target, output_dir):
         vi_path = Path(item.vi_path)
         report = ensure_reports_dir(output_dir) / "artifacts" / "{}.{}.json".format(internal_artifact_key(vi_path), target.value)
@@ -797,6 +999,7 @@ class BatchConverter:
         vi_path = Path(item.vi_path)
         key = str(vi_path).lower()
         facts = self._prepared[key]
+        self._check_source_ledger_artifact(facts)
         report = Path(item.artifact["report_file"])
         manifest = build_manifest(target.value, item.source_file,
             item.header_file or None, ir=facts["ir_file"], report=report,
@@ -906,6 +1109,12 @@ class BatchConverter:
         reg = registry or ConversionRegistry(output_dir, target)
         for item in result.items:
             self._enrich_item(item, Path(item.vi_path), target, reg)
+        if self._validation_suites is not None:
+            from ..validation.admission import CandidateObservation, batch_preflight
+            observations = [self._validation_observations.get(str(item.vi_path).lower(),
+                CandidateObservation(item.vi_path, target.value, item.function_name))
+                for item in result.items]
+            result.validation_preflight = batch_preflight(self._validation_suites, observations)
         self._save_conversion_records(output_dir, target, root, result.items)
         self._save_run_config(output_dir, target, root)
         m = self.metrics.metrics
@@ -950,7 +1159,7 @@ class BatchConverter:
                     if post.ok:
                         return {**cached, "extraction_source": "cache"}
         task = ConversionTask(vi_path=vi_path, target=target, output_dir=output_dir)
-        extract = self.agent.extract(task)
+        extract = self._application.owner_call(getattr(self.agent, 'client', None), lambda: self.agent.extract(task))
         post = check_after_extract(
             Path(vi_path), extract.pseudo_code, errors=extract.errors,
         )

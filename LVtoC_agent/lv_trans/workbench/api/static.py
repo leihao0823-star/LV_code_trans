@@ -24,8 +24,10 @@ CONTENT_TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 
+# 内置 Oniguruma 编译 WASM，Shiki 用样式属性着色；JS eval/inline 与内联样式块仍不允许。
 STATIC_CSP = (
-    "default-src 'self'; script-src 'self'; connect-src 'self';"
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self';"
+    " style-src 'self'; style-src-attr 'unsafe-inline';"
     " object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 )
 

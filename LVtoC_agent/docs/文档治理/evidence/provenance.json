@@ -1,0 +1,30 @@
+{
+  "analyses": [
+    {
+      "path": "docs/文档治理/evidence/smoke06-v2-analysis.json",
+      "scope": "exact non-sensitive historical aggregate analysis; not native raw or measurement reproduction",
+      "sha256": "4437889a5b5534bbfb721103937726d9e98b29a3e6378ba2d3a5ee6ff2a40af2",
+      "size": 8207,
+      "source_raw_relative": "output/architecture-benchmark/a16-acceptance-01/repair02/smoke06-v2-analysis01/analysis.json",
+      "source_raw_sha256": "4437889a5b5534bbfb721103937726d9e98b29a3e6378ba2d3a5ee6ff2a40af2"
+    },
+    {
+      "path": "docs/文档治理/evidence/readiness01-v2-analysis.json",
+      "scope": "exact non-sensitive historical aggregate analysis; not native raw or measurement reproduction",
+      "sha256": "7fbbb570b2546558ebecb1478286c5aa923947fea6fcd10abbcf31b5e012146b",
+      "size": 21396,
+      "source_raw_relative": "output/architecture-benchmark/a16-acceptance-01/repair02/readiness01-v2-analysis01/analysis.json",
+      "source_raw_sha256": "7fbbb570b2546558ebecb1478286c5aa923947fea6fcd10abbcf31b5e012146b"
+    },
+    {
+      "path": "docs/文档治理/evidence/readiness-noise-retest01-v2-analysis.json",
+      "scope": "exact non-sensitive historical aggregate analysis; not native raw or measurement reproduction",
+      "sha256": "fb08bf9adf52b28efa99e0cbd84feb5dd5154595ba4862d1b95d75042594c926",
+      "size": 206,
+      "source_raw_relative": "output/architecture-benchmark/a16-acceptance-01/repair02/readiness-noise-retest01-v2-analysis01/analysis.json",
+      "source_raw_sha256": "fb08bf9adf52b28efa99e0cbd84feb5dd5154595ba4862d1b95d75042594c926"
+    }
+  ],
+  "schema": 1,
+  "unavailable_history": "Other historical ignored raw is not included or revalidated; see each exact reference disposition."
+}

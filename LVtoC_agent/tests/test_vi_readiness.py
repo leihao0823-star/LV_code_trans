@@ -261,7 +261,11 @@ def test_interface_failure_does_not_continue_to_content(tmp_path, code):
 
 @pytest.mark.parametrize("code", [ExtractErrorCode.LV_BROKEN, ExtractErrorCode.COM_TIMEOUT])
 @pytest.mark.parametrize("first_tool", ["inspect_vi", "convert_vi_batch"])
-def test_request_failure_is_shared_across_tools_but_not_new_request(fake_context, monkeypatch, tmp_path, code, first_tool):
+def test_request_failure_is_shared_across_tools_but_not_new_request(
+    fake_context, monkeypatch, tmp_path, code, first_tool, scenario_execution_context,
+):
+    from lv_trans.ai.client import AiClient, AiConfig
+    from lv_trans.composition.conversion import compose_conversion
     from lv_trans.concurrency import ComExtractionBroker
     from lv_trans.desktop_tools import DesktopToolRegistry
 
@@ -271,6 +275,10 @@ def test_request_failure_is_shared_across_tools_but_not_new_request(fake_context
         session_valid = True
         allow_process_restart = False
         cancel_requested = False
+        def resource_observation(self):
+            # This synchronous test double has no physical STA/HTTP worker.
+            from lv_trans.contracts.budgets import OwnerResourceObservation
+            return OwnerResourceObservation(False, False, True)
         def set_cancel_event(self, event):
             self.cancel_requested = bool(event and event.is_set())
         def connect(self):
@@ -285,13 +293,20 @@ def test_request_failure_is_shared_across_tools_but_not_new_request(fake_context
             pass
     broker = ComExtractionBroker(Client)
     registry = DesktopToolRegistry(output_root=tmp_path / "out", com_broker=broker)
+    registry.bind_execution_context(scenario_execution_context(5, owner_resources=registry.owner_resources()))
     messages = [{"role": "user", "content": "将 `{}` 转换为 Python".format(target)}]
     registry.authorize_from_messages(messages)
     monkeypatch.setattr(registry, "_build_logic_tree", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        "lv_trans.pipeline.single_vi.resolve_ai_runtime",
-        lambda *args, **kwargs: SimpleNamespace(client=None, effective=False),
-    )
+    def offline_compose(*args, **kwargs):
+        assert "ai_client" not in kwargs
+        application = compose_conversion(
+            *args, ai_client=AiClient(config=AiConfig(enabled=False, api_key="")), **kwargs
+        )
+        assert application.context is kwargs["context"]
+        assert application.policy_ref is kwargs["policy_ref"]
+        return application
+
+    monkeypatch.setattr("lv_trans.desktop_tools.compose_conversion", offline_compose)
     try:
         if first_tool == "convert_vi_batch":
             report = registry.execute(first_tool, {"vi_paths": [str(target)], "target": "python"})
@@ -583,3 +598,68 @@ def test_broker_facade_exposes_session_health_and_recovery_policy():
         assert not facade.allow_process_restart
     finally:
         broker.close()
+
+
+@pytest.mark.parametrize("bits", [0, 4, -2147483648])
+def test_source_state_probe_reads_only_documented_properties_on_sta(fake_context, bits):
+    client, target, vi, tool, refs, _ = fake_context
+    vi.Path, vi.Name, vi.RevisionNumber = str(target), "Target.vi", 9
+    vi.BDModificationBitSet, vi.FPModificationBitSet = bits, 0
+    try:
+        result = client.probe_source_state(target)
+        assert result == dict(requested_path=str(target.resolve()), path=str(target),
+            qualified_name="Target.vi", revision_number=9, bd_modification_bits=bits,
+            fp_modification_bits=0, property_errors={}, proof_status="not_established")
+        assert len(refs) == 1 and refs[0][1] != threading.get_ident()
+        assert vi.runs == vi.aborts == tool.runs == tool.outputs == 0
+        assert "same_version" not in result and "memory_object_id" not in result
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("value", [None, True, "7", 7.0])
+def test_source_state_probe_does_not_coerce_revision_or_assume_saved(fake_context, value):
+    client, target, vi, tool, _, _ = fake_context
+    vi.Path, vi.Name, vi.RevisionNumber = str(target), "Target.vi", value
+    try:
+        result = client.probe_source_state(target)
+        assert result["revision_number"] is None
+        assert result["property_errors"]["RevisionNumber"] == "unexpected_property_type"
+        assert result["bd_modification_bits"] is result["fp_modification_bits"] is None
+        assert set(result["property_errors"]) == {"RevisionNumber", "BDModificationBitSet", "FPModificationBitSet"}
+        assert result["proof_status"] == "not_established" and tool.runs == 0
+    finally:
+        client.close()
+
+
+def test_source_state_probe_cancel_stops_later_property_reads(fake_context, monkeypatch):
+    client, target, vi, tool, _, _ = fake_context
+    vi.Path, vi.Name = str(target), "Target.vi"
+    reads = []
+    def revision(self):
+        client.request_cancel()
+        return 7
+    monkeypatch.setattr(FakeVi, "RevisionNumber", property(revision), raising=False)
+    monkeypatch.setattr(FakeVi, "BDModificationBitSet", property(lambda self: reads.append("bd")), raising=False)
+    try:
+        with pytest.raises(OperationCanceledError):
+            client.probe_source_state(target)
+        assert reads == [] and vi.runs == tool.runs == 0
+    finally:
+        client.close()
+
+
+def test_source_state_probe_access_denial_stops_without_other_properties(fake_context, monkeypatch):
+    client, target, vi, tool, _, _ = fake_context
+    vi.Path, vi.Name = str(target), "Target.vi"
+    reads = []
+    def denied(self):
+        raise PermissionError("fixture source state access denied")
+    monkeypatch.setattr(FakeVi, "RevisionNumber", property(denied), raising=False)
+    monkeypatch.setattr(FakeVi, "BDModificationBitSet", property(lambda self: reads.append("bd")), raising=False)
+    try:
+        with pytest.raises(Exception, match="fixture source state access denied"):
+            client.probe_source_state(target)
+        assert reads == [] and vi.runs == tool.runs == 0
+    finally:
+        client.close()

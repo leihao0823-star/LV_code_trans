@@ -18,7 +18,7 @@ export default defineConfig([
     extends: [reactHooks.configs.flat.recommended],
   },
   {
-    files: ["vite.config.ts", "eslint.config.mjs"],
+    files: ["vite.config.ts", "eslint.config.mjs", "scripts/**/*.mjs", "tests/contracts/**/*.mjs"],
     extends: [js.configs.recommended],
     languageOptions: {
       globals: globals.node,

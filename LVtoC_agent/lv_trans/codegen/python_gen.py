@@ -60,7 +60,7 @@ class PythonGenerator(BaseGenerator):
     last_quality_report: dict | None = None
     last_lowering_report: LoweringReport | None = None
 
-    def generate(self, module: IrModule, subvis: list[ConvertedVI]) -> tuple[str, None]:
+    def generate(self, module: IrModule, subvis: list[ConvertedVI], *, facts_access=None) -> tuple[str, None]:
         """生成完整 ``.py`` 源码（无独立头文件，故第二元组恒为 ``None``）。
 
         Emit full ``.py`` source (no header file → second tuple element is always
@@ -76,8 +76,17 @@ class PythonGenerator(BaseGenerator):
         if module.interface_status == "declared" and module.dataflow_status != "not_verified":
             from .typed_python import TypedPythonEmitter
 
-            source, self.last_lowering_report = TypedPythonEmitter(prepared).generate()
+            from ..ir.source_ledger import validate_module, verify_generated
+            ledger = validate_module(module)
+            emitter = TypedPythonEmitter(prepared)
+            if facts_access is None:
+                source, self.last_lowering_report = emitter.generate()
+                receipt = getattr(emitter, "source_ledger_receipt", None)
+            else:
+                (source, self.last_lowering_report), receipt = facts_access.emit_typed(
+                    prepared, "python", TypedPythonEmitter, with_receipt=True)
             source, formatting = format_source(source, "python")
+            verify_generated(receipt, source)
             contract = prepared.contract.assess_execution(source, "python", module)
             self.last_quality_report = {
                 "typed_dataflow": module.dataflow_status,
@@ -85,6 +94,8 @@ class PythonGenerator(BaseGenerator):
                 "readability": measure_readability(source, "python", prepared.name_plan,
                     prepared.pass_diagnostics + [formatting], contract),
             }
+            if receipt is not None:
+                self.last_quality_report["source_operation_ledger"] = receipt
             return source, None
         vi_path = Path(module.vi_path)
         fn_name = vi_to_function_name(vi_path, TargetLanguage.PYTHON)

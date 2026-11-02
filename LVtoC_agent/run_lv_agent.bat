@@ -11,6 +11,12 @@ echo LV_TRANS_LABVIEW_BITNESS must be 32 or 64.
 exit /b 1
 
 :target_ready
+rem An explicit interpreter is authoritative: never fall back after its failure.
+if defined LV_AGENT_PYTHON goto :explicit_python
+if "%~1" == "--check-runtime" (
+  echo Set LV_AGENT_PYTHON to an explicit python.exe before --check-runtime.
+  exit /b 2
+)
 rem Prefer a project virtual environment only when bitness and imports match.
 if exist ".venv\Scripts\python.exe" (
   ".venv\Scripts\python.exe" -B -c "import struct; assert struct.calcsize('P') * 8 == %LV_TRANS_LABVIEW_BITNESS%; import pythoncom, win32com.client, fastapi, uvicorn" >nul 2>&1
@@ -50,6 +56,20 @@ where python 2>nul
 py -0p 2>nul
 pause
 exit /b 1
+
+:explicit_python
+if not exist "%LV_AGENT_PYTHON%" (
+  echo LV_AGENT_PYTHON does not name an existing python.exe. No fallback was attempted.
+  exit /b 1
+)
+"%LV_AGENT_PYTHON%" -B -c "import sys, struct; actual = struct.calcsize('P') * 8; expected = int('%LV_TRANS_LABVIEW_BITNESS%'); assert actual == expected, 'Selected Python bitness does not match LV_TRANS_LABVIEW_BITNESS'; import pythoncom, win32com.client, fastapi, uvicorn, openpyxl; import json; print(json.dumps(dict(python=sys.executable, bitness=actual, imports='ready')))"
+if errorlevel 1 (
+  echo Selected Python failed the bitness or runtime import check. Fix LV_AGENT_PYTHON or its dependencies; no fallback was attempted.
+  exit /b 1
+)
+if "%~1" == "--check-runtime" exit /b 0
+"%LV_AGENT_PYTHON%" -B scripts\run_desktop_agent.py
+exit /b %errorlevel%
 
 :finish
 if errorlevel 1 pause

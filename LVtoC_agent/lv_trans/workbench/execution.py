@@ -16,8 +16,9 @@ from collections.abc import Mapping
 from pathlib import Path
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from lv_trans.contracts.budgets import default_finite_budget_profile
 from .approvals import ApprovalDecision, ApprovalKind, ApprovalService
 from .conversations import ConversationRepository
 from .errors import WorkbenchError, WorkbenchErrorCode
@@ -34,6 +35,8 @@ from .models import (
 )
 from .runs import RunCommitter, RunRepository
 from .tool_results import TrustedToolResult, normalize_tool_status
+from ..application.context import ExecutionContext, ResourceLedger, TaskLedger
+from ..application.ports import ExecutionContextConsumer, ResourceOwnerProvider
 
 FORCE_CHALLENGE_TTL_SECONDS = 60.0
 SHUTDOWN_WAIT_TIMEOUT_SECONDS = 10.0
@@ -110,10 +113,14 @@ class ToolExecutionContext:
     client: Any
     config_summary: Dict[str, Any]
     run_configuration: Any = field(default=None, repr=False)
+    execution_context: Optional[ExecutionContext] = field(default=None, repr=False)
     request_cancel: Optional[Callable[[], bool]] = None
     force_cancel: Optional[Callable[[], bool]] = None
     request_approval: Optional[Callable[..., bool]] = None
     publish_tool_result: Optional[Callable[[TrustedToolResult], None]] = None
+    publication_service: Any = field(default=None, repr=False)
+    publication_failures: List[Any] = field(default_factory=list, repr=False)
+    stage_selection: Any = field(default=None, repr=False)
 
     def is_cancelled(self) -> bool:
         return self.stop_event.is_set()
@@ -144,6 +151,7 @@ class _ActiveRun:
     tool_result_statuses: Dict[str, str] = field(default_factory=dict)
     artifact_keys: Dict[Tuple[Any, ...], str] = field(default_factory=dict)
     dropped_events: int = 0
+    publication_close_requested: bool = False
 
     @property
     def request_id(self) -> str:
@@ -218,6 +226,7 @@ class ExecutionEngine:
         client_factory: Callable[[], Any],
         registry_factory: Callable[[], Any],
         artifacts: Optional[Any] = None,
+        publication_factory: Optional[Callable[[ToolExecutionContext], Any]] = None,
         text_policy: Optional[TextBatchPolicy] = None,
         hooks_factory: Optional[Callable[[threading.Event], CancelHooks]] = None,
         force_ttl_seconds: float = FORCE_CHALLENGE_TTL_SECONDS,
@@ -231,6 +240,7 @@ class ExecutionEngine:
         self._client_factory = client_factory
         self._registry_factory = registry_factory
         self._artifacts = artifacts
+        self._publication_factory = publication_factory
         self._text_policy = text_policy or TextBatchPolicy()
         self._hooks_factory = hooks_factory
         self._force_ttl = float(force_ttl_seconds)
@@ -240,6 +250,14 @@ class ExecutionEngine:
         self._handles: Dict[str, _ActiveRun] = {}
         self._challenges: Dict[str, ForceChallenge] = {}
         self._closed = False
+        self._owner_resources = ResourceLedger()
+        self._resource_ledgers = [self._owner_resources]
+        from ..application.stage_selection import DEFAULT_STAGE_SELECTION
+        self._stage_selection_policy = DEFAULT_STAGE_SELECTION
+        self._stage_history = {}
+
+    def resource_observation(self):
+        return tuple(ledger.observation() for ledger in self._resource_ledgers)
 
     # -- 入队 ----------------------------------------------------------------
 
@@ -249,7 +267,7 @@ class ExecutionEngine:
         conversation_id: str,
         idempotency_key: str,
         request_digest: str,
-        messages: Sequence[Dict[str, Any]],
+        messages: Union[Sequence[Dict[str, Any]], ExecutionContextConsumer],
         user_text: str = "",
         quoted_message: Optional[Dict[str, Any]] = None,
         config_summary: Optional[Dict[str, Any]] = None,
@@ -284,6 +302,7 @@ class ExecutionEngine:
             client=None,
             config_summary=dict(config_summary or {}),
             run_configuration=run_configuration,
+            execution_context=ExecutionContext(TaskLedger(request_id, finite_profile=default_finite_budget_profile()), owner_resources=self._owner_resources),
         )
         handle = _ActiveRun(execution=execution)
         execution.publish_tool_result = lambda result: self._publish_tool_result(handle, result)
@@ -302,8 +321,47 @@ class ExecutionEngine:
             hooks = hooks_source(stop_event) if hooks_source else CancelHooks()
             execution.request_cancel = hooks.request
             execution.force_cancel = hooks.force
-            execution.tool_registry = self._registry_factory()
+            if self._publication_factory is None:
+                execution.tool_registry = self._registry_factory()
+            else:
+                from ..delivery.publication import PublicationService
+                pair = self._publication_factory(execution)
+                if (type(pair) is not tuple or len(pair) != 2
+                        or type(pair[0]) is not PublicationService
+                        or pair[0].context is not execution.execution_context
+                        or getattr(pair[1], '_publication_service', None) is not pair[0]):
+                    raise TypeError('Publication factory must bind the actual root context and registry')
+                execution.publication_service, execution.tool_registry = pair
+                if self._artifacts is None:
+                    raise TypeError('Publication artifact reader required')
+                self._artifacts.bind_publication(pair[0])
+            if isinstance(execution.tool_registry, ResourceOwnerProvider):
+                resources = execution.tool_registry.owner_resources()
+                if execution.publication_service is None:
+                    execution.execution_context = ExecutionContext(execution.execution_context.ledger,
+                                                                   owner_resources=resources)
+                else:
+                    ledger = execution.execution_context.ledger
+                    with ledger._lock:
+                        if any(ledger._counts.values()) or any(ledger._reserved.values()):
+                            raise ValueError('Publication registry must bind before task work')
+                        execution.execution_context._owner_resources = resources
+                with self._lock:
+                    if resources not in self._resource_ledgers:
+                        self._resource_ledgers.append(resources)
             execution.client = _create_client(self._client_factory, run_configuration)
+            if isinstance(execution.tool_registry, ExecutionContextConsumer):
+                execution.tool_registry.bind_execution_context(execution.execution_context)
+            if isinstance(execution.client, ExecutionContextConsumer):
+                execution.client.bind_execution_context(execution.execution_context)
+            if isinstance(messages, ExecutionContextConsumer):
+                messages.bind_execution_context(execution.execution_context)
+                try:
+                    messages = list(messages)
+                except Exception:
+                    if not stop_event.is_set():
+                        raise
+                    messages = []  # Follow the existing pre-queue cancellation path.
             attacher = getattr(execution.tool_registry, "attach_context", None)
             if callable(attacher):
                 attacher(execution)
@@ -315,10 +373,20 @@ class ExecutionEngine:
                     self._handles.pop(request_id, None)
                     return self._runs.get_run(request_id)
                 self._append_status(handle, RunStatus.queued)
+                if execution.publication_service is not None:
+                    # Minted only by this newly created, root-bound engine run.
+                    # Canonical event projection stays identical at every H.
+                    self._artifacts._event_owned_requests.add(request_id)
         except Exception as error:
             stop_event.set()
-            self._close_client(execution.client)
-            self._fail_silent(handle, "请求初始化失败，请检查本地诊断")
+            if execution.publication_service is not None:
+                execution.publication_failures.append(error)
+            try:
+                self._fail_silent(handle, "请求初始化失败，请检查本地诊断")
+            except BaseException as cleanup_error:
+                if execution.publication_service is None:
+                    raise
+                execution.publication_failures.append(cleanup_error)
             raise WorkbenchError(WorkbenchErrorCode.internal, "请求初始化失败，请检查本地诊断") from error
         with self._lock:
             if self._closed:
@@ -327,6 +395,11 @@ class ExecutionEngine:
                     WorkbenchErrorCode.workbench_closing, "工作台正在关闭，拒绝新请求"
                 )
             self._handles[request_id] = handle
+        if execution.publication_service is not None:
+            messages = [dict(message) if message.get('role') == 'user' else {
+                'role': message.get('role', 'system'),
+                'content': 'Prior message is unverified for this publication request.'}
+                for message in messages]
         try:
             future = self._scheduler.submit(
                 lambda: self._run_worker(handle, list(messages)),
@@ -351,13 +424,49 @@ class ExecutionEngine:
     # -- worker ----------------------------------------------------------------
 
     def _run_worker(self, handle: _ActiveRun, messages: List[Dict[str, Any]]) -> None:
+        from ..application.stage_selection import StageSelection, selection_scope
+        execution = handle.execution
+        selection = StageSelection(execution.execution_context, execution.stop_event,
+                                   self._stage_selection_policy)
+        with self._lock:
+            execution.stage_selection = selection
+        try:
+            with selection_scope(selection):
+                self._run_worker_body(handle, messages)
+        finally:
+            # Closed selections retain only bounded public receipts and keys,
+            # never a material session, credential, SDK or live task context.
+            with self._lock:
+                self._stage_history[handle.request_id] = selection
+                while len(self._stage_history) > self._stage_selection_policy.max_runs:
+                    self._stage_history.pop(next(iter(self._stage_history)))
+
+    def stage_selection(self, request_id):
+        with self._lock:
+            handle = self._handles.get(request_id)
+            return (handle.execution.stage_selection if handle is not None
+                    else self._stage_history.get(request_id))
+
+    def _run_worker_body(self, handle: _ActiveRun, messages: List[Dict[str, Any]]) -> None:
         buffers = _StreamBuffers(
             self._text_policy,
             lambda events: self._append(handle, events),
             self._monotonic,
         )
+        publication = handle.execution.publication_service
+        rendered = [False]
+        def finish_buffers():
+            if publication is not None and not rendered[0]:
+                rendered[0] = True
+                try:
+                    text = publication.summary_text()
+                except Exception:
+                    text = 'Delivery: blocked. Current publication check unavailable.'
+                buffers.add_text(text)
+            buffers.finish()
         try:
             if handle.execution.stop_event.is_set():
+                finish_buffers()
                 self._finish_canceled(handle, buffers)
                 return
             self._append_status(handle, RunStatus.running, quiet=True)
@@ -368,26 +477,34 @@ class ExecutionEngine:
                 on_tool=lambda phase, name, value: self._on_tool_event(
                     handle, phase, name, value
                 ),
-                on_reasoning=buffers.add_reasoning,
+                on_reasoning=(buffers.add_reasoning if publication is None else
+                              lambda value: publication.retain_model_output('reasoning', value)),
             )
+            if publication is not None:
+                stream = publication.model_stream(stream, owner=handle.execution.client)
             try:
                 for chunk in stream:
                     if handle.execution.stop_event.is_set():
                         break
-                    buffers.add_text(str(chunk))
+                    if publication is None:
+                        buffers.add_text(str(chunk))
+                    else:
+                        publication.retain_model_output('text', str(chunk))
                     buffers.tick()
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
                     close()
-            buffers.finish()
+            finish_buffers()
         except _RunCancelled:
-            buffers.finish()
+            finish_buffers()
             self._persist_memory_updates(handle)
             self._finish_canceled(handle, buffers)
             return
         except Exception as error:
-            buffers.finish()
+            if publication is not None:
+                publication.retain_model_output('worker_failure', error)
+            finish_buffers()
             self._persist_memory_updates(handle)
             if handle.execution.stop_event.is_set() or self._termination_reason(handle) == "cancelled":
                 self._finish_canceled(handle, buffers)
@@ -432,12 +549,18 @@ class ExecutionEngine:
         converted to JSON containers only here, never serialized with secrets.
         """
         for update in getattr(handle.execution.client, "memory_updates", ()):
+            publication = handle.execution.publication_service
+            if publication is not None:
+                publication.retain_model_output('memory_update', update)
             key = update.key
             if not isinstance(key, str) or not key:
                 continue
-            body = _json_value(update.payload)
-            if not isinstance(body, dict):
-                continue
+            if publication is not None:
+                body = {'content': publication.summary_text(), 'kind': 'tool_memory'}
+            else:
+                body = _json_value(update.payload)
+                if not isinstance(body, dict):
+                    continue
             body.pop("role", None)
             body["memory_key"] = key
             body["memory_version"] = update.version
@@ -451,6 +574,34 @@ class ExecutionEngine:
                 )
             except WorkbenchError:
                 continue
+
+    def _cancel_task(self, handle):
+        context = handle.execution.execution_context
+        if context is None:
+            return
+        try:
+            context.cancel()
+        except BaseException as error:
+            if handle.execution.publication_service is not None:
+                handle.execution.publication_failures.append(error)
+                handle.execution.publication_service.retain_model_output('durable_cancel_failure', error)
+                handle.execution.stop_event.set()
+                self._close_cancelled_publication(handle)
+            raise
+
+    def _close_cancelled_publication(self, handle):
+        with self._lock:
+            if handle.publication_close_requested:
+                return
+            handle.publication_close_requested = True
+        self._close_client(handle.execution.client)
+        self._approvals.resolve_for_request(handle.request_id, 'canceled')
+        callback = handle.execution.request_cancel
+        if callback is not None:
+            try:
+                callback()
+            except Exception as error:
+                handle.execution.publication_failures.append(error)
 
     @staticmethod
     def _close_client(client: Any) -> None:
@@ -472,6 +623,10 @@ class ExecutionEngine:
 
         phase = str(phase)
         name = str(name)
+        if handle.execution.publication_service is not None:
+            from ..agent.tool_definitions import TOOL_DEFINITIONS_BY_NAME
+            if name not in TOOL_DEFINITIONS_BY_NAME:
+                return
         if phase == "start":
             tool_call_id = new_id()
             handle.tool_call_ids[name] = tool_call_id
@@ -501,7 +656,12 @@ class ExecutionEngine:
             return
         # Consume once: duplicate/unknown phase callbacks cannot complete twice.
         handle.tool_call_ids.pop(name, None)
-        status = handle.tool_result_statuses.pop(name, None) or normalize_tool_status(name, value)
+        sink_status = handle.tool_result_statuses.pop(name, None)
+        status = sink_status or normalize_tool_status(name, value)
+        if handle.execution.publication_service is not None:
+            definition = TOOL_DEFINITIONS_BY_NAME.get(name)
+            if definition is not None and definition.artifact_role == 'convert' and sink_status is None:
+                status = 'failed'  # A producer done DTO cannot replace the root registry sink.
         if status == "failed":
             self._append(handle, [(EventType.tool_failed, {
                 "tool_call_id": tool_call_id, "error": "工具执行失败，请查看产物报告",
@@ -532,6 +692,34 @@ class ExecutionEngine:
                     or record is None
                     or record.conversation_id != handle.execution.context.conversation_id
                     or record.status in {status.value for status in TERMINAL_RUN_STATUSES}):
+                return
+            publication = handle.execution.publication_service
+            if publication is not None:
+                from ..agent.tool_definitions import TOOL_DEFINITIONS_BY_NAME
+                definition = TOOL_DEFINITIONS_BY_NAME.get(result.tool_name)
+                if definition is None:
+                    return
+                if definition.artifact_role != 'convert':
+                    handle.tool_result_statuses[result.tool_name] = result.status
+                    return
+                def append_root(outbox_id, artifacts):
+                    if handle.execution.stop_event.is_set():
+                        return False
+                    committed = {(event.payload.get('artifact_id'), event.payload.get('revision'))
+                                 for event in self._runs.load_events(handle.request_id)
+                                 if event.type == EventType.artifact_updated.value}
+                    events = [(EventType.artifact_updated, {
+                        'artifact_id': item['artifact_id'], 'revision': item['revision']})
+                        for item in artifacts
+                        if (item['artifact_id'], item['revision']) not in committed]
+                    if events:
+                        self._append(handle, events)
+                    return True
+                publication.publish_wakeups(append_root)
+                # The concrete registry rendered this operation's actual root
+                # result. Preserve an explicit failure/cancel; never upgrade it
+                # using some other previously published request unit.
+                handle.tool_result_statuses[result.tool_name] = result.status
                 return
             status = result.status
             # A root replaced by a junction/symlink cannot rebind this policy.
@@ -629,6 +817,8 @@ class ExecutionEngine:
             return False  # §4.3：timeout 按拒绝处理，模型可继续
         # canceled/shutdown：停止本请求
         handle.execution.stop_event.set()
+        if handle.execution.execution_context is not None:
+            self._cancel_task(handle)
         raise _RunCancelled()
 
     # -- 终态收口 ----------------------------------------------------------------
@@ -682,8 +872,12 @@ class ExecutionEngine:
         status: str,
         error_text: str = "",
     ) -> None:
+        publication = handle.execution.publication_service
         body: Dict[str, Any] = {"content": buffers.text, "status": status}
-        if buffers.reasoning:
+        if publication is not None:
+            body['content'] = publication.summary_text()
+            body['delivery'] = publication.report()
+        if buffers.reasoning and publication is None:
             body["reasoning"] = buffers.reasoning
         if error_text:
             body["error"] = error_text[:_ERROR_TEXT_MAX_CHARS]
@@ -698,6 +892,13 @@ class ExecutionEngine:
     def _append_terminal_quiet(
         self, handle: _ActiveRun, status: RunStatus, error_text: str
     ) -> None:
+        publication = handle.execution.publication_service
+        if publication is not None:
+            # Stop acceptance in the canonical runtime before the UI projection.
+            publication.finish()
+            if error_text:
+                publication.retain_model_output('terminal_error', error_text)
+                error_text = 'Request failed; see owned diagnostics.'
         try:
             self._append(
                 handle,
@@ -711,17 +912,21 @@ class ExecutionEngine:
 
     def _fail_silent(self, handle: _ActiveRun, error_text: str) -> None:
         handle.execution.stop_event.set()
-        self._close_client(handle.execution.client)
-        record = self._runs.get_run(handle.request_id)
-        if record is not None and record.status == RunStatus.canceling.value:
-            self._finalize_without_worker(record)
-        else:
-            self._append_terminal_quiet(handle, RunStatus.failed, error_text)
-        with self._lock:
-            self._handles.pop(handle.request_id, None)
-        self._approvals.resolve_for_request(handle.request_id, "worker_error")
-
-    # -- 事件与状态辅助 -----------------------------------------------------------
+        try:
+            self._cancel_task(handle)
+            record = self._runs.get_run(handle.request_id)
+            if record is not None and record.status == RunStatus.canceling.value:
+                self._finalize_without_worker(record)
+            else:
+                self._append_terminal_quiet(handle, RunStatus.failed, error_text)
+        finally:
+            if handle.execution.publication_service is None:
+                self._close_client(handle.execution.client)
+            else:
+                self._close_cancelled_publication(handle)
+            with self._lock:
+                self._handles.pop(handle.request_id, None)
+            self._approvals.resolve_for_request(handle.request_id, "worker_error")
 
     def _append(
         self, handle: _ActiveRun, events: List[Tuple[EventType, Dict[str, Any]]]
@@ -777,7 +982,12 @@ class ExecutionEngine:
         with self._lock:
             handle = self._handles.get(request_id)
         if handle is None:
-            # 无活 worker（例如重启后遗留的 active run）：直接收口。
+            publications = getattr(self._artifacts, 'publication_requests', None)
+            publication = publications.get(request_id) if publications is not None else None
+            if publication is not None:
+                # A removed/failed worker is not proof that canonical cancel
+                # committed. A fenced authority must still refuse acceptance.
+                publication.context.cancel()
             self._finalize_without_worker(record)
             return "canceled"
         if record.status != RunStatus.canceling.value:
@@ -792,14 +1002,20 @@ class ExecutionEngine:
                     return "already_terminal"
                 raise
         handle.execution.stop_event.set()
-        self._close_client(handle.execution.client)
-        if handle.execution.request_cancel is not None:
-            try:
-                handle.execution.request_cancel()
-            except Exception:
-                pass
-        # §4.3：普通取消使该 run 的 pending 审批失效并释放 waiter。
-        self._approvals.resolve_for_request(request_id, "canceled")
+        try:
+            if handle.execution.execution_context is not None:
+                self._cancel_task(handle)
+        finally:
+            if handle.execution.publication_service is not None:
+                self._close_cancelled_publication(handle)
+            else:
+                self._close_client(handle.execution.client)
+                if handle.execution.request_cancel is not None:
+                    try:
+                        handle.execution.request_cancel()
+                    except Exception:
+                        pass
+                self._approvals.resolve_for_request(request_id, "canceled")
         if handle.future is not None and not handle.future.running():
             self._scheduler.cancel(handle.future)
         return "canceling"
@@ -936,15 +1152,25 @@ class ExecutionEngine:
                 if error.code not in _DROP_EVENT_CODES:
                     raise
         handle.execution.stop_event.set()
-        # 强停同样是取消语义：pending 审批立即失效（§4.3）。
-        self._approvals.resolve_for_request(request_id, "canceled")
-        if handle.future is not None and not handle.future.running():
-            self._scheduler.cancel(handle.future)
+        failure, traceback = None, None
+        try:
+            self._cancel_task(handle)
+        except BaseException as error:
+            failure, traceback = error, error.__traceback__
+        finally:
+            self._approvals.resolve_for_request(request_id, "canceled")
+            if handle.future is not None and not handle.future.running():
+                self._scheduler.cancel(handle.future)
         try:
             accepted = handle.execution.force_cancel()
         except Exception as exc:
+            if failure is not None:
+                handle.execution.publication_failures.append(exc)
+                raise failure.with_traceback(traceback)
             raise WorkbenchError(WorkbenchErrorCode.forbidden,
                                  "强停操作未完成；已请求普通取消，不宣称进程已终止") from exc
+        if failure is not None:
+            raise failure.with_traceback(traceback)
         if accepted is False:
             raise WorkbenchError(WorkbenchErrorCode.forbidden,
                                  "强停操作未接受；已请求普通取消，不宣称进程已终止")
@@ -964,6 +1190,7 @@ class ExecutionEngine:
             return ShutdownSummary(canceled=(), stuck=())
         self._approvals.release_all("shutdown")
         canceled: List[str] = []
+        failures, failed_requests = [], set()
         for handle in handles:
             try:
                 self.cancel(
@@ -973,6 +1200,11 @@ class ExecutionEngine:
                 canceled.append(handle.request_id)
             except WorkbenchError:
                 pass
+            except BaseException as error:
+                if handle.execution.publication_service is None:
+                    raise
+                failures.append((error, error.__traceback__))
+                failed_requests.add(handle.request_id)
         self._scheduler.close(wait=False)
         deadline = self._monotonic() + max(0.0, float(wait_timeout))
         for handle in handles:
@@ -994,9 +1226,14 @@ class ExecutionEngine:
                 handle.request_id
                 for handle in handles
                 if handle.future is None or not handle.future.done()
+                   or handle.request_id in failed_requests
             )
         )
-        return ShutdownSummary(canceled=tuple(sorted(canceled)), stuck=stuck)
+        summary = ShutdownSummary(canceled=tuple(sorted(canceled)), stuck=stuck)
+        self._last_shutdown_summary = summary
+        if failures:
+            raise failures[0][0].with_traceback(failures[0][1])
+        return summary
 
     # -- 观测 ----------------------------------------------------------------------
 
@@ -1016,9 +1253,26 @@ class ExecutionEngine:
         return handle.execution if handle is not None else None
 
     def _on_future_done(self, handle: _ActiveRun, future: Any) -> None:
+        seal_failure = None
+        if handle.execution.execution_context is not None:
+            try:
+                handle.execution.execution_context.ledger.seal()
+            except BaseException as error:
+                seal_failure = error
+                handle.execution.publication_failures.append(error)
+                handle.execution.stop_event.set()
+                handle.execution.execution_context.owner_resources.request_close_for(
+                    handle.execution.execution_context.scope)
+                if handle.execution.publication_service is not None:
+                    self._close_cancelled_publication(handle)
+                else:
+                    self._close_client(handle.execution.client)
         if future.cancelled():
-            # 排队中被取消：worker 从未启动，由这里收口 queued→canceling→canceled。
-            self._finalize_prestart_cancel(handle)
+            # A physical queued cancellation cannot stand in for a failed
+            # canonical commit. Preserve pending/failure instead of minting
+            # a successful canceled terminal.
+            if seal_failure is None:
+                self._finalize_prestart_cancel(handle)
             with self._lock:
                 self._handles.pop(handle.request_id, None)
             return
@@ -1029,9 +1283,11 @@ class ExecutionEngine:
             error = failure
         with self._lock:
             self._handles.pop(handle.request_id, None)
-        if error is not None:
-            # worker 不该让异常逃逸；防御性收口为 failed。
-            self._append_terminal_quiet(handle, RunStatus.failed, "请求执行失败，请检查本地诊断")
+        if error is not None or seal_failure is not None:
+            # No successful business terminal may be minted after a failed
+            # canonical seal. Preserve failure in the future/host diagnostics.
+            if seal_failure is None:
+                self._append_terminal_quiet(handle, RunStatus.failed, "请求执行失败，请检查本地诊断")
             self._approvals.resolve_for_request(handle.request_id, "worker_error")
 
     def _finalize_prestart_cancel(self, handle: _ActiveRun) -> None:

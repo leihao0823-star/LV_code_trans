@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import weakref
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,16 +17,76 @@ from ..ir.type_codec import type_from_dict, type_from_dtype, type_to_dict
 from ..ir.types import LvType
 
 
-def rewrite_renamed_references(code: str, renamed: dict[str, str]) -> str:
-    """按改名映射重写代码中的标识符引用（整词匹配，Mode 不会误伤 Mode_2）。"""
-    if not code or not renamed:
-        return code
-    import re
+_PUBLICATION_CANDIDATES = {}
+_CONVERTED_WRITES = {}
+_SDK_EFFECT_LOCK = threading.RLock()
 
-    pattern = re.compile(
-        "|".join(rf"\b{re.escape(k)}\b" for k in sorted(renamed, key=len, reverse=True))
-    )
-    return pattern.sub(lambda m: renamed[m.group(0)], code)
+
+def _converted_write(sdk, key, *, record=False, token=None):
+    """Identity of a completed add_converted_vi, without changing SDK data fields."""
+    identity = id(sdk)
+    entry = _CONVERTED_WRITES.get(identity)
+    if entry is None or entry[0]() is not sdk:
+        if not record:
+            return None
+
+        def forget(reference):
+            current = _CONVERTED_WRITES.get(identity)
+            if current is not None and current[0] is reference:
+                _CONVERTED_WRITES.pop(identity, None)
+
+        entry = (weakref.ref(sdk, forget), {})
+        _CONVERTED_WRITES[identity] = entry
+    if record:
+        entry[1][key] = object() if token is None else token
+    return entry[1].get(key)
+
+
+def _restore_converted_write(sdk, key, written, previous):
+    """Restore a failed proposal's token only while it still owns the entry."""
+    entry = _CONVERTED_WRITES.get(id(sdk))
+    if entry is not None and entry[0]() is sdk and entry[1].get(key) is written:
+        if previous is None:
+            entry[1].pop(key, None)
+        else:
+            entry[1][key] = previous
+
+
+def _prepare_converted_writes(sdk, changed):
+    """Allocate a complete token map before a component's commit point."""
+    identity = id(sdk)
+    previous = _CONVERTED_WRITES.get(identity)
+    def forget(reference):
+        current = _CONVERTED_WRITES.get(identity)
+        if current is not None and current[0] is reference:
+            _CONVERTED_WRITES.pop(identity, None)
+    reference = previous[0] if previous is not None and previous[0]() is sdk else weakref.ref(sdk, forget)
+    tokens = dict(previous[1]) if previous is not None and previous[0]() is sdk else {}
+    tokens.update({key: object() for key in changed})
+    return reference, tokens
+
+
+def _forget_candidate(reference, identity):
+    entry = _PUBLICATION_CANDIDATES.get(identity)
+    if entry is not None and entry[0] is reference:
+        _PUBLICATION_CANDIDATES.pop(identity, None)
+
+
+def _publication_write_root(sdk, directory):
+    entry = _PUBLICATION_CANDIDATES.get(id(sdk))
+    if entry is None or entry[0]() is not sdk:
+        return
+    service = entry[1]()
+    if service is None:
+        from ..delivery.publication import PublicationError
+        raise PublicationError('candidate_owner_unavailable')
+    service.require_staging(directory)
+
+
+def rewrite_renamed_references(code: str, renamed: dict[str, str]) -> str:
+    """Rewrite proven incoming SDK globals, preserving literals and lexical bindings."""
+    from .merge import rewrite
+    return rewrite(code, renamed)
 
 
 @dataclass
@@ -97,6 +159,27 @@ class SDKLibrary:
     helper_functions: dict[str, str] = field(default_factory=dict)
     converted_functions: dict[str, dict[str, Any]] = field(default_factory=dict)
     converted_python: dict[str, str] = field(default_factory=dict)
+
+    def bind_publication_candidate(self, service):
+        from ..delivery.publication import PublicationService
+        if type(service) is not PublicationService:
+            raise TypeError('Expected a concrete publication service')
+        identity = id(self)
+        existing = _PUBLICATION_CANDIDATES.get(identity)
+        if existing is not None and existing[0]() is self and existing[1]() is not service:
+            raise ValueError('SDK candidate already belongs to another request')
+        reference = weakref.ref(self, lambda ref: _forget_candidate(ref, identity))
+        _PUBLICATION_CANDIDATES[identity] = (reference, weakref.ref(service))
+
+    def publication_owner(self):
+        entry = _PUBLICATION_CANDIDATES.get(id(self))
+        if entry is None or entry[0]() is not self:
+            return None
+        service = entry[1]()
+        if service is None:
+            from ..delivery.publication import PublicationError
+            raise PublicationError('candidate_owner_unavailable')
+        return service
 
     def get_subvi_signature(self, path: str) -> SubVISignature | None:
         """按路径/stem 查找签名；磁盘键可能是 stem，故需回退到 IR 再推导。"""
@@ -176,9 +259,96 @@ class SDKLibrary:
 
     def add_converted_vi(self, path: str, ir: dict[str, Any], code: str) -> None:
         """登记一次成功转换：IR + 源码 + 签名一并写入，供后续 VI 复用。"""
+        with _SDK_EFFECT_LOCK:
+            self._add_converted_vi(path, ir, code)
+
+    def prepare_converted_vi(self, path: str, ir: dict[str, Any], code: str, *, validate, context=None):
+        """Prepare a detached triplet for a consumer with live admission checks."""
+        from .converted import ConvertedVIProposal
+        return ConvertedVIProposal(self, path, ir, code, validate=validate, context=context)
+
+    def _add_converted_vi(self, path: str, ir: dict[str, Any], code: str, *, _write_token=None) -> None:
         key = str(Path(path).resolve()).lower()
-        self.converted_functions[key] = ir
-        self.converted_python[key] = code
+        tables = (self.converted_functions, self.converted_python, self.subvi_signatures)
+        previous = [(key in table, table.get(key)) for table in tables]
+        previous_write = _converted_write(self, key)
+        try:
+            self.converted_functions[key] = ir
+            self.converted_python[key] = code
+            self._store_converted_signature(path, ir, key)
+            if _converted_write(self, key) is not previous_write:
+                raise ValueError('converted_write_superseded')
+        except BaseException:
+            if _converted_write(self, key) is not previous_write:
+                # A completed reentrant writer now owns all three values.
+                # An older failing attempt must not undo that replacement.
+                raise
+            for table, (present, value) in zip(tables, previous):
+                if present:
+                    table[key] = value
+                else:
+                    table.pop(key, None)
+            raise
+        _converted_write(self, key, record=True, token=_write_token)
+
+    def _effect_tokens(self):
+        with _SDK_EFFECT_LOCK:
+            return tuple((key, _converted_write(self, key)) for key in sorted(
+                set(self.converted_functions) | set(self.converted_python) | set(self.subvi_signatures)))
+
+    def _commit_candidate_state(self, candidate, expected, tokens, context, epoch):
+        """Explicit native in-memory candidate commit, never publication authority.
+
+        Native converted writers share this lock. Direct concurrent edits of public
+        dictionaries are outside this opt-in exclusive-owner contract.
+        """
+        from ..application import producer_materials as values
+        from ..application.context import AdmissionRejected
+        if type(self) is not SDKLibrary or type(candidate) is not SDKLibrary:
+            raise ValueError('native_sdk_required')
+        # All decoding/allocation and signature work precede the commit point.
+        prepared = dict(vars(candidate))
+        if set(prepared) != set(self.__dataclass_fields__) or any(type(v) is not dict for v in prepared.values()):
+            raise ValueError('native_sdk_tables_required')
+        with _SDK_EFFECT_LOCK, context.ledger._lock:
+            if (self.publication_owner() is not None or candidate.publication_owner() is not None
+                    or not values.native() or values._capture(self) != expected
+                    or self._effect_tokens() != tokens):
+                raise ValueError('sdk_effect_precondition_changed')
+            for name in ('converted_functions', 'converted_python'):
+                if values._capture(prepared[name]) != values._capture(getattr(self, name)):
+                    raise ValueError('converted_effect_contract_required')
+                prepared[name] = getattr(self, name)
+            signatures = dict(prepared['subvi_signatures'])
+            for key in set(self.converted_functions) | set(self.converted_python):
+                if ((key in signatures) != (key in self.subvi_signatures)
+                        or (key in signatures and values._capture(signatures[key]) !=
+                            values._capture(self.subvi_signatures[key]))):
+                    raise ValueError('converted_signature_effect_contract_required')
+            for key, previous in self.subvi_signatures.items():
+                if key in signatures and values._capture(signatures[key]) == values._capture(previous):
+                    signatures[key] = previous
+                elif key in self.converted_functions or key in self.converted_python:
+                    raise ValueError('converted_signature_effect_contract_required')
+            prepared['subvi_signatures'] = signatures
+            if values._capture(SDKLibrary(**prepared)) != values._capture(candidate):
+                raise ValueError('sdk_effect_alias_contract_required')
+            if not context.scope.accepts(epoch):
+                raise AdmissionRejected('SDK effect scope no longer current')
+            after_tokens = tuple((key, _converted_write(self, key)) for key in sorted(
+                set(prepared['converted_functions']) | set(prepared['converted_python']) | set(signatures)))
+            # One builtin dictionary update replaces all six table references.
+            # No user callbacks, I/O, signature computation or cancellation await
+            # occurs between the three converted-table assignments.
+            vars(self).update(prepared)
+            return after_tokens
+
+    def add_converted_signature(self, path: str, ir: dict[str, Any]) -> None:
+        """Register connector/ABI declarations without publishing an implementation."""
+        key = str(Path(path).resolve()).lower()
+        self._store_converted_signature(path, ir, key)
+
+    def _store_converted_signature(self, path: str, ir: dict[str, Any], key: str) -> None:
         sig = self._ir_to_signature(path, ir)
         # Never clobber a richer signature with an empty IR-derived one.
         existing = self.subvi_signatures.get(key)
@@ -219,78 +389,29 @@ class SDKLibrary:
         return self.get_or_create_cluster(cluster_name, fields)
 
     def merge(self, other: "SDKLibrary") -> MergeReport:
-        """
-        把另一个SDK库合并进当前库（M3：第2个项目转换后回灌共享SDK）。
-
-        策略：当前库优先（existing wins）。
-        - 枚举/Cluster：可并集则并集；类型冲突则为对方定义另起新名，
-          并在 report.renamed 中记录改名映射。
-        - 子VI签名/已转换函数：键相同且内容不同 → 保留当前库，记冲突。
-        - 对方合入的代码（converted_python / helpers）中对改名前
-          枚举/Cluster 的标识符引用会按映射自动重写。
-        """
-        report = MergeReport()
-
-        for name, variants in other.enums.items():
-            before = set(self.enums)
-            result = self.merge_enum(name, variants)
-            if result != name:
-                report.renamed[name] = result
-                report.conflicts.append(
-                    {"kind": "enum", "name": name, "resolution": f"renamed:{result}"}
-                )
-            if result not in before:
-                report.added_enums += 1
-
-        for name, fields in other.clusters.items():
-            before = set(self.clusters)
-            result = self.merge_cluster(name, fields)
-            if result != name:
-                report.renamed[name] = result
-                report.conflicts.append(
-                    {"kind": "cluster", "name": name, "resolution": f"renamed:{result}"}
-                )
-            if result not in before:
-                report.added_clusters += 1
-
-        for key, sig in other.subvi_signatures.items():
-            existing = self.subvi_signatures.get(key)
-            if existing is None:
-                self.subvi_signatures[key] = sig
-                report.added_signatures += 1
-            elif asdict(existing) != asdict(sig):
-                report.conflicts.append(
-                    {"kind": "signature", "name": key, "resolution": "kept_existing"}
-                )
-
-        for key, ir in other.converted_functions.items():
-            existing_ir = self.converted_functions.get(key)
-            if existing_ir is None:
-                self.converted_functions[key] = ir
-                code = other.converted_python.get(key)
-                if code is not None:
-                    rewritten = rewrite_renamed_references(code, report.renamed)
-                    if rewritten != code:
-                        report.rewritten_code += 1
-                    self.converted_python[key] = rewritten
-                report.added_functions += 1
-            elif existing_ir != ir:
-                report.conflicts.append(
-                    {"kind": "function", "name": key, "resolution": "kept_existing"}
-                )
-
-        for key, code in other.helper_functions.items():
-            if key not in self.helper_functions:
-                rewritten = rewrite_renamed_references(code, report.renamed)
-                if rewritten != code:
-                    report.rewritten_code += 1
-                self.helper_functions[key] = rewritten
-                report.added_helpers += 1
-            elif self.helper_functions[key] != code:
-                report.conflicts.append(
-                    {"kind": "helper", "name": key, "resolution": "kept_existing"}
-                )
-
+        """Preflight an isolated merge; commit six tables and owner only on success."""
+        from .merge import TABLES, prepare
+        owner, incoming = self.publication_owner(), other.publication_owner()
+        if incoming is not None and owner is not None and owner is not incoming:
+            from ..delivery.publication import PublicationError
+            raise PublicationError('candidate_sdk_request_mismatch')
+        tables, report = prepare(self, other)
+        if self.publication_owner() is not owner or other.publication_owner() is not incoming:
+            from .merge import SDKMergeError
+            raise SDKMergeError('candidate_owner_changed')
+        previous = {name: getattr(self, name) for name in TABLES}
+        prior_binding = _PUBLICATION_CANDIDATES.get(id(self))
+        try:
+            if incoming is not None and owner is None:
+                self.bind_publication_candidate(incoming)
+            vars(self).update(tables)
+        except BaseException:
+            vars(self).update(previous)
+            if prior_binding is None:
+                _PUBLICATION_CANDIDATES.pop(id(self), None)
+            else:
+                _PUBLICATION_CANDIDATES[id(self)] = prior_binding
+            raise
         return report
 
     def export_enums_py(self) -> str:
@@ -341,8 +462,14 @@ class SDKLibrary:
             lines.append("")
         return "\n".join(lines)
 
-    def write_bundle_files(self, sdk_dir: str | Path) -> Path:
+    def write_bundle_files(self, sdk_dir: str | Path, *, publication_service=None) -> Path:
         """把可 import 的 bundle 文件（__init__/enums/dataclasses/helpers）写入指定目录。"""
+        if publication_service is not None:
+            from ..delivery.publication import PublicationService
+            if type(publication_service) is not PublicationService:
+                raise TypeError("Expected a concrete publication service")
+            return publication_service.export_sdk()
+        _publication_write_root(self, sdk_dir)
         sdk_dir = Path(sdk_dir)
         sdk_dir.mkdir(parents=True, exist_ok=True)
         (sdk_dir / "__init__.py").write_text('"""Shared SDK for converted LabVIEW VIs."""\n', encoding="utf-8")
@@ -351,8 +478,10 @@ class SDKLibrary:
         (sdk_dir / "helpers.py").write_text(self.export_helpers_py() or "pass\n", encoding="utf-8")
         return sdk_dir
 
-    def write_python_bundle(self, output_root: str | Path) -> Path:
+    def write_python_bundle(self, output_root: str | Path, *, publication_service=None) -> Path:
         """Guide §5.5 step 2.7 — 写出可 import 的 sdk/ 并顺带 save 持久化 JSON。"""
+        if publication_service is not None:
+            return self.write_bundle_files(output_root, publication_service=publication_service)
         sdk_dir = self.write_bundle_files(Path(output_root) / "sdk")
         self.save(sdk_dir)
         return sdk_dir
@@ -362,6 +491,7 @@ class SDKLibrary:
         持久化到目录：JSON 存结构，converted_* 按 stem 拆文件。
         index.json 把 stem 映回原始路径键，load 时才能恢复跨机路径。
         """
+        _publication_write_root(self, directory)
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
         (root / "subvi_signatures.json").write_text(
@@ -508,3 +638,14 @@ class SDKLibrary:
             declaration_status=ir.get("interface_status", "inferred"),
             output_slots=ir.get("output_slots", {}), target_abis=ir.get("target_abis", {}),
         )
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "SDKLibrary": SDKLibrary,
+    "SubVISignature": SubVISignature,
+    "ParamSignature": ParamSignature,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]

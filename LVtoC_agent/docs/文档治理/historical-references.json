@@ -1,0 +1,660 @@
+{
+  "references": {
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261017T100929048057Z-A16-acceptance/独立交付终审.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 57,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A16浏览器验收协议与实测报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 74,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化W2接口与证据映射.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 555,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A06a安装补验报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 555,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T125335204094Z-W2-design/独立W2设计审查.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 555,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化阶段交付索引.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 565,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A04b实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 577,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化整体复核与下一切片建议.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 587,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A17b实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 597,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A17b水位前缀设计与原型评审.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 606,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A17a取消队列风险评审.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 615,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A17前置回归修复报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 625,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A17a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 636,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A16a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 661,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A16a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 670,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A10b实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 678,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A10b冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 687,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A10a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 695,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A10a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 704,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A12a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 712,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A12a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 721,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A08a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 729,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A08a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 738,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A06后续端口实施准备.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 745,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A06a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 754,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A06a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 763,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A14实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 794,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T075555912200Z-A14/独立审查报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 794,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A14冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 803,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A09-A15实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 810,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T073009289391Z-A09-A15/独立审查报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 810,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A09-A15冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 828,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A02c-A03a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 835,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T070532483835Z-A02c-A03a/独立审查报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 835,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A02c-A03a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 846,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A02ab实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 853,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T064542372205Z-A02ab/独立审查报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 853,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A02ab冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 862,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A05a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 871,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T063135213766Z-A05a/独立审查报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 871,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化决策记录.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 880,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T060308441296Z-A04a-config-only/验收结果与待决取舍.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 887,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T060308441296Z-A04a-config-only/批准与判读.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 895,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T055417449393Z-A04a-structural/结构修订与正确性报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 901,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T052927290132Z-A04a-ABBA-attempt02/同期配对诊断报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 909,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/architecture-benchmark/a04a-abba-02/analysis/attempt02-evidence.zip": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 912,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T052927290132Z-A04a-ABBA-attempt02/恢复批准与协议.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 919,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T050310847944Z-A04a-ABBA/中断恢复核验报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 926,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T050310847944Z-A04a-ABBA/材料身份.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 926,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T050310847944Z-A04a-ABBA/批准与诊断协议.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 935,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化A04a实施与增益报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 942,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/architecture-benchmark/a04a-evidence-02/a04a-evidence.zip": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 946,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T043442781311Z-A04a/最终验证记录.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 948,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T043442781311Z-A04a/父批准与A04a冻结契约.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 953,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化W0退出报告.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 970,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T0340345410701Z-W0/W0补充验证记录.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 961,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化W0责任与兼容清单.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 970,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化性能基线与验收.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 970,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T0340345410701Z-W0/W0验证记录.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 975,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T0340345410701Z-W0/W0安全检查点与恢复入口.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 985,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261011T0315116591112Z/修订验证记录.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 994,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/前后端工作台开发交接.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 1554,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../../.claude/loop.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "outside-application",
+      "line_at_capture": 1025,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/grouped-toolbar-20261008/build-final.log": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1094,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/grouped-toolbar-20261008/pytest-full-final.log": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1095,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/grouped-toolbar-20261008/browser-final/results.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1097,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/openpyxl-retest-20261008-07cae152b5d2/summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1104,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/starsim-validation-20261007-200628-c7d84037/validation-summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1134,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/readiness-final-20261006-05/validation-summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1169,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/pytest-offline-20261006-32e681bbb133407890cb643b0cf039ba/summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1182,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/pytest-offline-20261006-aca8cb27cc514f38a4ff6d35ea02310f/summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1182,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/pytest-offline-20261006-570d0bfd78db46f484348a9b302a88a0/summary.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1182,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-2406485319264cf4a62e6913290881be/production-replay.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-2406485319264cf4a62e6913290881be/behavior-acceptance.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-2406485319264cf4a62e6913290881be/c-commands.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-84adbbb4ded54f58ba5109c64d71d2ae/production-replay.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-84adbbb4ded54f58ba5109c64d71d2ae/behavior-acceptance.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../output/acceptance-20261006-typed-84adbbb4ded54f58ba5109c64d71d2ae/c-commands.json": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "nonportable-target",
+      "line_at_capture": 1183,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/P0-P2框架优化实施方案.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 1614,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/框架优化方案.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 1642,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../../.claude/skills/project-architecture-workflow/SKILL.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "outside-application",
+      "line_at_capture": 1753,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|../../.claude/skills/prepare-project-commit/SKILL.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "outside-application",
+      "line_at_capture": 1754,
+      "replacement": "../../项目更新文档.md#history",
+      "disposition": "historical-unavailable",
+      "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    }
+  }
+}

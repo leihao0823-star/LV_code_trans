@@ -9,24 +9,29 @@
   width: 180px;
   max-width: calc(100vw - 32px);
   padding: var(--space-1);
-  background: var(--surface-panel);
+  background: var(--surface-raised);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 6px 24px #0003;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
 }
 
 .wb-context-menu button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
-  padding: var(--space-2);
+  min-height: 30px;
+  padding: 6px 8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
+  font-size: 12px;
 }
+.wb-context-menu .wb-menu-danger { color: var(--action-danger); }
 
 .wb-context-menu button:hover,
 .wb-context-menu button:focus-visible {

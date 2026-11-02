@@ -336,3 +336,29 @@ class RunAggregate(JsonContract):
 
 def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "AgentStatus": AgentStatus,
+    "DiagnosticSeverity": DiagnosticSeverity,
+    "ReviewVerdict": ReviewVerdict,
+    "JsonContract": JsonContract,
+    "ArtifactRef": ArtifactRef,
+    "AgentTaskContext": AgentTaskContext,
+    "AgentDiagnostic": AgentDiagnostic,
+    "SubVIParseRequest": SubVIParseRequest,
+    "SubVIParseResult": SubVIParseResult,
+    "ViCallNode": ViCallNode,
+    "ViLogicTree": ViLogicTree,
+    "CodeOptimizationRequest": CodeOptimizationRequest,
+    "CodeOptimizationResult": CodeOptimizationResult,
+    "ReviewFinding": ReviewFinding,
+    "CodeReviewRequest": CodeReviewRequest,
+    "CodeReviewResult": CodeReviewResult,
+    "AggregateItem": AggregateItem,
+    "RunAggregate": RunAggregate,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]

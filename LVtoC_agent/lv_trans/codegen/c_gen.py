@@ -207,7 +207,7 @@ class CGenerator(BaseGenerator):
     cases; remaining flat IF/WHILE/FOR still rebuild braces from indent levels.
     """
 
-    def generate(self, module: IrModule, subvis: list[ConvertedVI]) -> tuple[str, str]:
+    def generate(self, module: IrModule, subvis: list[ConvertedVI], *, facts_access=None) -> tuple[str, str]:
         """生成 ``(header, source)``；对象型 mode 带 ``*_t`` 与 ``self`` 参数。
 
         Returns ``(header, source)``. Object-like modes get a state struct so
@@ -219,10 +219,19 @@ class CGenerator(BaseGenerator):
         prepared = getattr(self, "prepared_context", None) or prepare_codegen(module, subvis)
         module = prepared.module
         from .c_runtime import ABI_VERSION, parameter_declarations, uses_typed_c
-        if uses_typed_c(module):
+        from ..ir.source_ledger import validate_module, verify_generated
+        ledger = validate_module(module)
+        if ledger is not None or uses_typed_c(module):
             from .typed_c import TypedCEmitter
-            header, source, self.last_lowering_report = TypedCEmitter(prepared).generate()
+            emitter = TypedCEmitter(prepared)
+            if facts_access is None:
+                header, source, self.last_lowering_report = emitter.generate()
+                receipt = getattr(emitter, "source_ledger_receipt", None)
+            else:
+                (header, source, self.last_lowering_report), receipt = facts_access.emit_typed(
+                    prepared, "c", TypedCEmitter, with_receipt=True)
             source, formatting = format_source(source, "c")
+            verify_generated(receipt, source, header)
             try:
                 c_parameters = parameter_declarations(module.terminals)
             except ValueError:
@@ -237,9 +246,22 @@ class CGenerator(BaseGenerator):
                 "readability": measure_readability(source, "c", prepared.name_plan,
                     prepared.pass_diagnostics + [formatting], contract),
             })
+            if receipt is not None:
+                self.last_quality_report["source_operation_ledger"] = receipt
             return header, source
         self.last_lowering_report = LoweringReport(module.vi_name, module.vi_path, status="NOT_VERIFIED")
         self.last_quality_report = None
+        from ..registry.hashing import canonical_path_key
+        self._scalar_c_headers = {canonical_path_key(rec.vi_path): Path(rec.header_file).name
+                                  for rec in subvis if rec.header_file}
+        self._scalar_call_types = {}
+        self._scalar_call_serial = 0
+        mapping = prepared.name_plan.mapping("c")
+        self._scalar_call_reserved = set(mapping) | set(mapping.values())
+        self._scalar_call_reserved.update(_sanitize_name(item.name) for item in module.terminals)
+        for node in walk_ir_nodes(module.body):
+            self._scalar_call_reserved.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
+                str(node.attrs.get("target", "")) + " " + " ".join(node.attrs.get("targets") or [])))
         vi_path = Path(module.vi_path)
         fn_name = vi_to_function_name(vi_path, TargetLanguage.C)
         guard = f"{fn_name.upper()}_H"
@@ -355,6 +377,12 @@ class CGenerator(BaseGenerator):
             "readability": measure_readability(source_text, "c", prepared.name_plan,
                                                prepared.pass_diagnostics + [diagnostic, formatting], contract),
         })
+        from ..ir.type_codec import terminal_to_dict
+        self.last_quality_report["c_call_contract"] = {
+            "abi": "legacy-scalar-v1", "vi_path": str(module.vi_path), "symbol": fn_name,
+            "mode": module.mode, "return_type": ret_type,
+            "terminals": [terminal_to_dict(item) for item in module.terminals],
+        }
         return header_text, source_text
 
     @classmethod
@@ -873,6 +901,98 @@ class CGenerator(BaseGenerator):
             return False
         return True
 
+    def _emit_scalar_subvi_call(self, node, pad, declared):
+        from ..ir.type_codec import terminal_from_dict, type_to_dict
+        from ..ir.types import LvType, LvTypeKind, TerminalDirection
+        from ..registry.hashing import canonical_path_key
+
+        try:
+            call = node.attrs["call_expression"]
+            contract = node.attrs["c_call_contract"]
+            if not isinstance(call, dict) or not isinstance(contract, dict):
+                raise ValueError("missing C call contract")
+            path = node.attrs["subvi_path"]
+            if not isinstance(path, str) or not Path(path).is_absolute():
+                raise ValueError("C declaration requires an exact path")
+            callee = vi_to_function_name(Path(path), TargetLanguage.C)
+            if (call.get("c_abi") != "legacy-scalar-v1" or contract.get("abi") != "legacy-scalar-v1"
+                    or contract.get("mode") != "function" or contract.get("return_type") != "void"
+                    or canonical_path_key(contract["vi_path"]) != canonical_path_key(path)
+                    or contract.get("symbol") != callee
+                    or self._scalar_c_headers.get(canonical_path_key(path)) != callee + ".h"):
+                raise ValueError("missing exact scalar C declaration")
+            if not isinstance(contract.get("terminals"), list):
+                raise ValueError("invalid C terminal declaration")
+            scalar = (LvTypeKind.DBL, LvTypeKind.I32, LvTypeKind.BOOLEAN)
+            known_types = [type_to_dict(LvType(kind)) for kind in scalar]
+            if any(not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                   or not item["name"].strip() or item.get("type_details") not in known_types
+                   for item in contract["terminals"]):
+                raise ValueError("invalid C terminal type/name")
+            terminals = [terminal_from_dict(item) for item in contract["terminals"]]
+            if (len({_sanitize_name(item.name) for item in terminals}) != len(terminals)
+                    or any(not item.name for item in terminals)):
+                raise ValueError("ambiguous C terminal names")
+            if any(item.lv_type.kind not in scalar or item.direction not in
+                   (TerminalDirection.INPUT, TerminalDirection.OUTPUT) for item in terminals):
+                raise ValueError("unsupported scalar C declaration")
+            inputs = [item for item in terminals if item.direction == TerminalDirection.INPUT]
+            outputs = [item for item in terminals if item.direction == TerminalDirection.OUTPUT]
+            if not isinstance(call.get("args"), list) or any(not isinstance(arg, dict) for arg in call["args"]):
+                raise ValueError("invalid C input expressions")
+            args = _split_top_level_c_args(str(node.attrs.get("args", "")))
+            if (type(call.get("return_arity")) is not int or call["return_arity"] != len(outputs)
+                    or len(args) != len(inputs) or len(call["args"]) != len(inputs)
+                    or [arg["type"] for arg in call["args"]] != [type_to_dict(item.lv_type) for item in inputs]
+                    or [type_to_dict(item.lv_type) for item in outputs] != call["all_return_types"]):
+                raise ValueError("C call arity/type mismatch")
+            slot = call.get("generated_slot")
+            if slot is not None and (type(slot) is not int or not 0 <= slot < len(outputs)):
+                raise ValueError("invalid C output projection")
+            selected = outputs if slot is None else [outputs[slot]]
+            targets = node.attrs.get("targets", [])
+            if (not isinstance(targets, list) or len(targets) != len(selected)
+                    or call["types"] != [type_to_dict(item.lv_type) for item in selected]
+                    or any(not isinstance(target, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", target)
+                           for target in targets)):
+                raise ValueError("invalid C result bindings")
+            target_types = dict(self._scalar_call_types)
+            for target, terminal in zip(targets, selected):
+                typ = resolve_type(terminal.lv_type).c
+                if ((target in declared and target_types.get(target) != typ)
+                        or (target in target_types and target_types[target] != typ)):
+                    raise ValueError("C result aliases an incompatible binding")
+                target_types[target] = typ
+        except (KeyError, TypeError, ValueError):
+            return [f"{pad}/* UNLOWERED: SubVI lacks a compatible scalar C call contract */"]
+
+        lines, results = [], []
+        for terminal in outputs:
+            self._scalar_call_serial += 1
+            name = "lv_call_result_{}".format(self._scalar_call_serial)
+            while name in self._scalar_call_reserved or name in declared:
+                name += "_value"
+            self._scalar_call_reserved.add(name)
+            declared.add(name)
+            results.append(name)
+            lines.append(f"{pad}{resolve_type(terminal.lv_type).c} {name} = 0;")
+        actual, input_index, output_index = [], 0, 0
+        for terminal in terminals:
+            if terminal.direction == TerminalDirection.INPUT:
+                actual.append(self._expr(args[input_index]))
+                input_index += 1
+            else:
+                actual.append("&" + results[output_index])
+                output_index += 1
+        lines.append(f"{pad}{callee}({', '.join(actual)});")
+        selected_results = results if slot is None else [results[slot]]
+        for target, terminal, result in zip(targets, selected, selected_results):
+            prefix = "" if target in declared else resolve_type(terminal.lv_type).c + " "
+            lines.append(f"{pad}{prefix}{target} = {result};")
+            declared.add(target)
+            self._scalar_call_types[target] = resolve_type(terminal.lv_type).c
+        return lines
+
     def _emit_node_c(self, node, pad: str, declared: set[str]) -> list[str]:
         """单节点 → C 行；无可靠映射时注释保留原文（可见、可编译失败定位）。
 
@@ -925,6 +1045,8 @@ class CGenerator(BaseGenerator):
         if node.kind == IrNodeKind.FEEDBACK:
             return [f"{pad}/* feedback/delay: {node.attrs.get('raw', '')} */"]
         if node.kind == IrNodeKind.CALL:
+            if node.attrs.get("call_kind") == "subvi" and node.attrs.get("resolved"):
+                return self._emit_scalar_subvi_call(node, pad, declared)
             args = self._expr(node.attrs.get("args", ""))
             callee = node.attrs.get("callee", "")
             if not callee and node.attrs.get("call_kind") == "subvi":

@@ -31,11 +31,21 @@ def resolve_ai_runtime(
     The client remains mutable for request-local call accounting.
     """
     resolved = copy(client) if client is not None else AiClient()
+    execution_context = (resolved.gateway.execution_context if isinstance(resolved, AiClient)
+                         and hasattr(resolved, 'gateway') else None)
     resolved.config = copy(resolved.config)
+    captured = getattr(resolved, '_bound_profile', None) if isinstance(resolved, AiClient) else None
+    if captured is not None:
+        captured.apply_view(resolved.config)
     available = bool(resolved.config.api_key)
     requested_enabled = resolved.config.enabled if use_ai is None else use_ai
     effective = bool(requested_enabled and available)
-    resolved.config.enabled = effective
+    from ..configuration import ConfigurationService
+    ConfigurationService.apply_conversion_policy(resolved.config, effective, profile=captured)
+    if isinstance(resolved, AiClient):
+        resolved.bind_runtime_profile(captured.with_enabled(effective) if captured is not None else None)
+        if execution_context is not None:
+            resolved.gateway.bind_execution_context(execution_context)
     return AiRuntime(
         requested=use_ai,
         available=available,

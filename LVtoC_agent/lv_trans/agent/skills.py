@@ -8,9 +8,12 @@ from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .tool_definitions import TOOL_DEFINITIONS
+
 SKILL_CATALOG_VERSION = "1"
-READ_TOOLS = ("inspect_vi", "read_vi_section", "inspect_vi_folder", "inspect_vi_batch")
-WRITE_TOOLS = ("convert_vi", "convert_vi_folder", "convert_vi_batch")
+_SKILL_TOOL_DEFINITIONS = tuple(sorted(TOOL_DEFINITIONS, key=lambda item: item.skill_order))
+READ_TOOLS = tuple(item.name for item in _SKILL_TOOL_DEFINITIONS if not item.writes_code)
+WRITE_TOOLS = tuple(item.name for item in _SKILL_TOOL_DEFINITIONS if item.writes_code)
 ALL_TOOLS = READ_TOOLS + WRITE_TOOLS
 PHASES = ("main", "inspection", "analysis", "synthesis", "refinement", "conversion", "review")
 MAX_SELECTED_SKILLS = 5

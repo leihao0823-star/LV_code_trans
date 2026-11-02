@@ -232,3 +232,8 @@ def _parse_frames(args: str) -> list[str]:
     if buf:
         frames.append("".join(buf))
     return [f.strip().strip("\"'") for f in frames if f.strip()]
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

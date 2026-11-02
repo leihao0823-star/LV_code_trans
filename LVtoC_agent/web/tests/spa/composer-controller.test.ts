@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConversationDetailDto, RunCreateRequest, RunSubmissionDto } from "../../src/contracts/api";
+import type { ConversationDetailDto, RunCreateRequest, RunSubmissionDto, RunDetailDto } from "../../src/contracts/api";
 import { ComposerController, useComposerStore } from "../../src/features/composer/ComposerController";
 import { initialProjection, useRunsStore } from "../../src/stores/runs";
 import { ApiError } from "../../src/transport/http";
@@ -24,6 +24,8 @@ function fakeClient() {
     createRun: vi.fn<(id: string, body: RunCreateRequest) => Promise<RunSubmissionDto>>(async (id) => accepted(id)),
     findRunByIdempotency: vi.fn<(id: string, key: string) => Promise<RunSubmissionDto | null>>().mockResolvedValue(null),
     requestPicker: vi.fn(async () => ({ grant_id: "grant", display_name: "测量.vi", kind: "file" })),
+    cancelRun: vi.fn(async () => ({ status: "canceling" })),
+    getRun: vi.fn(async (id: string, requestId: string) => ({ ...accepted(id), request_id: requestId, high_water: 1 })),
   };
 }
 let client: ReturnType<typeof fakeClient>;
@@ -364,5 +366,171 @@ describe("submission/run ownership and grant safety", () => {
     expect(entry().submission?.status).toBe("accepted");
     expect(entry().conflict).toBe(true);
     expect(entry().baseline.text).toBe("send me");
+  });
+});
+
+
+describe("ordinary cancellation ownership and GET reconciliation", () => {
+  const snapshot = (status = "running", sequence = 2): RunDetailDto => ({
+    ...accepted(), status, last_sequence: sequence, high_water: sequence,
+    projection: { ...initialProjection(), status, terminal: ["canceled", "completed", "failed", "interrupted"].includes(status),
+      last_sequence: sequence },
+  });
+  const cancellation = () => entry().cancellations["run-a"]!;
+  beforeEach(() => { useRunsStore.getState().beginTail("a", "run-a", { ...initialProjection(), status: "running", last_sequence: 1 }); });
+
+  it.each(["canceling", "canceled", "already_terminal"])("GET distinguishes %s from an actual completed terminal", async (status) => {
+    client.cancelRun.mockResolvedValue({ status });
+    client.getRun.mockResolvedValue(snapshot("completed"));
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation()).toMatchObject({ status: "resolved", message: "运行已完成。", checking: false });
+    expect(useRunsStore.getState().tails["run-a"]?.projection.status).toBe("completed");
+    await controller.requestCancel("a", "run-a");
+    expect(client.cancelRun).toHaveBeenCalledTimes(1);
+    expect(client.getRun).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["canceled", "failed", "interrupted"])("only validated GET reports the %s terminal", async (status) => {
+    client.getRun.mockResolvedValue(snapshot(status));
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation().status).toBe("resolved");
+    expect(useRunsStore.getState().tails["run-a"]?.projection).toMatchObject({ status, terminal: true });
+  });
+
+  it("keeps 503 unknown after an active GET and query failure, with stable text and no POST replay after remount", async () => {
+    client.cancelRun.mockRejectedValue(failure(503)); client.getRun.mockResolvedValue(snapshot());
+    const token = controller.mount("a");
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation().status).toBe("uncertain");
+    const first = cancellation().message;
+    await controller.checkCancellation("a", "run-a"); expect(cancellation().message).toBe(first);
+    client.getRun.mockRejectedValue(failure(503));
+    await controller.checkCancellation("a", "run-a");
+    expect(cancellation().message).toContain("状态查询失败");
+    const failed = cancellation().message;
+    await controller.checkCancellation("a", "run-a"); expect(cancellation().message).toBe(failed);
+    controller.leave("a", token); controller.mount("a");
+    await controller.requestCancel("a", "run-a"); expect(client.cancelRun).toHaveBeenCalledTimes(1);
+    expect(useRunsStore.getState().tails["run-a"]?.projection).toMatchObject({ terminal: false, cancel_requested: false });
+  });
+
+  it("retains definite 409 rejection and never replays", async () => {
+    client.cancelRun.mockRejectedValue(failure(409)); client.getRun.mockResolvedValue(snapshot());
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation()).toMatchObject({ status: "failed", checking: false });
+    expect(cancellation().message).toContain("取消请求失败");
+    await controller.requestCancel("a", "run-a"); expect(client.cancelRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a GET cancel_requested fact without inventing terminal completion", async () => {
+    client.cancelRun.mockRejectedValue(failure(503));
+    const detail = snapshot(); detail.projection = { ...detail.projection, cancel_requested: true };
+    client.getRun.mockResolvedValue(detail);
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation()).toMatchObject({ status: "accepted", message: "取消已请求，正在等待生效。" });
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+  });
+
+  it("does not treat an outer completed status ahead of the projection as cancellation success", async () => {
+    client.cancelRun.mockRejectedValue(failure(503)); client.getRun.mockResolvedValue({ ...snapshot(), status: "completed" });
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation().status).toBe("uncertain");
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+  });
+
+  it("keeps a newer SSE completed terminal over a late running GET", async () => {
+    const get = deferred<RunDetailDto>(); client.getRun.mockReturnValue(get.promise);
+    const pending = controller.requestCancel("a", "run-a"); await Promise.resolve();
+    useRunsStore.getState().replaceProjection("run-a", snapshot("completed", 3).projection as ReturnType<typeof initialProjection>);
+    get.resolve(snapshot("running", 2)); await pending;
+    expect(cancellation().message).toBe("运行已完成。");
+    expect(useRunsStore.getState().tails["run-a"]?.projection.status).toBe("completed");
+  });
+
+  it.each(["identity", "watermark", "projection"])("rejects a bad %s GET without changing the running projection", async (kind) => {
+    const bad = snapshot();
+    if (kind === "identity") bad.request_id = "foreign";
+    if (kind === "watermark") bad.high_water = 3;
+    if (kind === "projection") bad.projection = { ...bad.projection, terminal: true };
+    client.cancelRun.mockRejectedValue(failure(503)); client.getRun.mockResolvedValue(bad);
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation().status).toBe("uncertain");
+    expect(cancellation().message).toContain("状态查询失败");
+    expect(useRunsStore.getState().tails["run-a"]?.projection).toMatchObject({ last_sequence: 1, terminal: false });
+  });
+
+  it("deduplicates synchronous POST clicks and pending GET checks", async () => {
+    const post = deferred<{ status: string }>(); const get = deferred<RunDetailDto>();
+    client.cancelRun.mockReturnValue(post.promise); client.getRun.mockReturnValue(get.promise);
+    const pending = controller.requestCancel("a", "run-a");
+    await controller.requestCancel("a", "run-a"); expect(client.cancelRun).toHaveBeenCalledTimes(1);
+    post.resolve({ status: "canceling" }); await Promise.resolve(); await Promise.resolve();
+    await controller.checkCancellation("a", "run-a"); expect(client.getRun).toHaveBeenCalledTimes(1);
+    get.resolve(snapshot()); await pending;
+  });
+
+  it.each(["reset", "drop"])("ignores old GET work after %s and hydration of the same identity", async (action) => {
+    const get = deferred<RunDetailDto>(); client.getRun.mockReturnValue(get.promise);
+    const old = controller.requestCancel("a", "run-a"); await Promise.resolve();
+    if (action === "reset") controller.reset(); else controller.dropConversation("a");
+    controller.hydrate(conversation());
+    get.resolve(snapshot("canceled")); await old;
+    expect(entry().cancellations).toEqual({});
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+  });
+
+  it("keeps late old-run feedback separate from a new pending run and an ABA return", async () => {
+    const oldGet = deferred<RunDetailDto>(); const newPost = deferred<{ status: string }>();
+    client.getRun.mockReturnValueOnce(oldGet.promise);
+    const old = controller.requestCancel("a", "run-a"); await Promise.resolve();
+    useRunsStore.getState().beginTail("a", "new-run");
+    client.cancelRun.mockReturnValueOnce(newPost.promise);
+    const next = controller.requestCancel("a", "new-run");
+    oldGet.resolve(snapshot("canceled")); await old;
+    expect(entry().cancellations["new-run"]?.status).toBe("submitting");
+    await controller.requestCancel("a", "run-a"); expect(client.cancelRun).toHaveBeenCalledTimes(2);
+    newPost.resolve({ status: "canceling" }); client.getRun.mockResolvedValue({ ...snapshot(), request_id: "new-run" }); await next;
+  });
+
+  it("does not apply a GET across a recreated tail generation or leave its query busy", async () => {
+    const get = deferred<RunDetailDto>(); client.getRun.mockReturnValue(get.promise);
+    const pending = controller.requestCancel("a", "run-a"); await Promise.resolve();
+    useRunsStore.setState({ tails: {}, activeByConversation: {} }); useRunsStore.getState().beginTail("a", "run-a");
+    get.resolve(snapshot("canceled")); await pending;
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+    expect(cancellation().checking).toBe(false);
+  });
+
+
+  it("uses an actual projection canceling status with a false cancel flag as pending", async () => {
+    client.cancelRun.mockRejectedValue(failure(503)); client.getRun.mockResolvedValue(snapshot("canceling"));
+    await controller.requestCancel("a", "run-a");
+    expect(cancellation()).toMatchObject({ status: "accepted", message: "取消已请求，正在等待生效。" });
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+  });
+
+  it("keeps authoritative completed feedback when a concurrent GET rejects", async () => {
+    let reject!: (error: unknown) => void;
+    client.getRun.mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
+    const pending = controller.requestCancel("a", "run-a"); await Promise.resolve();
+    useRunsStore.getState().replaceProjection("run-a", snapshot("completed", 3).projection as ReturnType<typeof initialProjection>);
+    reject(failure(503)); await pending;
+    expect(cancellation()).toMatchObject({ status: "resolved", message: "运行已完成。", checking: false });
+  });
+
+  it.each(["reset", "drop", "generation"])("does not accept an old POST response across %s", async (action) => {
+    const post = deferred<{ status: string }>(); client.cancelRun.mockReturnValue(post.promise);
+    const pending = controller.requestCancel("a", "run-a");
+    if (action === "generation") {
+      useRunsStore.setState({ tails: {}, activeByConversation: {} }); useRunsStore.getState().beginTail("a", "run-a");
+    } else {
+      if (action === "reset") controller.reset(); else controller.dropConversation("a");
+      controller.hydrate(conversation());
+    }
+    post.resolve({ status: "canceled" }); await pending;
+    expect(client.getRun).not.toHaveBeenCalled();
+    expect(useRunsStore.getState().tails["run-a"]?.projection.terminal).toBe(false);
+    if (action === "generation") expect(cancellation().status).toBe("uncertain");
+    else expect(entry().cancellations).toEqual({});
   });
 });

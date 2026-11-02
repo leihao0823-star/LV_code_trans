@@ -4,9 +4,14 @@ from __future__ import annotations
 import json
 import os
 
+from lv_trans.ai.client import AiClient, AiConfig
 from lv_trans.batch.freshness import make_extraction_record, validate_extraction_record
 from lv_trans.graph.deps_first import load_pseudo_cache, load_pseudo_records
 from lv_trans.output_layout import extract_record_path, internal_artifact_key
+
+
+def _offline_ai_client():
+    return AiClient(config=AiConfig(enabled=False, api_key=""))
 
 
 def test_bridge_producer_shared_reader_roundtrip_and_changed_source(tmp_path):
@@ -40,7 +45,7 @@ def test_single_requires_exact_bound_supplied_material(tmp_path):
     vi.write_bytes(b"source")
     record = tmp_path / "bound.json"
     record.write_text(json.dumps(make_extraction_record(vi, "original", "interface")), encoding="utf-8")
-    pipeline = SingleVIPipeline(output_dir=tmp_path / "out", use_ai=False)
+    pipeline = SingleVIPipeline(output_dir=tmp_path / "out", use_ai=False, ai_client=_offline_ai_client())
     result = pipeline.run(vi, pseudo="different", extraction_record=record)
     assert result.errors == ["extraction_material_mismatch"]
     assert not result.source_file
@@ -62,7 +67,7 @@ def test_single_bound_record_produces_factual_paths_without_graph_claim(tmp_path
     record = tmp_path / "bound.json"
     record.write_text(json.dumps(make_extraction_record(
         vi, pseudo, "Inputs:\n  Input (Double)\nOutputs:\n  Output (Double)\n")), encoding="utf-8")
-    result = SingleVIPipeline(output_dir=tmp_path / "out", use_ai=False).run(vi, extraction_record=record)
+    result = SingleVIPipeline(output_dir=tmp_path / "out", use_ai=False, ai_client=_offline_ai_client()).run(vi, extraction_record=record)
     facts = result.registration_facts
     assert facts["vi_path"] == canonical_path_key(vi)
     assert facts["extraction_file"] == str(record)

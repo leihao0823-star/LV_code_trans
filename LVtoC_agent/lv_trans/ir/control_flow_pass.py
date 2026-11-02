@@ -314,3 +314,8 @@ def shift_terminal_replacements(node: TypedIrNode) -> dict[str, str]:
         replacements[str(record.get("read_terminal") or f"{register}.tli")] = register
         replacements[str(record.get("output_terminal") or f"{register}.tro")] = register
     return replacements
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

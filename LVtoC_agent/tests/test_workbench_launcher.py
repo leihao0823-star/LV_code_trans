@@ -274,8 +274,12 @@ class OfflineProviderResponse:
         self.body = json.dumps({"choices": [{"message": message or {}, "finish_reason": "stop"}]}).encode("utf-8")
         self.closed = threading.Event()
         self.reading = threading.Event()
-    def read(self):
-        return self.body
+        self.offset = 0
+    def read(self, size=-1):
+        end = len(self.body) if size < 0 else self.offset + size
+        chunk = self.body[self.offset:end]
+        self.offset += len(chunk)
+        return chunk
     def __enter__(self):
         return self
     def __exit__(self, *args):
@@ -287,6 +291,68 @@ class OfflineProviderResponse:
         assert self.closed.wait(5), "blocked fake transport was not closed"
         return
         yield b""
+
+
+def test_offline_response_consumes_sized_reads_and_repeated_eof():
+    response = OfflineProviderResponse({"content": "分块读取"})
+    assert response.read(0) == b""
+    prefix = response.read(7)
+    assert len(prefix) == 7
+    assert prefix + response.read() == response.body
+    assert response.read(1) == response.read() == b""
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed", "canceled"])
+def test_production_nonstream_chunks_preserve_terminal_and_close(tmp_path, monkeypatch, outcome):
+    response = OfflineProviderResponse({"role": "assistant", "content": "完整分块回答"})
+    original_read = response.read
+    entered, release = threading.Event(), threading.Event()
+    sizes = []
+    def read(size=-1):
+        assert 0 < size <= 64 * 1024
+        sizes.append(size)
+        if len(sizes) == 2:
+            if outcome == "failed":
+                raise OSError("fixture read failed")
+            if outcome == "canceled":
+                entered.set()
+                assert release.wait(5)
+        return original_read(min(size, 7))
+    response.read = read
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: response)
+    service, scheduler = _real_production_service(tmp_path)
+    worker = None
+    try:
+        conversation = service.create_conversation()
+        record = service.send_message(conversation.id, "hello")
+        if outcome == "canceled":
+            worker = scheduler.run_next_async()
+            assert entered.wait(5)
+            service.cancel_run(conversation.id, record.request_id)
+            assert response.closed.is_set()
+            release.set()
+            worker.join(5)
+            assert not worker.is_alive()
+        else:
+            scheduler.run_next()
+        terminal = service.get_run(conversation.id, record.request_id)
+        assert terminal.status == outcome
+        events = service.get_run_events(conversation.id, record.request_id)
+        assert sum(e.type.value == "run.terminal" for e in events) == 1
+        assert not any(e.type.value == "run.force_cancel_requested" for e in events)
+        assert response.closed.is_set() and len(sizes) >= 2
+        if outcome == "completed":
+            messages = service.list_messages(conversation.id)
+            assert any(m.payload.get("content") == "完整分块回答" for m in messages)
+        else:
+            assert not any(m.payload.get("content") == "完整分块回答"
+                           for m in service.list_messages(conversation.id))
+    finally:
+        release.set()
+        response.close()
+        if worker is not None:
+            worker.join(5)
+        service.close()
 
 
 def _real_production_service(tmp_path):
@@ -693,6 +759,9 @@ def test_registry_bridge_approval_relays_summary_and_result():
 
 
 def _quiet_runtime(monkeypatch):
+    if sys.platform == "win32":
+        # Uvicorn's OS branch must not launch platform.py's shell `ver` fallback.
+        monkeypatch.setattr("platform.system", lambda: "Windows")
     monkeypatch.setattr(
         "lv_trans.desktop_runtime.desktop_runtime_problem", lambda: ""
     )
@@ -1251,30 +1320,32 @@ def test_console_and_all_bat_branches_share_launcher():
     assert 'lv-agent-desktop = "lv_trans.workbench.launcher:main"' in project
     bat = (root / "run_lv_agent.bat").read_text(encoding="utf-8")
     probes = [line for line in bat.splitlines() if ' -c "' in line]
-    assert len(probes) == 3
-    for line in probes:
+    assert len(probes) == 4
+    for line in probes[:3]:
         assert all(name in line for name in ("pythoncom", "win32com.client", "fastapi", "uvicorn"))
         assert "struct.calcsize('P') * 8 == %LV_TRANS_LABVIEW_BITNESS%" in line
         assert " -B -c " in line
+    assert all(name in probes[3] for name in (
+        "pythoncom", "win32com.client", "fastapi", "uvicorn", "openpyxl"
+    ))
+    assert "actual == expected" in probes[3]
     branches = [line.strip() for line in bat.splitlines() if " -B scripts\\run_desktop_agent.py" in line]
     assert branches == [
         '".venv\\Scripts\\python.exe" -B scripts\\run_desktop_agent.py',
         'py -%%V-%LV_TRANS_LABVIEW_BITNESS% -B scripts\\run_desktop_agent.py',
         'python -B scripts\\run_desktop_agent.py',
+        '"%LV_AGENT_PYTHON%" -B scripts\\run_desktop_agent.py',
     ]
     assert bat.count("goto :finish") == 3
     assert "tkinter" not in bat.lower()
 
 
-def test_contract_export_uses_project_venv_without_bytecode():
+def test_contract_commands_use_one_explicit_driver():
     root = Path(__file__).resolve().parents[1]
     package = json.loads((root / "web" / "package.json").read_text(encoding="utf-8"))
-    command = package["scripts"]["contracts:openapi"]
-    assert command == (
-        "cd .. && .venv\\Scripts\\python.exe -B "
-        "-m lv_trans.workbench.api.export_schema --out web/openapi.workbench.json"
-    )
-    assert "py -" not in command
+    for mode in ("openapi", "generate", "check"):
+        assert package["scripts"]["contracts:" + mode] == "node scripts/contracts.mjs " + mode
+    assert "tests/contracts/*.test.mjs" in package["scripts"]["test"]
 
 
 @pytest.mark.parametrize("code", [0, 2, 3, 4])

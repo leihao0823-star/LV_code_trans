@@ -101,3 +101,10 @@ def classify_unlowered(source_line: str, *, line_hint: int = 0) -> UnsupportedEn
 def save_lowering_report(report: LoweringReport, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# Definition-time record methods for optional pure typed-emission values.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_KIND_PATTERNS = tuple(_KIND_PATTERNS)
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

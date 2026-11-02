@@ -466,3 +466,377 @@ ctl_result=panel.addArray(label="result",is_indicator=True,dim=1,dtype="I32")
                                       + 'x=ctl_values.t+[1.0]\nx.connectTo(ctl_result.t)\n'))
     with pytest.raises(ValueError, match='matching dimensions'):
         namespace['Calculation']([1.0, 2.0])
+
+
+# Explicit source support is independent of real VI/runner/oracle qualification.
+import pytest
+
+
+def _source_ledger_text(boolean=False):
+    output = ('ctl_result=panel.addBooleanControl(label="result",is_indicator=True)\n'
+              if boolean else
+              'ctl_result=panel.addNumericControl(label="result",is_indicator=True,dtype="I32")\n')
+    return ('# source ledger fixture: no VI execution\n'
+            'ctl_x=panel.addNumericControl(label="x",is_indicator=False,dtype="I32")\n'
+            + output + ('value=ctl_x.t>0\n' if boolean else 'value=ctl_x.t+1\n')
+            + 'value.connectTo(ctl_result.t)\n')
+
+
+def _source_ledger_module(source=None):
+    from lv_trans.ir.source_ledger import SourceTextProfile, source_text_support
+    source = _source_ledger_text() if source is None else source
+    with source_text_support(SourceTextProfile()):
+        return _module(source, 'result=vibridge.subvi("Calculation.vi", x)[0]')
+
+
+@pytest.mark.parametrize("boolean", [False, True])
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_actual_backends_cover_source_and_final_bytes(boolean, target):
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.ir.source_ledger import check_result, source_plan
+    module = _source_ledger_module(_source_ledger_text(boolean))
+    source, header, quality, lowering = generate_from_ir(module, [], TargetLanguage(target))
+    check_result(module, quality, source, header)
+    receipt = quality["source_operation_ledger"]
+    assert receipt["records"] == source_plan(module.pseudo_source)["records"]
+    assert len(receipt["emitted_operation_ids"]) == 2
+    assert receipt["qualification"] == "text-completeness-only"
+    assert lowering.status == "SUCCESS"
+    if target == "c":
+        assert ("lv_i32_add" in source) if not boolean else ("> 0" in source)
+        assert quality["abi"] == "lv-typed-values-v1"
+        assert "lv_i32_add" in header
+    else:
+        namespace = {}
+        exec(compile(source, "<isolated-generated-function>", "exec"), namespace)
+        assert namespace["Calculation"](2147483647) == (True if boolean else -2147483648)
+
+
+@pytest.mark.parametrize("extra", [
+    "VI.unrecognised_effect()", "from os import system", "x=unknown()",
+    "value=value", "value=1", "value=ctl_x.t/2", "value=-1",
+    "value=ctl_x.t and True", "value=ctl_x.t<False", "pass",
+    "value=1; other=2", "value=(\n1)", "value=ctl_result.t",
+])
+def test_source_ledger_rejects_unknown_duplicate_and_unrepresented_effects(extra):
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    source = _source_ledger_text().replace("value.connectTo", extra + "\nvalue.connectTo")
+    with pytest.raises(SourceLedgerError):
+        _source_ledger_module(source)
+
+
+@pytest.mark.parametrize("mutation", ["drop", "duplicate", "type", "operator", "output", "new_effect", "source"])
+def test_source_ledger_revalidates_real_ir_after_passes(mutation):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    module = _source_ledger_module()
+    if mutation == "drop":
+        module.body.pop(0)
+    elif mutation == "duplicate":
+        module.body.append(module.body[0])
+    elif mutation == "type":
+        module.body[0].attrs["expression"]["type"]["kind"] = "DBL"
+    elif mutation == "operator":
+        module.body[0].attrs["expression"]["operator"] = "-"
+    elif mutation == "output":
+        module.execution_outputs["result"]["name"] = "x"
+    elif mutation == "new_effect":
+        module.body[0].attrs["call_expression"] = {}
+    else:
+        module.pseudo_source += "# changed\n"
+    with pytest.raises(SourceLedgerError):
+        generate_from_ir(module, [], TargetLanguage.PYTHON)
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_detects_actual_emitter_omission(monkeypatch, target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.codegen.typed_python import TypedPythonEmitter
+    from lv_trans.codegen.typed_c import TypedCEmitter
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    emitter = TypedPythonEmitter if target == "python" else TypedCEmitter
+    monkeypatch.setattr(emitter, "nodes", lambda *args: None)
+    with pytest.raises(SourceLedgerError, match="omitted/duplicated"):
+        generate_from_ir(_source_ledger_module(), [], TargetLanguage(target))
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_rejects_post_emission_format_rewrite(monkeypatch, target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.codegen import readability_plan
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    original = readability_plan.format_source
+    def changed(source, target):
+        source, diagnostic = original(source, target)
+        return source + "\n", diagnostic
+    monkeypatch.setattr(readability_plan, "format_source", changed)
+    with pytest.raises(SourceLedgerError, match="bytes changed"):
+        generate_from_ir(_source_ledger_module(), [], TargetLanguage(target))
+
+
+def test_source_ledger_codec_loss_cannot_claim_profile_and_scope_resets():
+    from lv_trans.ir.source_ledger import SourceTextProfile, SourceLedgerError, source_text_support, active_profile
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    module = _source_ledger_module()
+    decoded = module_from_dict(module_to_dict(module))
+    assert active_profile() is None
+    with source_text_support(SourceTextProfile()):
+        with pytest.raises(SourceLedgerError, match="bound IR"):
+            generate_from_ir(decoded, [], TargetLanguage.PYTHON)
+    assert active_profile() is None
+
+
+def test_source_ledger_legacy_unknown_statement_remains_separate_compatibility_domain():
+    source = _source_ledger_text().replace("value.connectTo", "VI.unrecognised_effect()\nvalue.connectTo")
+    module = _module(source, 'result=vibridge.subvi("Calculation.vi", x)[0]')
+    assert module.dataflow_status == "complete"
+    assert not hasattr(module, "_source_text_profile")
+
+
+def test_source_ledger_real_single_consumer_and_unknown_source_block(tmp_path):
+    from lv_trans.ai.service import AiRuntime
+    from lv_trans.composition.conversion import compose_conversion
+    from lv_trans.ir.source_ledger import SourceTextProfile
+    from lv_trans.pipeline.single_vi import SingleVIPipeline
+    from lv_trans.ai.client import AiClient, AiConfig
+    runtime = AiRuntime(False, False, False, AiClient(AiConfig(enabled=False)))
+    app = compose_conversion(ai_runtime=runtime, source_text_profile=SourceTextProfile())
+    pipeline = SingleVIPipeline(output_dir=tmp_path / "valid", ai_runtime=runtime,
+                                conversion_application=app, use_llm_codegen=False)
+    vi = tmp_path / "Calculation.vi"
+    vi.write_bytes(b"inert source identity; never a real VI")
+    fence = chr(96) * 3
+    info = '#Function Prototype#\n' + fence + 'python\nresult=vibridge.subvi("Calculation.vi", x)[0]\n' + fence
+    result = pipeline.run(vi, pseudo=_source_ledger_text(), subvi_info=info, emit_c=True)
+    assert not result.errors, result.errors
+    assert result.source_file and Path(result.source_file).is_file()
+    assert result.validation["artifacts"]["c"]["abi"] == "lv-typed-values-v1"
+    bad = SingleVIPipeline(output_dir=tmp_path / "invalid", ai_runtime=runtime,
+                           conversion_application=app.child(), use_llm_codegen=False)
+    text = _source_ledger_text().replace("value.connectTo", "VI.unrecognised_effect()\nvalue.connectTo")
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    with pytest.raises(SourceLedgerError, match="unknown source call"):
+        bad.run(vi, pseudo=text, subvi_info=info, emit_c=True)
+    assert not list((tmp_path / "invalid").rglob(Path(result.source_file).name))
+    assert not list((tmp_path / "invalid").rglob("*.c"))
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+@pytest.mark.parametrize("literal", ["99", "__import__('os').system('no')", "True", "1+0"])
+def test_source_ledger_literal_spelling_is_not_an_unchecked_emitter_escape(target, literal):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    module = _source_ledger_module()
+    module.body[0].attrs["expression"]["args"][1]["literal"] = literal
+    with pytest.raises(SourceLedgerError, match="literal"):
+        generate_from_ir(module, [], TargetLanguage(target))
+
+
+def test_source_ledger_bound_module_cannot_downgrade_when_actual_pass_loses_profile(monkeypatch):
+    from lv_trans.codegen import readability_plan, generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    monkeypatch.setattr(readability_plan, "optimize",
+                        lambda module: module_from_dict(module_to_dict(module)))
+    with pytest.raises(SourceLedgerError, match="bound IR"):
+        generate_from_ir(_source_ledger_module(), [], TargetLanguage.PYTHON)
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_rejects_external_generated_dependencies(target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    with pytest.raises(ValueError, match="external generated dependencies"):
+        generate_from_ir(_source_ledger_module(), [object()], TargetLanguage(target))
+
+
+def _source_ledger_two_outputs():
+    return _source_ledger_text().replace(
+        "value=ctl_x.t+1",
+        'ctl_second=panel.addNumericControl(label="second",is_indicator=True,dtype="I32")\nvalue=ctl_x.t+1'
+    ) + "value.connectTo(ctl_second.t)\n"
+
+
+def _source_ledger_two_output_module():
+    from lv_trans.ir.source_ledger import SourceTextProfile, source_text_support
+    with source_text_support(SourceTextProfile()):
+        return _module(_source_ledger_two_outputs(),
+                       'result,second=vibridge.subvi("Calculation.vi", x)')
+
+
+def test_source_ledger_actual_c_cannot_hide_one_omitted_output(monkeypatch):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.codegen.typed_c import TypedCEmitter
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    original = TypedCEmitter.emit
+    def emit(self, line, *args):
+        if line.startswith("*out_result ="):
+            return
+        return original(self, line, *args)
+    monkeypatch.setattr(TypedCEmitter, "emit", emit)
+    with pytest.raises(SourceLedgerError, match="output projection emitted no assignment"):
+        generate_from_ir(_source_ledger_two_output_module(), [], TargetLanguage.C)
+
+
+@pytest.mark.parametrize("change", ["terminals", "output_slots"])
+def test_source_ledger_preserves_actual_connector_order_and_slots(change):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    module = _source_ledger_two_output_module()
+    if change == "terminals":
+        module.terminals.reverse()
+    else:
+        module.output_slots["result"] = 1
+    with pytest.raises(SourceLedgerError, match="interface order/slot"):
+        generate_from_ir(module, [], TargetLanguage.PYTHON)
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_actual_assignment_cannot_be_replaced_by_other_emission(monkeypatch, target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.codegen.typed_python import TypedPythonEmitter
+    from lv_trans.codegen.typed_c import TypedCEmitter
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    kind = TypedPythonEmitter if target == "python" else TypedCEmitter
+    original = kind.emit
+    def emit(self, line, *args):
+        if line.startswith("value ="):
+            return original(self, "# omitted" if target == "python" else "(void)0;", *args)
+        return original(self, line, *args)
+    monkeypatch.setattr(kind, "emit", emit)
+    with pytest.raises(SourceLedgerError, match="emitted no assignment"):
+        generate_from_ir(_source_ledger_module(), [], TargetLanguage(target))
+
+
+@pytest.mark.parametrize("change", ["repair", "disk"])
+def test_source_ledger_single_final_recording_rejects_changed_bytes(tmp_path, monkeypatch, change):
+    from lv_trans.ai.service import AiRuntime
+    from lv_trans.ai.client import AiClient, AiConfig
+    from lv_trans.composition.conversion import compose_conversion
+    from lv_trans.ir.source_ledger import SourceTextProfile, SourceLedgerError
+    from lv_trans.pipeline import single_vi
+    runtime = AiRuntime(False, False, False, AiClient(AiConfig(enabled=False)))
+    app = compose_conversion(ai_runtime=runtime, source_text_profile=SourceTextProfile())
+    pipeline = single_vi.SingleVIPipeline(output_dir=tmp_path / "output", ai_runtime=runtime,
+                                         conversion_application=app, use_llm_codegen=False)
+    vi = tmp_path / "Calculation.vi"
+    vi.write_bytes(b"inert")
+    fence = chr(96) * 3
+    info = '#Function Prototype#\n' + fence + 'python\nresult=vibridge.subvi("Calculation.vi", x)[0]\n' + fence
+    if change == "repair":
+        monkeypatch.setattr(single_vi, "exec_python_file", lambda *a, **k: dict(run_ok=False, error="controlled"))
+        monkeypatch.setattr(single_vi, "try_auto_fix", lambda source, result: source + "\n")
+    else:
+        original = pipeline._validate_single_artifacts
+        def validate(work):
+            original(work)
+            with Path(work.out_path).open("ab") as stream:
+                stream.write(b"\n")
+        monkeypatch.setattr(pipeline, "_validate_single_artifacts", validate)
+    with pytest.raises(SourceLedgerError, match="bytes changed"):
+        pipeline.run(vi, pseudo=_source_ledger_text(), subvi_info=info, run_exec=change == "repair")
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+@pytest.mark.parametrize("failure", ["", "unknown", "write"])
+def test_source_ledger_actual_batch_uses_real_frontend_and_codegen(tmp_path, monkeypatch, target, failure):
+    from lv_trans.ai.service import resolve_ai_runtime
+    from lv_trans.ai.client import AiClient, AiConfig
+    from lv_trans.composition.conversion import compose_conversion
+    from lv_trans.ir.source_ledger import SourceTextProfile
+    from lv_trans.batch.orchestrator import BatchConverter
+    from lv_trans.bridge.agent import ConversionResult, TargetLanguage
+    from test_batch_resume import FakeAgent
+    class TextAgent(FakeAgent):
+        def extract(self, task):
+            self.calls.append(task)
+            text = _source_ledger_text()
+            if failure == "unknown":
+                text = text.replace("value.connectTo", "VI.unrecognised_effect()\nvalue.connectTo")
+            fence = chr(96) * 3
+            info = '#Function Prototype#\n' + fence + 'python\nresult=vibridge.subvi("Calculation.vi", x)[0]\n' + fence
+            return ConversionResult(vi_path=str(task.vi_path), target=task.target.value,
+                                    pseudo_code=text, subvi_info=info)
+    monkeypatch.setenv("LV_AGENT_PARSE_WORKERS", "1")
+    root = tmp_path / "vis"
+    root.mkdir()
+    (root / "Calculation.vi").write_bytes(b"inert; not a real VI")
+    runtime = resolve_ai_runtime(AiClient(AiConfig(enabled=False)), use_ai=False)
+    app = compose_conversion(ai_runtime=runtime, source_text_profile=SourceTextProfile())
+    converter = BatchConverter(agent=TextAgent(), ai_runtime=runtime, max_retries=1, resume=True)
+    converter.bind_conversion_application(app)
+    if failure == "write":
+        write = converter._write_sources
+        def corrupt(*args):
+            path, header = write(*args)
+            path.write_bytes(path.read_bytes() + b"\n")
+            return path, header
+        monkeypatch.setattr(converter, "_write_sources", corrupt)
+    result = converter.convert_folder(root, TargetLanguage(target), tmp_path / "output")
+    assert result.total == 1
+    if failure:
+        assert result.failed == 1
+        assert ("unknown source call" if failure == "unknown" else "bytes changed") in result.items[0].message
+        assert not result.items[0].source_file
+    else:
+        assert result.failed == 0, result.items[0].message
+        item = result.items[0]
+        assert item.source_file and Path(item.source_file).is_file()
+        assert item.producer != "reused"
+        if target == "c":
+            assert "lv_i32_add" in Path(item.source_file).read_text(encoding="utf-8")
+
+
+def test_source_ledger_c_output_requires_actual_expression_staging(monkeypatch):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.codegen.typed_c import TypedCEmitter
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceLedgerError
+    original = TypedCEmitter.emit
+    def emit(self, line, *args):
+        if line.startswith("lv_output_") and " = value;" in line:
+            return
+        return original(self, line, *args)
+    monkeypatch.setattr(TypedCEmitter, "emit", emit)
+    with pytest.raises(SourceLedgerError, match="staging"):
+        generate_from_ir(_source_ledger_two_output_module(), [], TargetLanguage.C)
+
+
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_rejects_cross_component_receipt_with_identical_source(target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    from lv_trans.ir.source_ledger import SourceTextProfile, SourceLedgerError, source_text_support, check_result
+    module = _source_ledger_module()
+    fence = chr(96) * 3
+    info = '#Function Prototype#\n' + fence + 'python\nresult=vibridge.subvi("Other.vi", x)[0]\n' + fence
+    with source_text_support(SourceTextProfile()):
+        other = build_module_from_pseudo(Path("Other.vi"), module.pseudo_source, info, SDKLibrary())
+    source, header, quality, _ = generate_from_ir(other, [], TargetLanguage(target))
+    check_result(other, quality, source, header)
+    with pytest.raises(SourceLedgerError, match="missing/stale source accounting"):
+        check_result(module, quality, source, header)
+
+
+@pytest.mark.parametrize("literal", ["1_0", "0o12", "0b1010", "0xA"])
+@pytest.mark.parametrize("target", ["python", "c"])
+def test_source_ledger_i32_python_spellings_have_valid_canonical_c_emission(literal, target):
+    from lv_trans.codegen import generate_from_ir
+    from lv_trans.bridge.agent import TargetLanguage
+    module = _source_ledger_module(_source_ledger_text().replace("ctl_x.t+1", "ctl_x.t+" + literal))
+    source, header, quality, _ = generate_from_ir(module, [], TargetLanguage(target))
+    if target == "c":
+        assert "lv_i32_add(x, 10)" in source
+    else:
+        namespace = {}
+        exec(compile(source, "<isolated-literal-function>", "exec"), namespace)
+        assert namespace["Calculation"](1) == 11

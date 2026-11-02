@@ -69,7 +69,7 @@ export function ConversationView({ conversationId }: ConversationViewProps): JSX
   return (
     <div className="wb-main">
       <header className="wb-main-header">
-        <h1 className="wb-main-title">{detail.data.title}</h1>
+        <h1 className="wb-main-title">{detail.data.title.startsWith("项目 · ") ? detail.data.title.slice(5) : detail.data.title}</h1>
         <Button variant="ghost" aria-label={rightOpen ? "收起详情面板" : "展开详情面板"} aria-expanded={rightOpen} onClick={() => toggleRight(!rightOpen)}><PanelRight size={18} aria-hidden /></Button>
       </header>
       <div className="wb-main-body">

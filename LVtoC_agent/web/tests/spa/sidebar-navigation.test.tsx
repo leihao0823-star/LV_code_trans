@@ -4,11 +4,26 @@ import { http, HttpResponse } from "msw";
 import { API, server } from "./msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "../../src/app/App";
+import { SettingsRoute } from "../../src/app/SettingsRoute";
+import { RunRuntime } from "../../src/app/runtime/RunRuntime";
+import type { ComponentProps, ComponentType } from "react";
 import { WorkspaceShell } from "../../src/app/WorkspaceShell";
 import { initialProjection, useRunsStore } from "../../src/stores/runs";
 import { useSessionStore } from "../../src/stores/session";
 import { useUiStore } from "../../src/stores/ui";
 import { openRunStream } from "../../src/transport/sse";
+
+const routeLoader = vi.hoisted(() => ({
+  load: undefined as (() => Promise<{ SettingsPage: ComponentType }>) | undefined,
+}));
+vi.mock("../../src/app/SettingsRoute", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../src/app/SettingsRoute")>();
+  return {
+    ...original,
+    SettingsRoute: (props: ComponentProps<typeof original.SettingsRoute>) =>
+      <original.SettingsRoute {...props} loadPage={props.loadPage ?? routeLoader.load} />,
+  };
+});
 
 // Shell 回归隔离设置内部表单；真实 SettingsPage 的契约另由 settings-page 覆盖。
 vi.mock("../../src/features/settings/SettingsPage", () => ({
@@ -22,6 +37,8 @@ vi.mock("../../src/features/settings/SettingsPage", () => ({
 vi.mock("../../src/transport/sse", () => ({ openRunStream: vi.fn() }));
 
 beforeEach(() => {
+  window.localStorage.removeItem("lv-agent-workspace-projects-v1");
+  routeLoader.load = undefined;
   window.location.hash = "#bootstrap=nonce-0123456789abcdef";
   useSessionStore.setState({ phase: "boot", launchSession: null, lockReason: null });
   useUiStore.setState({ page: "workspace", selectedConversationId: "conv-1", rightPaneOpen: false });
@@ -48,6 +65,118 @@ async function renderWorkbench() {
 }
 
 describe("一级页面与侧栏导航", () => {
+  it("窄屏会话菜单 Escape 只关闭顶层菜单并恢复侧栏操作焦点", async () => {
+    window.innerWidth = 400;
+    await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+    const action = screen.getByRole("button", { name: "会话操作 会话一" });
+    action.focus();
+    fireEvent.click(action);
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "会话导航" })).toBeInTheDocument();
+    expect(action).toHaveFocus();
+    fireEvent.keyDown(action, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "会话导航" })).not.toBeInTheDocument();
+  });
+
+  it("清空侧栏搜索恢复会话列表和输入焦点，不改变当前会话", async () => {
+    await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "搜索会话" }));
+    const search = screen.getByRole("searchbox", { name: "筛选已加载会话" });
+    fireEvent.change(search, { target: { value: "不存在的会话" } });
+    expect(screen.queryByRole("button", { name: "会话一" })).not.toBeInTheDocument();
+    expect(screen.getByText("已加载会话中没有匹配结果。")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清空会话筛选" }));
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(screen.getByRole("button", { name: "会话一" })).toHaveAttribute("aria-current", "true");
+    expect(screen.queryByRole("button", { name: "清空会话筛选" })).not.toBeInTheDocument();
+    expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
+  });
+
+  it("创建项目时通过后台文件夹 picker 授权，并把授权交给首个对话", async () => {
+    let requestedName = "";
+    let projectTitle = "";
+    let pickerConversation = "";
+    server.use(
+      http.post(`${API}/conversations`, async ({ request }) => {
+        requestedName = (await request.json() as { title: string }).title;
+        projectTitle = requestedName;
+        return HttpResponse.json({ id: "conv-project", title: requestedName, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false }, { status: 201 });
+      }),
+      http.post(`${API}/pickers`, async ({ request }) => {
+        const body = await request.json() as { conversation_id: string; kind: string; purpose: string };
+        pickerConversation = body.conversation_id;
+        expect(body).toMatchObject({ kind: "folder", purpose: "composer-attachment" });
+        return HttpResponse.json({ grant_id: "grant-project", kind: "folder", display_name: "MotorControl" });
+      }),
+      http.get(`${API}/conversations/conv-project`, () => HttpResponse.json({ id: "conv-project", title: projectTitle, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask" })),
+      http.patch(`${API}/conversations/conv-project`, async ({ request }) => {
+        const body = await request.json() as { title: string; expected_revision: number };
+        expect(body).toEqual({ title: "项目 · 电机项目", expected_revision: 0 });
+        projectTitle = body.title;
+        return HttpResponse.json({ id: "conv-project", title: projectTitle, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 1, deleted: false });
+      }),
+    );
+    await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    const dialog = screen.getByRole("dialog", { name: "创建项目" });
+    expect(within(dialog).getByRole("button", { name: "创建项目" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    await waitFor(() => expect(within(dialog).getByText("MotorControl")).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "电机项目" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建项目" }));
+    await waitFor(() => expect(useUiStore.getState().selectedConversationId).toBe("conv-project"));
+    expect(requestedName).toBe("项目 · 未命名项目");
+    expect(projectTitle).toBe("项目 · 电机项目");
+    expect(pickerConversation).toBe("conv-project");
+    expect(window.localStorage.getItem("lv-agent-workspace-projects-v1")).toContain("MotorControl");
+    expect(await screen.findByText("MotorControl")).toBeInTheDocument();
+  });
+
+  it("取消已选文件夹的项目时删除预备会话", async () => {
+    let deleted = false;
+    server.use(
+      http.post(`${API}/conversations`, () => HttpResponse.json({
+        id: "conv-draft-project", title: "项目 · 临时项目", created_at: "2026-09-24T08:00:00+00:00",
+        updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false,
+      }, { status: 201 })),
+      http.post(`${API}/pickers`, () => HttpResponse.json({ grant_id: "grant-draft", kind: "folder", display_name: "Arrays" })),
+      http.get(`${API}/conversations/conv-draft-project`, () => HttpResponse.json({
+        id: "conv-draft-project", title: "项目 · 临时项目", created_at: "2026-09-24T08:00:00+00:00",
+        updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false,
+        draft_text: "", agent_mode: "auto", vi_permission_mode: "ask",
+      })),
+      http.delete(`${API}/conversations/conv-draft-project`, () => {
+        deleted = true;
+        return HttpResponse.json({ id: "conv-draft-project", deleted: true });
+      }),
+    );
+    await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    const dialog = screen.getByRole("dialog", { name: "创建项目" });
+    fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "临时项目" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    await waitFor(() => expect(within(dialog).getByText("Arrays")).toBeInTheDocument());
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(deleted).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).not.toBeInTheDocument());
+    expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
+  });
+
+  it("新端口没有本地缓存时仍从会话列表恢复项目分组", async () => {
+    server.use(http.get(`${API}/conversations`, () => HttpResponse.json({ items: [{
+      id: "conv-project", title: "项目 · 电机项目", created_at: "2026-09-24T08:00:00+00:00",
+      updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false,
+    }], next_cursor: null })));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(<QueryClientProvider client={client}><WorkspaceShell /></QueryClientProvider>);
+    await waitFor(() => expect(container.querySelector(".wb-sidebar-project-name")).toHaveTextContent("电机项目"));
+    expect(window.localStorage.getItem("lv-agent-workspace-projects-v1")).toBeNull();
+  });
+
   it("关闭的窄屏侧栏仍保留活动发现 observer，设置页也能发现后台运行", async () => {
     window.innerWidth = 400;
     useUiStore.setState({ selectedConversationId: null });
@@ -67,7 +196,7 @@ describe("一级页面与侧栏导航", () => {
     active = true;
     await act(async () => { await client.invalidateQueries({ queryKey: ["conversations"] }); });
     expect(useRunsStore.getState().activeByConversation["conv-background"]).toBe("run-background");
-    expect(screen.getByRole("heading", { name: "设置中心" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "设置中心" })).toBeInTheDocument();
     expect(client.getQueryCache().find({ queryKey: ["conversations"] })?.isActive()).toBe(true);
     unmount(); client.clear();
   });
@@ -77,7 +206,7 @@ describe("一级页面与侧栏导航", () => {
     const footer = screen.getByRole("navigation", { name: "全局导航" });
     const settings = within(footer).getByRole("button", { name: "设置" });
     fireEvent.click(settings);
-    expect(screen.getByRole("heading", { name: "设置中心" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "设置中心" })).toBeInTheDocument();
     expect(settings).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("button", { name: "打开设置" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "展开详情面板" })).not.toBeInTheDocument();
@@ -191,7 +320,132 @@ describe("一级页面与侧栏导航", () => {
     expect(screen.queryByRole("dialog", { name: "会话导航" })).not.toBeInTheDocument();
     expect(container).not.toHaveAttribute("inert");
     expect(container.querySelector(".wb-app")).toHaveAttribute("data-sidebar", "closed");
-    expect(screen.getByRole("heading", { name: "设置中心" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "设置中心" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "设置" })).toBeInTheDocument();
+  });
+});
+
+function settingsLoad() {
+  let resolve!: (module: { SettingsPage: ComponentType }) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<{ SettingsPage: ComponentType }>((yes, no) => { resolve = yes; reject = no; });
+  return { load: vi.fn(() => promise), resolve, reject };
+}
+
+describe("设置代码的按需加载边界", () => {
+  it("等待时显示可访问状态，成功后才挂载页面", async () => {
+    const pending = settingsLoad();
+    const Page = vi.fn(() => <h1>已加载设置页面</h1>);
+    render(<SettingsRoute loadPage={pending.load} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载设置");
+    expect(screen.getByRole("button", { name: "返回工作区" })).toBeEnabled();
+    expect(Page).not.toHaveBeenCalled();
+    expect(pending.load).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve({ SettingsPage: Page }); });
+    expect(screen.getByRole("heading", { name: "已加载设置页面" })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("拒绝局部显示固定错误，可返回且不自动重试或输出异常内容", async () => {
+    useUiStore.setState({ page: "settings" });
+    const pending = settingsLoad();
+    render(<SettingsRoute loadPage={pending.load} />);
+    await act(async () => { pending.reject(new Error("private diagnostic must not render")); });
+    expect(screen.getByRole("alert")).toHaveTextContent("设置页面加载失败");
+    expect(screen.queryByText(/private diagnostic/)).not.toBeInTheDocument();
+    expect(pending.load).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "返回工作区" }));
+    expect(useUiStore.getState().page).toBe("workspace");
+    expect(pending.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("显式重试只再加载一次，连续失败仍可离开", async () => {
+    const first = settingsLoad(); const second = settingsLoad();
+    const load = vi.fn().mockImplementationOnce(first.load).mockImplementationOnce(second.load);
+    render(<SettingsRoute loadPage={load} />);
+    await act(async () => { first.reject(new Error("first")); });
+    fireEvent.click(screen.getByRole("button", { name: "重试加载设置" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载设置");
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => { second.reject(new Error("cached module failure")); });
+    expect(screen.getByRole("alert")).toHaveTextContent("设置页面加载失败");
+    expect(screen.getByRole("button", { name: "返回工作区" })).toBeEnabled();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("显式重试成功才挂载新页面，不重复调用组件函数作为state updater", async () => {
+    const first = settingsLoad(); const second = settingsLoad();
+    const load = vi.fn().mockImplementationOnce(first.load).mockImplementationOnce(second.load);
+    const Page = vi.fn(() => <h1>重试后的设置</h1>);
+    render(<SettingsRoute loadPage={load} />);
+    await act(async () => { first.reject(new Error("offline")); });
+    fireEvent.click(screen.getByRole("button", { name: "重试加载设置" }));
+    expect(Page).not.toHaveBeenCalled();
+    await act(async () => { second.resolve({ SettingsPage: Page }); });
+    expect(screen.getByRole("heading", { name: "重试后的设置" })).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(["resolve", "reject"] as const)("离开重入丢弃旧attempt的迟到%s", async (outcome) => {
+    const old = settingsLoad(); const current = settingsLoad();
+    const OldPage = vi.fn(() => <h1>旧页面不应出现</h1>);
+    const CurrentPage = () => <h1>当前设置页面</h1>;
+    const view = render(<SettingsRoute key="old" loadPage={old.load} />);
+    view.rerender(<SettingsRoute key="current" loadPage={current.load} />);
+    await act(async () => {
+      if (outcome === "resolve") old.resolve({ SettingsPage: OldPage });
+      else old.reject(new Error("retired failure"));
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载设置");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(OldPage).not.toHaveBeenCalled();
+    await act(async () => { current.resolve({ SettingsPage: CurrentPage }); });
+    expect(screen.getByRole("heading", { name: "当前设置页面" })).toBeInTheDocument();
+    expect(OldPage).not.toHaveBeenCalled();
+  });
+
+  it("等待和失败不终止应用级运行订阅，投影仍可推进", async () => {
+    const pending = settingsLoad();
+    useSessionStore.setState({ phase: "ready" });
+    useUiStore.setState({ page: "settings" });
+    useRunsStore.getState().beginTail("conv-1", "run-loading-settings", {
+      ...initialProjection(), status: "running", text: "进入设置前",
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(<QueryClientProvider client={client}><RunRuntime /><SettingsRoute loadPage={pending.load} /></QueryClientProvider>);
+    await waitFor(() => expect(openRunStream).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(openRunStream).mock.calls[0]![0].signal;
+    expect(signal?.aborted).toBe(false);
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载设置");
+    await act(async () => { pending.reject(new Error("chunk failed")); });
+    expect(screen.getByRole("alert")).toHaveTextContent("设置页面加载失败");
+    act(() => useRunsStore.getState().replaceProjection("run-loading-settings", {
+      ...initialProjection(), status: "running", text: "故障期间的新文本",
+    }));
+    expect(useRunsStore.getState().tails["run-loading-settings"]?.projection.text).toBe("故障期间的新文本");
+    expect(signal?.aborted).toBe(false);
+    expect(openRunStream).toHaveBeenCalledTimes(1);
+    view.unmount(); client.clear();
+  });
+
+  it.each(["resolve", "reject"] as const)("认证锁定卸载未完成加载并丢弃迟到%s", async (outcome) => {
+    const pending = settingsLoad();
+    const Page = vi.fn(() => <h1>锁定后不得出现的设置</h1>);
+    routeLoader.load = pending.load;
+    await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在加载设置");
+    expect(pending.load).toHaveBeenCalledTimes(1);
+    act(() => useSessionStore.getState().lock("测试认证失效"));
+    await act(async () => {
+      if (outcome === "resolve") pending.resolve({ SettingsPage: Page });
+      else pending.reject(new Error("late locked failure"));
+    });
+    expect(useSessionStore.getState().phase).toBe("locked");
+    expect(Page).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "设置中心" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "返回工作区" })).not.toBeInTheDocument();
+    expect(screen.queryByText("工作台出现异常")).not.toBeInTheDocument();
   });
 });

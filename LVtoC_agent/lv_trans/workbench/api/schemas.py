@@ -21,6 +21,29 @@ class _Strict(BaseModel):
         extra = "forbid"
 
 
+class StageSelectionRequest(_Strict):
+    ticket: constr(strict=True, min_length=1, max_length=128)
+    idempotency_key: constr(strict=True, min_length=1, max_length=128)
+
+
+class StageSelectionResponse(_Strict):
+    ticket: str
+    stage: Literal['semantic', 'codegen', 'review']
+    recipe: str
+    status: Literal['waiting', 'queued', 'executing', 'recovered', 'rejected', 'expired', 'cancelled', 'unavailable']
+    can_submit: bool
+    reason: str
+    effects_applied: bool
+    published: Literal[False]
+
+
+class StageChoicesResponse(_Strict):
+    conversation_id: str
+    request_id: str
+    items: List[StageSelectionResponse]
+    wait_seconds: float
+
+
 # -- session / capabilities ------------------------------------------------------
 
 
@@ -221,6 +244,106 @@ class ArtifactResponse(_Strict):
 
 class ArtifactListResponse(_Strict):
     items: List[ArtifactResponse]
+
+
+class DiagnosticNodeResponse(_Strict):
+    id: str
+    label: str
+    root: bool
+    requires: List[str]
+
+
+class DiagnosticUnitResponse(_Strict):
+    id: str
+    label: str
+    target: Literal['python', 'c']
+    status: Literal['pending', 'published', 'blocked', 'export_failed']
+    reasons: List[str]
+    reasons_truncated: bool
+    nodes: List[DiagnosticNodeResponse]
+    total_nodes: int
+    total_edges: int
+    dependencies_truncated: bool
+
+
+class DependencyFrontierResponse(_Strict):
+    node_id: str
+    label: str
+    reason: str
+
+
+class RuntimeDependencyResponse(_Strict):
+    basis: Literal['observed_execution_plan']
+    origin: Literal['declared', 'legacy_dependency', 'legacy_guide']
+    verification: Literal['unverified']
+    observation_count: int
+    nodes: List[DiagnosticNodeResponse]
+    total_nodes: int
+    total_edges: int
+    dependencies_truncated: bool
+    frontier: List[DependencyFrontierResponse]
+    total_frontier: int
+    frontier_truncated: bool
+    cyclic: bool
+
+
+class AssessmentHistoryResponse(_Strict):
+    basis: Literal['persisted_assessment']
+    current_qualification: Literal[False]
+    revision: int
+    target: Literal['python', 'c']
+    label: str
+    status: Literal['allowed', 'blocked', 'failed', 'canceled', 'not_requested']
+    reasons: List[str]
+    reasons_truncated: bool
+
+
+class ProducerStageResponse(_Strict):
+    stage: Literal['extract', 'semantic', 'codegen', 'optimize', 'review', 'golden']
+    status: Literal['success', 'failed', 'degraded', 'cancelled', 'not_implemented']
+    attempts: int
+
+
+class ProducerCheckResponse(_Strict):
+    kind: Literal['syntax', 'execute', 'compile', 'equivalence']
+    state: Literal['passed', 'failed', 'not_run', 'not_implemented']
+
+
+class ProducerTargetResponse(_Strict):
+    target: Literal['python', 'c']
+    status: Literal['success', 'failed', 'degraded', 'cancelled', 'not_implemented', 'unknown']
+    checks: List[ProducerCheckResponse]
+
+
+class RuntimeConversionResponse(_Strict):
+    basis: Literal['observed_producer']
+    current_qualification: Literal[False]
+    label: str
+    source_kind: Literal['single', 'list', 'directory']
+    source_count: int
+    scope_cancelled: bool
+    targets: List[ProducerTargetResponse]
+    stages: List[ProducerStageResponse]
+    total_stages: int
+    stages_truncated: bool
+
+
+class RunDiagnosticsResponse(_Strict):
+    conversation_id: str
+    request_id: str
+    availability: Literal['available', 'unavailable']
+    observed_at: str
+    run_status: str
+    dependency_basis: Literal['declared_bundle_manifest', 'unavailable']
+    units: List[DiagnosticUnitResponse]
+    total_units: int
+    units_truncated: bool
+    runtime_dependency: Optional[RuntimeDependencyResponse] = None
+    runtime_conversion: Optional[RuntimeConversionResponse] = None
+    assessment_history: List[AssessmentHistoryResponse] = Field(default_factory=list)
+    total_assessments: int = 0
+    assessment_history_truncated: bool = False
+    history_source: Literal['current_owner', 'externally_pinned_snapshot', 'unavailable'] = 'unavailable'
 
 
 class ArtifactPreviewResponse(_Strict):

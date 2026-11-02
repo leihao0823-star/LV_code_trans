@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bridge.agent import TargetLanguage
+from .contracts.targets import TargetLanguage
 from .types.naming import bounded_path_component
 
 CACHE_DIRNAME = ".lv_trans"

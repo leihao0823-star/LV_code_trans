@@ -1,0 +1,1271 @@
+{
+  "capabilities": [
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": false
+      },
+      "name": "inspect_vi"
+    },
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": true
+      },
+      "name": "convert_vi"
+    },
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": false
+      },
+      "name": "inspect_vi_folder"
+    },
+    {
+      "flags": {
+        "uses_com": false,
+        "writes_code": false
+      },
+      "name": "read_vi_section"
+    },
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": true
+      },
+      "name": "convert_vi_folder"
+    },
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": false
+      },
+      "name": "inspect_vi_batch"
+    },
+    {
+      "flags": {
+        "uses_com": true,
+        "writes_code": true
+      },
+      "name": "convert_vi_batch"
+    }
+  ],
+  "configurations": [
+    {
+      "classes": [
+        {
+          "fields": [
+            "target",
+            "output_dir",
+            "recursive",
+            "force",
+            "resume",
+            "max_retries",
+            "use_ai",
+            "run_golden",
+            "mode",
+            "deps_first",
+            "top_callees"
+          ],
+          "name": "ConversionConfig"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/conversion_config.py",
+      "sha256": "1aa46573e067bfcce38e9687eec94fdce76ae3bfb2b64b770c709788048a5ed6"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "chat_fields",
+            "agent_fields",
+            "agent_mode",
+            "vi_permission_mode",
+            "approved_paths",
+            "approved_folders",
+            "skills",
+            "chat_revision",
+            "agent_revision",
+            "policy_revision",
+            "phase",
+            "api_key",
+            "model_profile",
+            "credential_lease"
+          ],
+          "name": "EffectiveRunConfig"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [
+        {
+          "keys": [
+            "supplemental_prompt",
+            "enabled_skill_ids",
+            "max_agent_rounds",
+            "max_tool_calls",
+            "context_budget_chars"
+          ],
+          "name": "AGENT_DEFAULTS"
+        },
+        {
+          "keys": [
+            "max_agent_rounds",
+            "max_tool_calls",
+            "context_budget_chars"
+          ],
+          "name": "_AGENT_RANGES"
+        }
+      ],
+      "nested_environment_keys": [],
+      "path": "lv_trans/agent/config.py",
+      "sha256": "423b6f7290828e1644cb9b7a36cac05776457b752867703ac4e39fbd413d9a2a"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "enabled",
+            "base_url",
+            "api_key",
+            "model",
+            "timeout_seconds",
+            "max_retries",
+            "provider_hint",
+            "api_protocol"
+          ],
+          "name": "AiConfig"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [
+        {
+          "keys": [
+            "__name__",
+            "AiClient",
+            "ConversionExecution",
+            "ConversionProfile",
+            "ModelGateway",
+            "ModelRequest",
+            "CompatibilityProfile",
+            "_MAX_RESPONSE_BYTES",
+            "_RESPONSE_READ_CHUNK_BYTES",
+            "_check_ai_reentry",
+            "_AI_REENTRY_LOCAL"
+          ],
+          "name": "_AI_REENTRY_NATIVE"
+        }
+      ],
+      "nested_environment_keys": [],
+      "path": "lv_trans/ai/client.py",
+      "sha256": "1ddd746805cf7e08f17d6ff6c1ab11a1de74e362d7d95caee660c88e7b735dd8"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "main_agent",
+            "subvi_semantic_agent",
+            "code_optimizer_agent",
+            "review_agent"
+          ],
+          "name": "RoleModelsConfig"
+        },
+        {
+          "fields": [
+            "default_provider",
+            "default_profile",
+            "default_effort",
+            "role_models",
+            "max_concurrent_requests",
+            "max_concurrent_io",
+            "provider_endpoints",
+            "token_budgets",
+            "feature_flags",
+            "ui_preferences"
+          ],
+          "name": "LLMAppConfig"
+        }
+      ],
+      "environment_names": [
+        "LV_AGENT_CONFIG_PATH"
+      ],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/llm/config.py",
+      "sha256": "dcea0b7366988d93b4a9a8f5d3e1bb38a1695052f8c26006c80a97bd51fe4499"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "name",
+            "base_url",
+            "default_model"
+          ],
+          "name": "ModelProviderPreset"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [
+        {
+          "keys": [
+            "GLM",
+            "GPT",
+            "DeepSeek"
+          ],
+          "name": "MODEL_PROVIDER_PRESETS"
+        },
+        {
+          "keys": [
+            "provider",
+            "base_url",
+            "model",
+            "api_protocol",
+            "timeout_seconds",
+            "max_retries",
+            "temperature",
+            "max_output_tokens",
+            "max_output_chars",
+            "max_input_chars",
+            "thinking_enabled",
+            "show_thinking",
+            "agent_mode",
+            "reasoning_effort",
+            "system_prompt"
+          ],
+          "name": "DEFAULT_MODEL_FIELDS"
+        }
+      ],
+      "nested_environment_keys": [],
+      "path": "lv_trans/llm/defaults.py",
+      "sha256": "df81c58bd815b3098c6883176222c0fcfaa5270f75d47859360ef7ad4580f7a0"
+    },
+    {
+      "classes": [],
+      "environment_names": [],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/desktop_client.py",
+      "sha256": "11b2ec2681b24db0379426d04b6d29252343c9f2db6d7490adde548e8f59d4a3"
+    },
+    {
+      "classes": [],
+      "environment_names": [
+        "LV_TOOLS_ROOT"
+      ],
+      "mapping_keys": [
+        {
+          "keys": [
+            "get_labview_vi_content",
+            "get_subvi_info",
+            "get_vis_of_a_folder",
+            "get_labview_example_folder"
+          ],
+          "name": "TOOL_VIS"
+        },
+        {
+          "keys": [
+            "get_labview_vi_content",
+            "get_subvi_info",
+            "get_vis_of_a_folder",
+            "get_labview_example_folder"
+          ],
+          "name": "OUTPUT_TERMINALS"
+        },
+        {
+          "keys": [
+            "get_labview_vi_content",
+            "get_subvi_info",
+            "get_vis_of_a_folder",
+            "get_labview_example_folder"
+          ],
+          "name": "OUTPUT_TERMINALS_LEGACY"
+        }
+      ],
+      "nested_environment_keys": [],
+      "path": "lv_trans/bridge/config.py",
+      "sha256": "12b8fad42424e2d25e142380d323e9bd58375f6f2d8c304c35c72c5a1d16cde8"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "worker_alive",
+            "pending",
+            "healthy",
+            "supported"
+          ],
+          "name": "OwnerResourceObservation"
+        },
+        {
+          "fields": [
+            "identity",
+            "model_call",
+            "http_attempt",
+            "stage_attempt",
+            "tool_call",
+            "resource"
+          ],
+          "name": "BudgetPolicy"
+        },
+        {
+          "fields": [
+            "identity",
+            "accounts",
+            "context_chars"
+          ],
+          "name": "FiniteBudgetProfile"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/contracts/budgets.py",
+      "sha256": "b2e0e38360b667428a46c8c353bba8b17253667043f62732a146a5de3aa776d4"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "provider",
+            "base_url",
+            "model",
+            "api_key",
+            "api_protocol",
+            "timeout_seconds",
+            "max_retries",
+            "temperature",
+            "max_output_tokens",
+            "max_output_chars",
+            "max_input_chars",
+            "thinking_enabled",
+            "show_thinking",
+            "agent_mode",
+            "reasoning_effort",
+            "system_prompt"
+          ],
+          "name": "ModelSettings"
+        }
+      ],
+      "environment_names": [
+        "APPDATA"
+      ],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/llm/model_settings.py",
+      "sha256": "b6214048ca7854f2facb73a48d6e9679326893f41881f8dff46b7ab084adbb13"
+    },
+    {
+      "classes": [],
+      "environment_names": [],
+      "mapping_keys": [
+        {
+          "keys": [
+            "glm",
+            "zhipu",
+            "bigmodel",
+            "智谱",
+            "gpt",
+            "openai",
+            "chatgpt",
+            "deepseek",
+            "深度求索"
+          ],
+          "name": "PROVIDERS"
+        }
+      ],
+      "nested_environment_keys": [],
+      "path": "lv_trans/workbench/model_settings.py",
+      "sha256": "a2de72bf7e38a57e472befdd90be0e6818d3d4c59f02e297af55941638eabad7"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "provider",
+            "base_url",
+            "model",
+            "api_protocol",
+            "timeout_seconds",
+            "max_retries",
+            "temperature",
+            "max_output_tokens",
+            "max_output_chars",
+            "max_input_chars",
+            "thinking_enabled",
+            "show_thinking",
+            "agent_mode",
+            "reasoning_effort",
+            "system_prompt"
+          ],
+          "name": "FrozenModelProfile"
+        }
+      ],
+      "environment_names": [],
+      "mapping_keys": [],
+      "nested_environment_keys": [],
+      "path": "lv_trans/contracts/model.py",
+      "sha256": "5f0b3464723d09273e4705522408c0c1bf2166639e6b239086b85df8983f3c73"
+    },
+    {
+      "classes": [
+        {
+          "fields": [
+            "field",
+            "kind",
+            "name",
+            "revision"
+          ],
+          "name": "FieldSource"
+        },
+        {
+          "fields": [
+            "domain",
+            "policy",
+            "sources",
+            "revisions",
+            "fingerprint",
+            "trace"
+          ],
+          "name": "ConfigurationResolution"
+        }
+      ],
+      "environment_names": [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "LV_TRANS_AI_API_KEY",
+        "LV_TRANS_AI_BASE_URL",
+        "LV_TRANS_AI_MODEL",
+        "LV_TRANS_AI_PROTOCOL",
+        "LV_TRANS_MODE",
+        "LV_TRANS_OUTPUT",
+        "LV_TRANS_TARGET"
+      ],
+      "mapping_keys": [
+        {
+          "keys": [
+            "conversion-options",
+            "conversion-ai",
+            "chat",
+            "workbench"
+          ],
+          "name": "POLICIES"
+        }
+      ],
+      "nested_environment_keys": [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_MODEL"
+      ],
+      "path": "lv_trans/configuration.py",
+      "sha256": "2dcd6513982438d6805efa9118cab4cb5b6e6216b3499092c902101fa9b09b54"
+    }
+  ],
+  "entrypoints": {
+    "lv-agent-desktop": "lv_trans.workbench.launcher:main",
+    "lv-trans": "lv_trans.__main__:main"
+  },
+  "mode": "static-source-declarations-no-runtime-availability",
+  "schema": 1,
+  "scripts": [
+    {
+      "cli_flags": [
+        "--electron-backend",
+        "--out",
+        "--plan-only",
+        "--target-bitness"
+      ],
+      "functions": [
+        "build_arguments",
+        "prepare_output",
+        "verify_bundle",
+        "main"
+      ],
+      "path": "scripts/build_desktop_agent_exe.py",
+      "sha256": "7b7fa20fc65c9d5bbaf5742e038e8b57b9ea169cc048aff2bef7383e69c0d2be"
+    },
+    {
+      "cli_flags": [],
+      "functions": [
+        "_inside",
+        "_chunk",
+        "_png",
+        "main"
+      ],
+      "path": "scripts/build_desktop_icon.py",
+      "sha256": "24305b759fa5d1186f9116a23ec51d2cd3d36f84b0004e08bb97f6ee2bf4e2d6"
+    },
+    {
+      "cli_flags": [
+        "--out",
+        "--pyinstaller-site",
+        "--python"
+      ],
+      "functions": [
+        "_sha256",
+        "_pe_machine",
+        "_run",
+        "main"
+      ],
+      "path": "scripts/build_electron_desktop.py",
+      "sha256": "a16e6e1a3b09aff3373b73cf042953077d684884e12075b9a5da3c6419c52f04"
+    },
+    {
+      "cli_flags": [
+        "--examples-root",
+        "--max-per-category",
+        "--output"
+      ],
+      "functions": [
+        "_score",
+        "build_manifest",
+        "main"
+      ],
+      "path": "scripts/build_lvgraph_validation_manifest.py",
+      "sha256": "27cc2abc1be4f9e39db456980892459fa0ef3663bc4d86965897ee7bf7ebd6a5"
+    },
+    {
+      "cli_flags": [
+        "--category",
+        "--corpus",
+        "--emit-c",
+        "--examples-root",
+        "--exec",
+        "--force",
+        "--limit",
+        "--output",
+        "--resume",
+        "--sdk-target",
+        "--tier",
+        "-o"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/build_ni_examples_sdk.py",
+      "sha256": "ac40ddf56b9c6f1d71c2a913bdc5a92e90483527def20dbded52a6f1d99e468e"
+    },
+    {
+      "cli_flags": [],
+      "functions": [
+        "_fail",
+        "_preserve_dist_reports",
+        "main"
+      ],
+      "path": "scripts/build_reentrancy_audit_exe.py",
+      "sha256": "668c631f1fd4584f8ecd876b5e2c87900bf35bf22b66b14a0ff0376f7430c192"
+    },
+    {
+      "cli_flags": [
+        "--from-pseudo",
+        "--json",
+        "--per-file"
+      ],
+      "functions": [
+        "_classify",
+        "load_module",
+        "module_from_pseudo",
+        "main"
+      ],
+      "path": "scripts/c_coverage_report.py",
+      "sha256": "55c7c60965b85a91c53c95bc9ba4d12f933f23836c2f3adc265f7ab83b1d1637"
+    },
+    {
+      "cli_flags": [
+        "--check",
+        "--generate",
+        "--generate-views",
+        "--replay-evidence",
+        "--root"
+      ],
+      "functions": [
+        "digest",
+        "encoded",
+        "read_json",
+        "inside",
+        "root_json",
+        "output_path",
+        "environment_names",
+        "assignments",
+        "declarations",
+        "tool_definitions",
+        "build_inventory",
+        "parse_entrypoints",
+        "visible_markdown",
+        "slug",
+        "headings",
+        "anchors",
+        "links",
+        "render_history_views",
+        "check_history",
+        "document_paths",
+        "reference_error",
+        "check_links",
+        "check_evidence",
+        "replay_evidence",
+        "check",
+        "main"
+      ],
+      "path": "scripts/check_project_docs.py",
+      "sha256": "0f38a18a58bb4f0d030975330ce094e24714c229e6b88502dd8ec6c124396f29"
+    },
+    {
+      "cli_flags": [
+        "--rule-only"
+      ],
+      "functions": [
+        "_ensure_out_dirs",
+        "_write_text",
+        "_find_extract_json",
+        "_load_internal",
+        "_generate",
+        "main"
+      ],
+      "path": "scripts/compare_dfig_ai_semantic.py",
+      "sha256": "ed9abd609a4ff2afd6918c7aff77bcd718948f6e54c14dcdbc425e64f12688d4"
+    },
+    {
+      "cli_flags": [
+        "--advisor",
+        "--lvgraph",
+        "--output",
+        "--vi-path"
+      ],
+      "functions": [
+        "_load_object",
+        "_advisor_artifact",
+        "_lvgraph_artifact",
+        "main"
+      ],
+      "path": "scripts/compare_lvgraph_advisor.py",
+      "sha256": "68fb94e8ce1e814a166af1ff6bae6c96040e024c1a79a1782e5ef243b74137db"
+    },
+    {
+      "cli_flags": [],
+      "functions": [
+        "build_stream",
+        "main"
+      ],
+      "path": "scripts/generate_sse_fixture.py",
+      "sha256": "d44d5631ccc031867f34e232767a1c9a28df1b219bd7609b5fb519a28a87117c"
+    },
+    {
+      "cli_flags": [
+        "--dry-run"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/merge_sdk.py",
+      "sha256": "79e99e8930562f399d48c8e915cb36ca234732af690e4a7c464b0022b1d72e5e"
+    },
+    {
+      "cli_flags": [
+        "--group",
+        "--out"
+      ],
+      "functions": [
+        "_read_requirements",
+        "prepare",
+        "main"
+      ],
+      "path": "scripts/prepare_dependency_lock.py",
+      "sha256": "b37416d8337df479face72887aad623a011805105b3cd8406910ef808911b0b0"
+    },
+    {
+      "cli_flags": [],
+      "functions": [
+        "require",
+        "canonical",
+        "digest",
+        "decoded",
+        "write_new",
+        "material",
+        "receipt",
+        "initial_state",
+        "oracle_state",
+        "make_plan",
+        "expected_kinds",
+        "event_payload",
+        "event_row",
+        "freeze_spec",
+        "owned_file",
+        "verify_bundle",
+        "bound_database",
+        "authority_snapshot",
+        "fresh_observation",
+        "checked_plan_endpoint",
+        "recover",
+        "_expected_crash",
+        "prepare_case",
+        "run_case",
+        "run_matrix"
+      ],
+      "path": "scripts/recovery_fixture_matrix.py",
+      "sha256": "7ea9fd5d499fb13dd647b2099646a40c467cb618cfe8852cc4cbb89e9029cc73"
+    },
+    {
+      "cli_flags": [
+        "--out",
+        "--profile",
+        "--scenario",
+        "--target"
+      ],
+      "functions": [
+        "_require",
+        "_json",
+        "_hash",
+        "_write",
+        "_new_output",
+        "_connect",
+        "_state",
+        "_checksum",
+        "_journal_rows",
+        "_bundle",
+        "_verified_bundle",
+        "_control",
+        "_known_schema",
+        "_fenced",
+        "_journal_fenced",
+        "_read_journal",
+        "_blocked_result",
+        "rollback_case",
+        "restore_snapshot",
+        "forward_recovery",
+        "rehearse",
+        "main"
+      ],
+      "path": "scripts/rehearse_recovery_contracts.py",
+      "sha256": "5bb91cf13816b24add85861b7b4f31a69d68e1d2a7dbca25546ad783b448e70f"
+    },
+    {
+      "cli_flags": [
+        "--archive",
+        "--cache",
+        "--cases",
+        "--concurrency",
+        "--manifest",
+        "--mode",
+        "--out",
+        "--phase",
+        "--protocol",
+        "--samples",
+        "--snapshot-manifest",
+        "--test-io",
+        "--warmup"
+      ],
+      "functions": [
+        "digest_bytes",
+        "canonical_bytes",
+        "write_json",
+        "within",
+        "redacted_process_command",
+        "verify_child_policy",
+        "graph_material",
+        "history_material",
+        "sample_material",
+        "load_manifest",
+        "summarize",
+        "_comparison_verdict",
+        "reduce_metric_comparisons",
+        "compare_metric",
+        "private_bytes",
+        "build_operation",
+        "build_history_operation",
+        "measure",
+        "environment",
+        "source_paths",
+        "create_snapshot",
+        "source_identity",
+        "verify_snapshot",
+        "main"
+      ],
+      "path": "scripts/run_architecture_benchmark.py",
+      "sha256": "b7c23181a84895106b71a8aca6e3a2a8f3e9e87803ec8a006ba5670948ed6776"
+    },
+    {
+      "cli_flags": [
+        "--exec",
+        "--mode",
+        "--no-ai",
+        "--output",
+        "--sdk-cache",
+        "--shared-sdk",
+        "--target",
+        "-o"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_batch_pipeline.py",
+      "sha256": "2845a41886f1297e384b573e2ebecf66a30f425417e80d04d03b860c98230f8c"
+    },
+    {
+      "cli_flags": [
+        "--manifest",
+        "--manifest-sha256",
+        "--output"
+      ],
+      "functions": [
+        "digest",
+        "write_json",
+        "readonly_open",
+        "complete_phases",
+        "complete_load",
+        "fixture_read_pattern",
+        "approved_read_event",
+        "verify_manifest",
+        "run",
+        "main"
+      ],
+      "path": "scripts/run_config_loader_tests.py",
+      "sha256": "7ba7c65ffa644f582543a3ca04fcc4f51ca849a2fe245063d230e4795b3c809f"
+    },
+    {
+      "cli_flags": [],
+      "functions": [],
+      "path": "scripts/run_desktop_agent.py",
+      "sha256": "3557cc53a20a3cf9ebb60305219da7272829d3a680c31d9a8820b2dc69cdc6e3"
+    },
+    {
+      "cli_flags": [],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_electron_backend.py",
+      "sha256": "cbea11c78ffa82d4052182d411ae311fd2cfaf3f815f268415178b1e1290eb55"
+    },
+    {
+      "cli_flags": [
+        "--out",
+        "--prefix",
+        "--python32",
+        "--python64",
+        "--samples"
+      ],
+      "functions": [
+        "_digest",
+        "_write_new",
+        "scenarios",
+        "_source_pins",
+        "_interpreter",
+        "_machine",
+        "make_plan",
+        "read_job",
+        "worker_argv",
+        "_run",
+        "main",
+        "_worker",
+        "_observe"
+      ],
+      "path": "scripts/run_native_history_benchmark.py",
+      "sha256": "74d83bebb218b7e10e8d168e876cb548ec3930c2a8cc4ce00461805e0ba74cf3"
+    },
+    {
+      "cli_flags": [
+        "--category",
+        "--corpus",
+        "--emit-c",
+        "--examples-root",
+        "--exec",
+        "--fail-on-degraded",
+        "--force",
+        "--limit",
+        "--output",
+        "--resume",
+        "--tier",
+        "-o"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_ni_advisor_validation.py",
+      "sha256": "3f8b1a147aa3b114530f59250b2d72f3036c21a04004b675942e58ae39384243"
+    },
+    {
+      "cli_flags": [
+        "--group",
+        "--manifest",
+        "--manifest-sha256",
+        "--node",
+        "--output"
+      ],
+      "functions": [
+        "digest",
+        "write_json",
+        "journal",
+        "clean_environment",
+        "bootstrap_source",
+        "expected_compiler_helper",
+        "child_bootstrap",
+        "run_document_cli",
+        "permits_native_gui",
+        "verify_source",
+        "run",
+        "main"
+      ],
+      "path": "scripts/run_owned_resource_tests.py",
+      "sha256": "5c52d134a20b78508d63d460509d6c7c2f47029725ea947b8be6b22ce84ad2ce"
+    },
+    {
+      "cli_flags": [
+        "--extra-skip-dir",
+        "--max-vis",
+        "--no-probe-external",
+        "--output",
+        "--probe-external",
+        "-o"
+      ],
+      "functions": [],
+      "implementation_path": "lv_trans/audit/entrypoint.py",
+      "implementation_sha256": "6be066ca3cd55c4265b6452833417fdcfcaaf9db9b1250385722c0d849977d49",
+      "path": "scripts/run_reentrancy_audit.py",
+      "sha256": "d2dad7084fe1e7c3ad384f032fa4afd233fcaf5777a3d6c6024c6a03598bf027"
+    },
+    {
+      "cli_flags": [
+        "--emit-c",
+        "--exec",
+        "--no-fixture",
+        "--no-ir",
+        "--output",
+        "--sdk-dir",
+        "-o"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_single_vi_pipeline.py",
+      "sha256": "1b47f8d867b94f541b13f85f3b2c91e24594b50d3aa34f0a2b40a6a44e7aefe9"
+    },
+    {
+      "cli_flags": [
+        "--collect-only",
+        "--layer",
+        "--out"
+      ],
+      "functions": [
+        "_sha",
+        "_write",
+        "main"
+      ],
+      "path": "scripts/run_test_layers.py",
+      "sha256": "1a4d7e41e805d367baf9059d455753ef9d2dc9195ce921a404a34a0dd47314ba"
+    },
+    {
+      "cli_flags": [
+        "--exec",
+        "--output",
+        "--resume",
+        "--sdk-cache",
+        "-o"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_topology_only.py",
+      "sha256": "05b6a4897b8e21cf3014958f12a1287d3dde61c4f8bc3dfe2af96ebb2c83d5e4"
+    },
+    {
+      "cli_flags": [
+        "--abs-tol",
+        "--case",
+        "--function",
+        "--input",
+        "--output",
+        "--python-module",
+        "--rel-tol",
+        "--report",
+        "--timeout"
+      ],
+      "functions": [
+        "main"
+      ],
+      "path": "scripts/run_vi_behavior_probe.py",
+      "sha256": "f35461ccfabd40c6d6b4216a2a70f61ff2c4a74643d4873927082deedbf399b3"
+    },
+    {
+      "cli_flags": [
+        "--cell",
+        "--diagnostic-case",
+        "--edge",
+        "--inputs",
+        "--mode",
+        "--node",
+        "--out",
+        "--retest",
+        "--runtime-manifest",
+        "--runtime-root"
+      ],
+      "functions": [
+        "digest",
+        "write_json",
+        "contained",
+        "regular_path",
+        "sample_code",
+        "load_manifest",
+        "summarize",
+        "compare",
+        "phase_order",
+        "build_schedule",
+        "frontend_inputs",
+        "snapshot",
+        "verify_source",
+        "verify_build_sources",
+        "private_environment",
+        "parse_process_sequences",
+        "windows_processes",
+        "owned_tree",
+        "filetime_ns",
+        "windows_time_ns",
+        "sample_process_identity",
+        "prospective_tree",
+        "sample_handle_bound_tree",
+        "close_memory_state",
+        "finalize_memory_states",
+        "png_pixels",
+        "observe_round",
+        "analyze_run",
+        "main"
+      ],
+      "path": "scripts/run_workbench_browser.py",
+      "sha256": "9210d90eb6a0fff43b54723678efafdf09b55fc53a56d9b84c19e8f5c6597963"
+    },
+    {
+      "cli_flags": [
+        "--check"
+      ],
+      "functions": [
+        "_relative_files",
+        "_compare",
+        "_report_differences",
+        "sync",
+        "main"
+      ],
+      "path": "scripts/sync_workbench_assets.py",
+      "sha256": "cde8884aad1b389641a4795acd41fe640a88f6515e210bdb1fe6b0107d571e1c"
+    }
+  ],
+  "tool_contracts": [
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "read-request-v1",
+      "name": "inspect_vi",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "inspect_vi-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "explicit-python-c-v1",
+      "name": "convert_vi",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "convert_vi-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "read-request-v1",
+      "name": "inspect_vi_folder",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "inspect_vi_folder-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "read-request-v1",
+      "name": "read_vi_section",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "read_vi_section-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "explicit-python-c-v1",
+      "name": "convert_vi_folder",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "convert_vi_folder-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "read-request-v1",
+      "name": "inspect_vi_batch",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "inspect_vi_batch-result-v1"
+    },
+    {
+      "authorization_policy_ref": "existing-desktop-and-native-scope-v1",
+      "intent_policy_ref": "explicit-python-c-v1",
+      "name": "convert_vi_batch",
+      "phase_policy_ref": "selected-skill-intersection-v1",
+      "result_profile": "convert_vi_batch-result-v1"
+    }
+  ],
+  "tool_result_source": "lv_trans/agent/tool_results.py",
+  "tool_result_source_sha256": "32d592887f2e770ae8e443adda67106bb3e5182bad9db2efe7ca853bed4fe574",
+  "tool_source": "lv_trans/agent/tool_definitions.py",
+  "tool_source_sha256": "9363c7195d790838351c31f13e0d9dca44fd6f94567fe91cfca2d0a401772bfe",
+  "tools": [
+    {
+      "name": "inspect_vi",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "vi_path": {
+            "description": "用户消息中出现的 .vi 绝对路径",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vi_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "convert_vi",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "python",
+            "enum": [
+              "python",
+              "c"
+            ],
+            "type": "string"
+          },
+          "vi_path": {
+            "description": "用户消息中出现的 .vi 绝对路径",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vi_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "inspect_vi_folder",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_path": {
+            "description": "用户消息中的本地 VI 文件夹绝对路径",
+            "type": "string"
+          },
+          "recursive": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_vi_section",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "max_chars": {
+            "default": 6000,
+            "description": "本次最多读取的字符数，上限 9000",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "起始字符位置；从上一次返回的 next_offset 继续",
+            "type": "integer"
+          },
+          "vi_path": {
+            "description": "已经 inspect_vi 过的 VI 绝对路径",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vi_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "convert_vi_folder",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_path": {
+            "description": "用户消息中的本地 VI 文件夹绝对路径",
+            "type": "string"
+          },
+          "recursive": {
+            "default": true,
+            "type": "boolean"
+          },
+          "target": {
+            "default": "python",
+            "enum": [
+              "python",
+              "c"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "inspect_vi_batch",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "vi_paths": {
+            "description": "用户消息中出现的多个 .vi 绝对路径",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vi_paths"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "convert_vi_batch",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "python",
+            "enum": [
+              "python",
+              "c"
+            ],
+            "type": "string"
+          },
+          "vi_paths": {
+            "description": "用户消息中出现的多个 .vi 绝对路径",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vi_paths"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

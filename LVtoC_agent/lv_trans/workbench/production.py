@@ -17,6 +17,7 @@ import os
 import json
 import hashlib
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -30,6 +31,10 @@ from ..desktop_tools import DesktopToolRegistry
 from .execution import CancelHooks, ToolExecutionContext
 from .model_settings import canonical_fields
 from .tool_results import adapt_tool_result
+from ..llm.defaults import MODEL_EXECUTION_FIELDS
+from ..contracts.model import FrozenModelProfile, credential_identity
+from ..agent.config import _CapturedRunConfig
+from ..composition.agent import compose_agent
 
 class DpapiSecretStore:
     """chat scope 凭据的 DPAPI 适配器；blob 只存工作台数据目录。
@@ -126,14 +131,6 @@ class DpapiSecretStore:
         self.save(scope, "")
 
 
-# Execution-only values: these are captured once but never exposed as settings
-# DTO fields or persisted wholesale in the run summary.
-MODEL_EXECUTION_FIELDS = (
-    "timeout_seconds", "max_retries", "temperature", "max_output_tokens",
-    "max_output_chars", "max_input_chars", "show_thinking", "system_prompt",
-)
-
-
 def build_model_settings(
     chat_fields: Dict[str, Any], api_key: str
 ) -> ModelSettings:
@@ -163,6 +160,7 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         com_broker: Any,
         conversations: Any,
         output_root: Optional[Path] = None,
+        publication_service=None,
     ) -> None:
         self._wb_conversations = conversations
         self._wb_execution: Optional[ToolExecutionContext] = None
@@ -171,6 +169,7 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
             com_broker=com_broker,
             output_root=output_root,
             approval_callback=self._bridge_approval,
+            publication_service=publication_service,
         )
 
     def attach_context(self, execution: ToolExecutionContext) -> None:
@@ -196,10 +195,23 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         result = super()._execute_authorized(name, arguments)
         execution = self._wb_execution
         if execution is not None and callable(execution.publish_tool_result):
-            execution.publish_tool_result(adapt_tool_result(
-                name, result, output_root=self._wb_output_root,
-                target=self._allowed_conversion_target or "",
-            ))
+            if self._publication_service is not None:
+                from ..agent.tool_definitions import TOOL_DEFINITIONS_BY_NAME
+                from .tool_results import TrustedToolResult, normalize_tool_status
+                definition = TOOL_DEFINITIONS_BY_NAME.get(name)
+                status = (self._publication_service.take_tool_status(name)
+                          if definition is not None and definition.artifact_role == 'convert'
+                          else normalize_tool_status(name, result))
+                if definition is not None and definition.artifact_role == 'convert' and status != 'succeeded':
+                    result = dict(result, ok=False, generated_source='', c_sources={},
+                                  errors=['delivery_blocked'], delivery=self._publication_service.report())
+                execution.publish_tool_result(TrustedToolResult(
+                    name, self._wb_output_root, status, ()))
+            else:
+                execution.publish_tool_result(adapt_tool_result(
+                    name, result, output_root=self._wb_output_root,
+                    target=self._allowed_conversion_target or "",
+                ))
         return result
 
     def _bridge_approval(self, request: Any) -> bool:
@@ -232,6 +244,7 @@ def make_registry_factory(
     *,
     com_broker: Any,
     conversations_reader: Callable[[], Any],
+    output_root: Path,
 ) -> Callable[[], WorkbenchToolRegistry]:
     """registry 工厂；conversations_reader 延迟取用（service 装配晚于工厂）。"""
 
@@ -239,7 +252,78 @@ def make_registry_factory(
         return WorkbenchToolRegistry(
             com_broker=com_broker,
             conversations=conversations_reader(),
+            output_root=output_root,
         )
+
+    return factory
+
+
+def make_publication_factory(
+    *,
+    runtime_store: Any,
+    bindings_factory: Callable[[ToolExecutionContext], tuple],
+    root_directory: Path,
+    com_broker: Any,
+    conversations_reader: Callable[[], Any],
+) -> Callable[[ToolExecutionContext], tuple]:
+    """Explicit composition for an already owned runtime and trusted plan factory.
+
+    No provider is enrolled and no database is created/opened here. The launcher
+    does not select this factory. Failed request roots remain diagnostic evidence;
+    closing a failed publication never enables the legacy delivery path.
+    """
+    from ..application.context import ExecutionContext
+    from ..delivery.authority import EvidenceAuthority
+    from ..delivery.bundle_store import BundleCapturePlan
+    from ..delivery.publication import PublicationService
+    from ..delivery.runtime_store import RuntimeAuthorityStore
+
+    if (type(runtime_store) is not RuntimeAuthorityStore
+            or not callable(bindings_factory) or not callable(conversations_reader)):
+        raise TypeError("Owned runtime and explicit trusted factories required")
+    root = Path(root_directory)
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError("Publication parent must be an existing canonical directory")
+    root_identity = PublicationService._directory_identity(root)
+    lock = threading.RLock()
+
+    def factory(execution: ToolExecutionContext) -> tuple:
+        with lock:
+            context = execution.execution_context
+            if (type(context) is not ExecutionContext or context.scope is not context.ledger.root
+                    or execution.context.request_id != context.ledger.request_id):
+                raise ValueError("Publication requires the actual accepted request root")
+            with context.ledger._lock:
+                context.scope.epoch()
+                if (execution.is_cancelled() or context.ledger._publication is not None
+                        or any(context.ledger._counts.values()) or any(context.ledger._reserved.values())):
+                    raise ValueError("Publication must bind once before request work")
+            if PublicationService._directory_identity(root) != root_identity:
+                raise ValueError("Publication parent changed")
+            bindings = bindings_factory(execution)
+            if (type(bindings) is not tuple or not bindings
+                    or any(type(row) is not tuple or len(row) != 2
+                           or type(row[0]) is not EvidenceAuthority
+                           or row[0]._context is not context
+                           or type(row[1]) is not BundleCapturePlan for row in bindings)):
+                raise TypeError("Trusted plans must bind this request context")
+            for authority, plan in bindings:
+                runtime_store._authority(authority)
+            conversations = conversations_reader()
+            if PublicationService._directory_identity(root) != root_identity or execution.is_cancelled():
+                raise ValueError("Publication parent or request changed")
+            service = PublicationService(runtime_store, bindings, root / uuid.uuid4().hex)
+            try:
+                registry = WorkbenchToolRegistry(com_broker=com_broker,
+                    conversations=conversations, output_root=service.staging,
+                    publication_service=service)
+                return service, registry
+            except BaseException as error:
+                try:
+                    service.close()
+                except BaseException as cleanup_error:
+                    raise error from cleanup_error
+                raise
 
     return factory
 
@@ -252,10 +336,19 @@ def make_client_factory(
     """Only consume the accepted snapshot; never re-read a worker's settings."""
 
     def factory(configuration) -> CompatibleChatClient:
-        return CompatibleChatClient(
-            build_model_settings(dict(configuration.chat_fields), configuration.api_key),
-            run_configuration=configuration,
-        )
+        if isinstance(configuration, _CapturedRunConfig):
+            profile = configuration.model_profile
+            key = configuration.credential_lease.reveal(
+                domain="chat", provider=profile.provider,
+                service_identity=credential_identity(profile.provider, profile.base_url),
+            )
+            settings = ModelSettings(**profile.to_dict(), api_key=key)
+        else:
+            # Public EffectiveRunConfig and historical shaped callers preserve
+            # their original canonical defaults, aliases and execution errors.
+            settings = build_model_settings(dict(configuration.chat_fields), configuration.api_key)
+        return compose_agent(configuration, None, None, None, settings=settings,
+                             runtime_factory=CompatibleChatClient)
 
     return factory
 

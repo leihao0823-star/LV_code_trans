@@ -177,3 +177,8 @@ def refine_type(existing: LvType, evidence: LvType) -> LvType:
                 raise ValueError("conflicting cluster fields")
             result.fields = [(name, refine_type(typ, other)) for (name, typ), (_, other) in zip(existing.fields, evidence.fields)]
     return result
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

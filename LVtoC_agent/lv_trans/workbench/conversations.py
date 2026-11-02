@@ -484,24 +484,49 @@ class ConversationRepository:
 
         return self._store.execute(_op)
 
+    def capture_history_ordinal(self, conversation_id: str) -> int:
+        """Bound a message prefix under the supported append-only writers.
+
+        This is not a transaction snapshot for arbitrary SQL updates/deletes.
+        Each subsequent bounded page releases the shared executor independently.
+        """
+        def _op(connection: sqlite3.Connection) -> int:
+            cursor = connection.execute(
+                "SELECT COALESCE(MAX(ordinal), 0) FROM messages WHERE conversation_id = ?",
+                (conversation_id,),
+            )
+            try:
+                return int(cursor.fetchone()[0])
+            finally:
+                cursor.close()
+
+        return self._store.execute(_op)
+
     def list_messages(
         self,
         conversation_id: str,
         *,
         after_ordinal: int = 0,
         limit: int = MAX_LIST_LIMIT,
+        through_ordinal: Optional[int] = None,
     ) -> List[MessageRecord]:
         bounded = max(1, min(int(limit), MAX_LIST_LIMIT))
 
         def _op(connection: sqlite3.Connection) -> List[MessageRecord]:
-            rows = connection.execute(
+            query = (
                 "SELECT id, conversation_id, request_id, ordinal, role, kind,"
                 " payload_version, payload_json FROM messages"
                 " WHERE conversation_id = ? AND ordinal > ?"
-                " ORDER BY ordinal LIMIT ?",
-                (conversation_id, after_ordinal, bounded),
-            ).fetchall()
-            return [_row_to_message(row) for row in rows]
+            )
+            parameters: Tuple[Any, ...] = (conversation_id, after_ordinal)
+            if through_ordinal is not None:
+                query += " AND ordinal <= ?"
+                parameters += (through_ordinal,)
+            cursor = connection.execute(query + " ORDER BY ordinal LIMIT ?", parameters + (bounded,))
+            try:
+                return [_row_to_message(row) for row in cursor.fetchall()]
+            finally:
+                cursor.close()
 
         return self._store.execute(_op)
 

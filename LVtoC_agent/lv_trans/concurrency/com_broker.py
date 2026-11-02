@@ -15,6 +15,9 @@ from concurrent.futures import CancelledError, Future, TimeoutError as FutureTim
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from ..contracts.budgets import OwnerResourceObservation
+from ..application.context import ResourceLedger
+from ..application.ports import ResourceOwner
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,7 @@ class _BrokerRequest:
 _STOP = object()
 
 
-class ComExtractionBroker:
+class ComExtractionBroker(ResourceOwner):
     """Serialize all Advisor calls through one COM-owning worker thread."""
 
     def __init__(
@@ -61,6 +64,34 @@ class ComExtractionBroker:
         self._failed = 0
         self._active = 0
         self._max_active = 0
+        self._retired_clients = []
+        self._unobserved_clients = []
+        self.owner_resources = ResourceLedger()
+
+    def resource_observation(self):
+        with self._lock:
+            thread = self._thread
+            clients = tuple(self._retired_clients) + ((self._client,) if self._client is not None else ())
+            active = bool(self._active)
+            closed = self._closed
+            queued = self._queue.qsize()
+            unobserved = bool(self._unobserved_clients)
+        states = []
+        supported = not unobserved
+        for client in clients:
+            observer = getattr(client, 'resource_observation', None)
+            if callable(observer):
+                states.append(observer())
+            else:
+                supported = False
+        alive = (thread is not None and thread.is_alive()) or any(state.worker_alive for state in states)
+        supported = supported and all(state.supported for state in states)
+        pending = active or bool(queued) or any(state.pending for state in states) or (closed and alive) or not supported
+        healthy = supported and not closed and all(state.healthy for state in states)
+        return OwnerResourceObservation(alive, pending, healthy, supported)
+
+    def resource_ledger(self):
+        return self.owner_resources
 
     @property
     def session_valid(self) -> bool:
@@ -76,6 +107,8 @@ class ComExtractionBroker:
         with self._lock:
             if self._closed:
                 raise RuntimeError("COM extraction broker is closed")
+            if any(client.resource_observation().worker_alive for client in self._retired_clients):
+                raise RuntimeError('COM extraction owner still pending; no replacement')
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(
                     target=self._worker,
@@ -321,7 +354,6 @@ class ComExtractionBroker:
                         self._client = None
                         self._active_cancel_event = None
                         self._active = 0
-                        self._thread = None
                     self._fail_pending_locked(exc)
                 return
             with self._lock:
@@ -347,9 +379,13 @@ class ComExtractionBroker:
                 if self._thread is threading.current_thread():
                     if self._client is client:
                         self._client = None
+                    observer = getattr(client, 'resource_observation', None)
+                    if callable(observer) and observer().worker_alive:
+                        self._retired_clients.append(client)
+                    elif client is not None and not callable(observer):
+                        self._unobserved_clients.append(client)
                     self._active_cancel_event = None
                     self._active = 0
-                    self._thread = None
 
     def _execute(self, client: Any, request: _BrokerRequest) -> None:
         if _event_is_set(request.cancel_event):
@@ -411,12 +447,21 @@ class ComExtractionBroker:
         self.close()
 
 
-class BrokeredAdvisorClient:
+class BrokeredAdvisorClient(ResourceOwner):
     """Advisor-client compatible facade backed by a shared COM broker."""
 
     def __init__(self, broker: ComExtractionBroker):
         self._broker = broker
         self._cancel_event: Any = threading.Event()
+
+    def resource_observation(self):
+        return self._broker.resource_observation()
+
+    def resource_ledger(self):
+        return self._broker.resource_ledger()
+
+    def resource_identity(self):
+        return self._broker
 
     @property
     def session_valid(self) -> bool:
@@ -463,6 +508,13 @@ class BrokeredAdvisorClient:
         _set_event(self._cancel_event)
         self._broker.request_cancel(self._cancel_event)
 
+    def capture_resource_cancel(self):
+        event, broker = self._cancel_event, self._broker
+        def cancel():
+            _set_event(event)
+            broker.request_cancel(event)
+        return cancel
+
     def force_cancel(self) -> None:
         _set_event(self._cancel_event)
         self._broker.force_cancel(self._cancel_event)
@@ -472,9 +524,9 @@ class BrokeredAdvisorClient:
 
 
 def _default_client_factory() -> Any:
-    from ..bridge.client import ViAdvisorClient
+    from ..bridge.client import default_vi_advisor_client
 
-    return ViAdvisorClient()
+    return default_vi_advisor_client()
 
 
 def _event_is_set(event: Any | None) -> bool:

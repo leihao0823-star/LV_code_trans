@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, commit_guard=None) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -19,7 +20,10 @@ def atomic_write_text(path: Path, text: str) -> None:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(str(temporary), str(path))
+        # The caller may admit and serialize cancellation with the actual
+        # replacement, after slow preparation/fsync. Exit must only release.
+        with commit_guard() if commit_guard is not None else nullcontext():
+            os.replace(str(temporary), str(path))
     finally:
         if temporary is not None:
             try:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator, Tuple
 
 from .call_graph import parse_call_graph, resolve_callees
 from .discovery import ViIndex
@@ -38,12 +39,11 @@ def build_dependency_graph_from_subvi(
     return graph
 
 
-def find_scc_groups(
+def find_scc_partition(
     graph: DependencyGraph,
     index: ViIndex,
-    pseudo_by_path: dict[str, str] | None = None,
-) -> list[ClassifiedScc]:
-    """Tarjan SCC + classify strategy；组内 VI 仍分开转换，仅影响策略标签。"""
+) -> Tuple[Tuple[str, ...], ...]:
+    """Iterative Tarjan keys in legacy completion/pop order, without classification."""
     nodes = list(index.by_path.keys())
     adj: dict[str, list[str]] = {n: graph.callees_of(n) for n in nodes}
     stack: list[str] = []
@@ -60,28 +60,50 @@ def find_scc_groups(
         index_num += 1
         stack.append(v)
         on_stack.add(v)
-        for w in adj.get(v, []):
-            if w not in index.by_path:
-                continue
-            if w not in num:
-                strongconnect(w)
-                low[v] = min(low[v], low[w])
-            elif w in on_stack:
-                low[v] = min(low[v], num[w])
-        if low[v] == num[v]:
-            comp: list[str] = []
-            while True:
-                w = stack.pop()
-                on_stack.remove(w)
-                comp.append(w)
-                if w == v:
+        frames: list[tuple[str, Iterator[str]]] = [(v, iter(adj[v]))]
+        while frames:
+            v, children = frames[-1]
+            for w in children:
+                if w not in index.by_path:
+                    continue
+                if w not in num:
+                    num[w] = index_num
+                    low[w] = index_num
+                    index_num += 1
+                    stack.append(w)
+                    on_stack.add(w)
+                    frames.append((w, iter(adj[w])))
                     break
-            sccs.append(comp)
+                if w in on_stack:
+                    low[v] = min(low[v], num[w])
+            else:
+                frames.pop()
+                if low[v] == num[v]:
+                    comp: list[str] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack.remove(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    sccs.append(comp)
+                if frames:
+                    parent = frames[-1][0]
+                    low[parent] = min(low[parent], low[v])
 
     for n in sorted(nodes):
         if n not in num:
             strongconnect(n)
 
+    return tuple(tuple(component) for component in sccs)
+
+
+def classify_scc_partition(
+    partition: Tuple[Tuple[str, ...], ...],
+    index: ViIndex,
+    pseudo_by_path: dict[str, str] | None = None,
+) -> list[ClassifiedScc]:
+    """Project an already computed partition using the legacy ids and strategy."""
     pseudo_by_stem: dict[str, str] = {}
     if pseudo_by_path:
         for k, text in pseudo_by_path.items():
@@ -89,13 +111,22 @@ def find_scc_groups(
                 pseudo_by_stem[index.by_path[k].stem] = text
 
     groups: list[ClassifiedScc] = []
-    for i, comp in enumerate(sccs):
+    for i, comp in enumerate(partition):
         paths = [index.by_path[k] for k in comp if k in index.by_path]
         if not paths:
             continue
         gid = f"scc_{i}_{paths[0].stem}"
         groups.append(classify_scc_group(gid, paths, pseudo_by_stem))
     return groups
+
+
+def find_scc_groups(
+    graph: DependencyGraph,
+    index: ViIndex,
+    pseudo_by_path: dict[str, str] | None = None,
+) -> list[ClassifiedScc]:
+    """Iterative Tarjan SCC + classify strategy；组内 VI 仍分开转换。"""
+    return classify_scc_partition(find_scc_partition(graph, index), index, pseudo_by_path)
 
 
 def topological_layers(
@@ -161,7 +192,25 @@ def dependency_layers(paths: list[Path], edges: dict[str, list[str]]) -> list[li
         ]
         for path in paths
     })
-    return topological_layers(graph, index, find_scc_groups(graph, index))
+    # Delay the plan import because plan.py also imports the SCC primitives.
+    from .plan import NodeKey, PlanInputError, plan_and_classify_dependency_graph
+
+    try:
+        context = "dependency-layers:" + str(index.root).lower()
+        node_keys = {key: NodeKey(key, context) for key in index.by_path}
+    except PlanInputError as error:
+        if error.code != "invalid_text":
+            raise
+        # Preserve legacy pure-Path behavior outside the plan's UTF-8 domain.
+        return topological_layers(graph, index, find_scc_groups(graph, index))
+    plan, groups = plan_and_classify_dependency_graph(
+        graph, index, node_keys, roots=list(node_keys.values()))
+    group_by_id = {group.group_id: group for group in groups}
+    group_by_path = {str(path).lower(): group.group_id
+                     for group in groups for path in group.vi_paths}
+    return [[path for group_id in sorted({group_by_path[node.locator] for node in layer})
+             for path in group_by_id[group_id].vi_paths]
+            for layer in plan.layers]
 
 
 def flatten_layers(layers: list[list[Path]]) -> list[Path]:

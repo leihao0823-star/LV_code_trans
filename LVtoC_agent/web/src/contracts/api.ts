@@ -8,6 +8,9 @@ import type { components } from "./schema";
 
 export const API_BASE = "/api/v1";
 
+export type StageChoiceDto = components["schemas"]["StageSelectionResponse"];
+export type StageChoicesDto = components["schemas"]["StageChoicesResponse"];
+
 export interface ExchangeRequest {
   nonce: string;
 }
@@ -60,7 +63,7 @@ export type RunCreateRequest = components["schemas"]["RunCreateRequest"];
 export interface ForceChallengeResponse {
   challenge_id: string;
   issued_at: string;
-  impact: string[];
+  impact: string;
 }
 
 export interface ForceCancelRequest {
@@ -110,6 +113,7 @@ export interface GrantRedeemResult {
 }
 
 export type ArtifactDto = components["schemas"]["ArtifactResponse"];
+export type RunDiagnosticsDto = components["schemas"]["RunDiagnosticsResponse"];
 export type ArtifactPreviewDto = components["schemas"]["ArtifactPreviewResponse"];
 
 export type ChatSettingsFields = components["schemas"]["ChatFields"];
@@ -146,8 +150,8 @@ export interface ShutdownRequest {
 
 export interface ShutdownResponse {
   shutdown: boolean;
-  canceled: number;
-  stuck: number;
+  canceled: string[];
+  stuck: string[];
 }
 
 /** 统一错误体（设计 §7.1）：所有非 2xx 都是这个形状。 */

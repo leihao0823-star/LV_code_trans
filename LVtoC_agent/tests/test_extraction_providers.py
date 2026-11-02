@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from lv_trans.bridge.client import OperationCanceledError
 from lv_trans.common.exceptions import ComTimeoutError
 from lv_trans.extraction import (
     AdvisorExtractionProvider,
@@ -136,6 +139,51 @@ def test_advisor_subvi_timeout_is_nonfatal_when_content_succeeds(tmp_path: Path)
     assert client.calls == ["connect", "subvi_info", "content"]
 
 
+@pytest.mark.parametrize("failure", [None, ComTimeoutError("slow"), OperationCanceledError("stop")])
+def test_advisor_cancel_during_content_blocks_success_and_fallback(tmp_path: Path, failure):
+    request = _request(tmp_path)
+
+    class CancelingClient(FakeAdvisorClient):
+        def get_vi_content(self, vi_path: Path, need_pic: bool) -> str:
+            result = super().get_vi_content(vi_path, need_pic)
+            self.cancel_requested = True
+            if failure is not None:
+                raise failure
+            return result
+
+    client = CancelingClient(subvi_error=ComTimeoutError("subvi slow"))
+    fallback = StaticProvider(
+        "lvgraph", ExtractionArtifact(vi_path=str(request.vi_path), provider="lvgraph", ok=True)
+    )
+    artifact = AutoFallbackProvider(AdvisorExtractionProvider(client), fallback).extract(request)
+    assert not artifact.ok
+    assert artifact.pseudo_code == ""
+    assert sum(item["code"] == "CANCELED" for item in artifact.errors) == 1
+    assert artifact.warnings[0]["code"] == "COM_TIMEOUT"
+    assert client.calls == ["connect", "subvi_info", "content"]
+    assert fallback.calls == 0
+    assert not artifact.fallback_used
+
+
+def test_advisor_cancel_during_postflight_blocks_success(tmp_path: Path, monkeypatch):
+    from lv_trans.extraction import advisor_provider
+
+    request = _request(tmp_path)
+    client = FakeAdvisorClient()
+    original = advisor_provider.check_after_extract
+
+    def cancel_after_check(*args, **kwargs):
+        result = original(*args, **kwargs)
+        client.cancel_requested = True
+        return result
+
+    monkeypatch.setattr(advisor_provider, "check_after_extract", cancel_after_check)
+    artifact = AdvisorExtractionProvider(client).extract(request)
+    assert not artifact.ok
+    assert artifact.pseudo_code == ""
+    assert [item["code"] for item in artifact.errors] == ["CANCELED"]
+
+
 def test_auto_fallback_records_both_attempts(tmp_path: Path):
     request = _request(tmp_path)
     primary = StaticProvider(
@@ -194,3 +242,31 @@ def test_dual_selection_survives_comparator_failure(tmp_path: Path):
     assert artifact.provider == "advisor"
     assert len(artifact.attempts) == 2
     assert "comparison failed" in artifact.diagnostics["dual_comparison_error"]
+
+
+@pytest.mark.parametrize("selected_provider", ["advisor", "lvgraph"])
+@pytest.mark.parametrize("canceled_provider", ["advisor", "lvgraph"])
+def test_dual_cancel_stops_extraction_before_selection_or_comparison(
+    tmp_path: Path, selected_provider: str, canceled_provider: str
+):
+    request = _request(tmp_path)
+    providers = [
+        StaticProvider(name, _failure(request.vi_path, name, "CANCELED")
+                       if name == canceled_provider else ExtractionArtifact(
+                           vi_path=str(request.vi_path), provider=name, ok=True))
+        for name in ("advisor", "lvgraph")
+    ]
+    comparisons = []
+    artifact = DualExtractionProvider(
+        *providers, selected_provider=selected_provider,
+        compare=lambda *args: comparisons.append(args),
+    ).extract(request)
+    assert not artifact.ok
+    assert artifact.provider == canceled_provider
+    assert [item["code"] for item in artifact.errors] == ["CANCELED"]
+    expected_calls = [1, 0 if canceled_provider == "advisor" else 1]
+    assert [provider.calls for provider in providers] == expected_calls
+    assert [attempt.provider for attempt in artifact.attempts] == [
+        provider.name for provider in providers if provider.calls
+    ]
+    assert comparisons == []

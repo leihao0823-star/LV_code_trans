@@ -622,3 +622,23 @@ def test_picker_close_releases_waiters(picker_setup):
             launch_session=SESSION,
         )
     assert exc_info.value.code.value == "picker_closed"
+
+
+@pytest.mark.parametrize('name', [
+    'read_vi_section', 'inspect_vi_batch', 'convert_vi_folder', 'convert_vi_batch',
+])
+def test_native_authorization_scope_does_not_expand_with_desktop_catalog(vi_file, name):
+    service = AuthorizationService()
+    scope = _scope(
+        approved_vi_paths=(str(vi_file),), approved_vi_folders=(str(vi_file.parent),),
+        conversion_target='python',
+    )
+    arguments = {'vi_path': str(vi_file)} if name == 'read_vi_section' else (
+        {'folder_path': str(vi_file.parent), 'target': 'python'} if name == 'convert_vi_folder'
+        else {'vi_paths': [str(vi_file)]}
+    )
+    if name == 'convert_vi_batch':
+        arguments['target'] = 'python'
+    check = service.evaluate(scope, name, arguments)
+    assert check.decision == 'denied'
+    assert check.reason == 'unknown_tool'

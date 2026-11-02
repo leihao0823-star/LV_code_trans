@@ -78,3 +78,11 @@ class VI_AST:
 
     def all_controls(self) -> list[ControlNode]:
         return self.input_controls + self.output_controls
+
+
+_PURE_FACT_TYPES = (ControlNode, OpKind, OpNode, VI_AST)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

@@ -3,11 +3,13 @@
  *
  * bearer 只存在当前 JS 内存（session store 持有的 token 由这里读取），
  * 不进 localStorage/query/URL。同源请求显式带 Origin（后端对 unsafe 方法
- * 要求同源 Origin）。非 2xx 一律解析为统一错误体 ApiError；网络失败给
+ * 要求同源 Origin）。每个端点显式解码；非法响应为 protocol_error。
+ * 合法非 2xx 保留统一 ApiError；网络失败给
  * 可重试的 network_error（不在 §7.1 表内的客户端侧合成码，仅用于 UI）。
  */
 
 import { API_BASE, type ErrorBody } from "../contracts/api";
+import { decodeError, type ResponseDecoder } from "../contracts/responses";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -54,32 +56,9 @@ export function apiUrl(path: string): string {
   return "".concat(API_BASE, path);
 }
 
-function parseErrorBody(raw: unknown): ErrorBody {
-  if (
-    typeof raw === "object" &&
-    raw !== null &&
-    "error" in raw &&
-    typeof (raw as { error: unknown }).error === "object" &&
-    (raw as { error: Record<string, unknown> }).error !== null
-  ) {
-    const inner = (raw as { error: Record<string, unknown> }).error;
-    return {
-      code: typeof inner["code"] === "string" ? inner["code"] : "internal",
-      message:
-        typeof inner["message"] === "string"
-          ? inner["message"]
-          : "服务返回未知错误",
-      retryable: inner["retryable"] === true,
-      request_id:
-        typeof inner["request_id"] === "string" ? inner["request_id"] : null,
-    };
-  }
-  return {
-    code: "internal",
-    message: "服务返回了无法解析的错误响应",
-    retryable: false,
-    request_id: null,
-  };
+function protocolError(status: number): ApiError {
+  return new ApiError(status, { code: "protocol_error", message: "本地服务响应格式不兼容，请重新打开工作台",
+    retryable: false, request_id: null });
 }
 
 export interface RequestOptions {
@@ -92,6 +71,7 @@ export interface RequestOptions {
 
 export async function request<T>(
   path: string,
+  decoder: ResponseDecoder<T>,
   options: RequestOptions = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
@@ -121,20 +101,28 @@ export async function request<T>(
     throw new ApiError(0, NETWORK_ERROR);
   }
   if (response.status === 204) {
-    return undefined as T;
+    if (!decoder.empty) throw protocolError(response.status);
+    return decoder.decode(undefined);
   }
-  const text = await response.text();
-  const raw: unknown = text === "" ? null : safeJson(text);
-  if (!response.ok) {
-    throw new ApiError(response.status, parseErrorBody(raw));
-  }
-  return raw as T;
-}
-
-function safeJson(text: string): unknown {
+  let raw: unknown;
   try {
-    return JSON.parse(text) as unknown;
+    const text = await response.text();
+    const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (mediaType !== "application/json" && !mediaType?.endsWith("+json")) throw new Error("Expected JSON");
+    raw = JSON.parse(text) as unknown;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw protocolError(response.status);
+  }
+  if (!response.ok) {
+    let body: ErrorBody;
+    try { body = decodeError(raw); } catch { throw protocolError(response.status); }
+    throw new ApiError(response.status, body);
+  }
+  try {
+    if (decoder.empty) throw new Error("Expected empty response");
+    return decoder.decode(raw);
   } catch {
-    return null;
+    throw protocolError(response.status);
   }
 }

@@ -908,3 +908,8 @@ def apply_output_var_names(expr: str, output_bindings: dict[str, str]) -> str:
             continue
         expr = re.sub(rf"\b{re.escape(src)}\b", out, expr)
     return expr
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

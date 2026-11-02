@@ -9,22 +9,13 @@ from .behavior import (
     run_generated,
     values_match,
 )
-from .golden import GoldenCase, GoldenResult, GoldenValidator, LevelResult, ValidationLevel
-from .ni_examples import (
-    DEFAULT_EXAMPLES_ROOT,
-    CATEGORY_RULES,
-    NiAdvisorValidationRunner,
-    discover_manifest,
-    load_corpus,
-    sample_id,
-    select_samples,
-    summary_exit_code,
-)
+from .golden import GeneratedRunResult, GoldenCase, GoldenResult, GoldenValidator, LevelResult, ValidationLevel
 from .runner import noop_code_runner, run_golden_for_vi
 
 __all__ = [
     "CATEGORY_RULES",
     "DEFAULT_EXAMPLES_ROOT",
+    "GeneratedRunResult",
     "GoldenCase",
     "GoldenResult",
     "GoldenValidator",
@@ -46,3 +37,19 @@ __all__ = [
     "summary_exit_code",
     "values_match",
 ]
+
+
+_NI_EXPORTS = ('DEFAULT_EXAMPLES_ROOT', 'CATEGORY_RULES', 'NiAdvisorValidationRunner', 'discover_manifest', 'load_corpus', 'sample_id', 'select_samples', 'summary_exit_code')
+
+
+def __getattr__(name: str):
+    if name not in _NI_EXPORTS:
+        raise AttributeError(name)
+    from . import ni_examples
+    value = getattr(ni_examples, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

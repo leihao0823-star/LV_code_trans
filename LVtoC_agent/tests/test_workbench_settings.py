@@ -424,3 +424,118 @@ def test_secret_write_and_provider_change_are_serialized(store):
     assert switched.is_set()
     assert secrets.values == {"GLM|https://open.bigmodel.cn": "old-key"}
     assert not service.get("chat").has_secret
+
+
+def test_capture_run_never_calls_production_or_legacy_constructor(store, monkeypatch):
+    from lv_trans.workbench.conversations import ConversationRepository
+    from lv_trans.workbench import production
+    from lv_trans.llm import model_settings
+    from lv_trans.llm.defaults import MODEL_EXECUTION_FIELDS
+    from dataclasses import fields, replace
+    from lv_trans.contracts.model import FrozenModelProfile
+    def deny(*args, **kwargs):
+        pytest.fail("capture_run crossed the host construction boundary")
+    monkeypatch.setattr(production, "build_model_settings", deny)
+    monkeypatch.setattr(model_settings.ModelSettings, "__init__", deny)
+    projected = []
+    original = FrozenModelProfile.from_chat_fields
+    def project(cls, chat, agent_mode="auto"):
+        projected.append((dict(chat), agent_mode))
+        return original(chat, agent_mode)
+    monkeypatch.setattr(FrozenModelProfile, "from_chat_fields", classmethod(project))
+    conversation = ConversationRepository(store).create("neutral capture")
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    captured = service.capture_run(conversation.id, [])
+    assert projected == [(dict(captured.chat_fields), captured.agent_mode)]
+    assert len(fields(captured.model_profile)) == 15
+    assert all(getattr(captured.model_profile, name) == captured.chat_fields[name]
+               for name in MODEL_EXECUTION_FIELDS)
+    assert captured.model_profile == FrozenModelProfile()
+    assert captured.derive_phase("analysis").model_profile is captured.model_profile
+    changed = replace(captured, agent_mode="plan")
+    assert changed.model_profile.agent_mode == "plan"
+    assert changed.model_profile.model == captured.model_profile.model
+
+
+def test_factory_keeps_legacy_configuration_shaped_direct_call(store, monkeypatch):
+    from types import SimpleNamespace
+    from lv_trans.workbench import production
+    monkeypatch.setattr(production, "CompatibleChatClient", lambda settings, **kwargs: settings)
+    configuration = SimpleNamespace(chat_fields={"provider": "GLM"}, api_key="synthetic-key")
+    factory = production.make_client_factory(settings_reader=lambda: pytest.fail("reread"),
+                                            secret_store=None)
+    model = factory(configuration)
+    assert model.api_key == "synthetic-key" and model.model == "glm-5.3"
+
+
+def test_factory_rejects_closed_captured_lease(store, monkeypatch):
+    from lv_trans.workbench.conversations import ConversationRepository
+    from lv_trans.workbench import production
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    conversation = ConversationRepository(store).create("closed lease")
+    captured = service.capture_run(conversation.id, [])
+    captured.credential_lease.close()
+    monkeypatch.setattr(production, "CompatibleChatClient", lambda *a, **k: pytest.fail("client created"))
+    factory = production.make_client_factory(settings_reader=lambda: pytest.fail("reread"), secret_store=None)
+    with pytest.raises(ValueError, match="closed"):
+        factory(captured)
+
+
+def test_factory_consumes_all_fifteen_frozen_fields_and_child_cap(monkeypatch):
+    from dataclasses import fields, replace
+    from lv_trans.agent.config import _CapturedRunConfig
+    from lv_trans.contracts.model import FrozenModelProfile
+    from lv_trans.workbench import production
+    monkeypatch.setattr(production, "CompatibleChatClient", lambda settings, **kwargs: settings)
+    factory = production.make_client_factory(settings_reader=lambda: pytest.fail("reread"), secret_store=None)
+    chat = FrozenModelProfile().to_dict()
+    chat["protocol"] = chat.pop("api_protocol")
+    chat.pop("agent_mode")
+    chat.update({"model": "custom-model", "max_input_chars": 48000,
+        "max_output_chars": 45000, "max_output_tokens": 16000, "temperature": 0.3,
+        "timeout_seconds": 200, "show_thinking": True, "max_retries": 1})
+    original = _CapturedRunConfig(chat_fields=chat, agent_mode="plan", api_key="synthetic-only")
+    child = replace(original, chat_fields=dict(original.chat_fields, max_input_chars=12000))
+    for config in (original, child):
+        actual = factory(config)
+        assert len(fields(config.model_profile)) == 15
+        for item in fields(config.model_profile):
+            assert getattr(actual, item.name) == getattr(config.model_profile, item.name)
+        assert actual.api_key == config.api_key
+    assert original.model_profile.max_input_chars == 48000
+    assert child.model_profile.max_input_chars == 12000
+
+
+@pytest.mark.parametrize("chat", [{"provider": "OpenAI"}, {"provider": "DeepSeek"},
+    {"base_url": " http://127.0.0.1:8080/v1/ "},
+    {"provider": "GPT", "model": "custom-model", "temperature": "legacy-value", "max_retries": True}])
+def test_nominal_legacy_factory_preserves_partial_defaults_and_aliases(chat, monkeypatch):
+    from dataclasses import fields
+    from lv_trans.agent.config import EffectiveRunConfig
+    from lv_trans.workbench import production
+    monkeypatch.setattr(production, "CompatibleChatClient", lambda settings, **kwargs: settings)
+    config = EffectiveRunConfig(chat_fields=chat, agent_mode="plan", api_key="synthetic-only")
+    expected = production.build_model_settings(chat, config.api_key)
+    actual = production.make_client_factory(settings_reader=lambda: pytest.fail("reread"),
+                                            secret_store=None)(config)
+    for item in fields(expected):
+        assert getattr(actual, item.name) == getattr(expected, item.name)
+    if chat.get("provider") == "OpenAI":
+        assert actual.provider == "GPT"
+        assert "bigmodel" not in actual.base_url
+        assert actual.model != "glm-5.3"
+
+
+@pytest.mark.parametrize("chat", [{"base_url": "https://[bad"}, {"base_url": None},
+    {"base_url": 123}, {"provider": None}, {"provider": 123}])
+def test_nominal_legacy_factory_keeps_original_error_boundary(chat, monkeypatch):
+    from lv_trans.agent.config import EffectiveRunConfig
+    from lv_trans.workbench import production
+    monkeypatch.setattr(production, "CompatibleChatClient", lambda *a, **kwargs: pytest.fail("client created"))
+    config = EffectiveRunConfig(chat_fields=chat)
+    with pytest.raises(Exception) as old:
+        production.build_model_settings(chat, config.api_key)
+    factory = production.make_client_factory(settings_reader=lambda: pytest.fail("reread"), secret_store=None)
+    with pytest.raises(type(old.value)) as actual:
+        factory(config)
+    assert str(actual.value) == str(old.value)

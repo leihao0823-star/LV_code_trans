@@ -169,3 +169,7 @@ def _subvi_signatures(subvis: list[ConvertedVI]) -> list[dict[str, str]]:
             }
         )
     return out
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_ai_reentry
+_AI_REENTRY_NATIVE = _capture_ai_reentry(globals())

@@ -1,7 +1,7 @@
-"""Attach-only LabVIEW binding and a pinned, single-apartment COM session.
+"""Attach-by-default LabVIEW binding and a pinned, single-apartment session.
 
 Process observations reject ambiguity; they are NOT a COM-to-PID mapping.
-No activation, process control or window messages belong in this module.
+Explicit activation stays on the owner STA; no process control or window messages.
 """
 from __future__ import annotations
 
@@ -20,9 +20,12 @@ from typing import Any, Callable
 
 from ..common.exceptions import ComDisconnectedError, ComTimeoutError, ExtractError, ExtractErrorCode
 from . import labview_bitness
+from ..contracts.budgets import OwnerResourceObservation
+from ..application.context import ResourceLedger
 
 
 BINDING_MODE = "attach_existing_only"
+ACTIVATION_MODE = "explicit_activation"
 
 
 def positive_timeout(value: Any, default: float = 60.0) -> float:
@@ -160,12 +163,16 @@ def executable_bitness(path: str | Path) -> int:
     return 32 if machine == 0x14C else 64
 
 
-def _unique_observation(stage: str) -> ProcessObservation:
+def _observations(stage: str) -> tuple[ProcessObservation, ...]:
     try:
-        rows = labview_process_inventory()
+        return labview_process_inventory()
     except Exception as exc:
         raise binding_error(ExtractErrorCode.COM_INSTANCE_UNVERIFIED,
                             "无法完整读取 LabVIEW 实例身份；不附着或换绑", stage, exc) from exc
+
+
+def _unique_observation(stage: str) -> ProcessObservation:
+    rows = _observations(stage)
     if len(rows) != 1:
         code = (ExtractErrorCode.COM_INSTANCE_AMBIGUOUS if len(rows) > 1
                 else ExtractErrorCode.COM_INSTANCE_UNVERIFIED)
@@ -186,6 +193,21 @@ def verify_observation(observation: ProcessObservation, checkpoint=lambda: None)
 def attach_existing_application(*, checkpoint=lambda: None,
                                 expected_executable: Path | None = None) -> BoundApplication:
     """Bind once to ROT; dynamic wrapping receives only an existing interface."""
+    return _bind_application(checkpoint=checkpoint, expected_executable=expected_executable)
+
+
+def activate_application(*, expected_executable: Path, checkpoint=lambda: None) -> BoundApplication:
+    """Explicitly authorized activation; retain its reference on the caller STA.
+
+    This is a separate policy, never a fallback after attachment fails. The
+    caller must obtain execution authorization before selecting this entry.
+    """
+    return _bind_application(checkpoint=checkpoint, expected_executable=expected_executable,
+                             activate=True)
+
+
+def _bind_application(*, checkpoint, expected_executable, activate=False) -> BoundApplication:
+    mode = ACTIVATION_MODE if activate else BINDING_MODE
     stage = "binding_policy"
     application = raw = interface = None
     metadata = {"labview_version": None, "application_directory": None}
@@ -197,24 +219,58 @@ def attach_existing_application(*, checkpoint=lambda: None,
         problem = labview_bitness.labview_com_bitness_problem()
         if problem:
             raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH, problem, "bitness_precheck")
+        if activate:
+            if expected_executable is None:
+                raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
+                                    "显式启动必须指定 LabVIEW 可执行文件", stage)
+            expected_executable = Path(expected_executable).resolve(strict=True)
+            if executable_bitness(expected_executable) != labview_bitness.current_python_bitness():
+                raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
+                                    "指定 LabVIEW 可执行文件与 Python 位数不一致", "bitness_precheck")
         stage = "instance_before"
-        before = _unique_observation(stage)
+        if activate:
+            rows = _observations(stage)
+            if len(rows) > 1:
+                raise binding_error(ExtractErrorCode.COM_INSTANCE_AMBIGUOUS,
+                                    "存在多个 LabVIEW 实例；不启动或选择实例", stage,
+                                    candidate_count=len(rows))
+            before = rows[0] if rows else None
+            if before is not None and Path(before.executable).resolve(strict=True) != expected_executable:
+                raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
+                                    "已有 LabVIEW 实例与指定安装不一致；不启动", stage)
+        else:
+            before = _unique_observation(stage)
         checkpoint()
-        stage = "resolve_class"
-        import pythoncom
-        clsid = pythoncom.CLSIDFromProgID("LabVIEW.Application")
-        checkpoint()
-        stage = "active_object"
-        raw = pythoncom.GetActiveObject(clsid)
-        checkpoint()
-        stage = "query_interface"
-        interface = raw.QueryInterface(pythoncom.IID_IDispatch)
-        checkpoint()
+        if activate:
+            stage = "activate"
+            raw = _win32com_client().Dispatch("LabVIEW.Application")
+            checkpoint()
+            interface = raw
+        else:
+            stage = "resolve_class"
+            import pythoncom
+            import pywintypes
+            clsid = pywintypes.IID("LabVIEW.Application")
+            checkpoint()
+            stage = "active_object"
+            raw = pythoncom.GetActiveObject(clsid)
+            checkpoint()
+            stage = "query_interface"
+            interface = raw.QueryInterface(pythoncom.IID_IDispatch)
+            checkpoint()
         stage = "dynamic_wrap"
         if interface is None or isinstance(interface, (str, bytes)):
             raise TypeError("QueryInterface must return an existing IDispatch, not a ProgID")
         application = _win32com_client().dynamic.Dispatch(interface)
         checkpoint()
+        if activate:
+            stage = "instance_after_activation"
+            after = _unique_observation(stage)
+            checkpoint()
+            if before is not None and after != before:
+                raise binding_error(ExtractErrorCode.COM_INSTANCE_UNVERIFIED,
+                                    "启动期间已有 LabVIEW 实例身份发生变化；不换绑", stage)
+            before = after
         stage = "metadata"
         version = application.Version
         checkpoint()
@@ -243,13 +299,13 @@ def attach_existing_application(*, checkpoint=lambda: None,
                                 "实际 LabVIEW.exe PE 位数与 Python/配置不一致", stage, actual_bitness=bits)
         verify_observation(before, checkpoint)
         return BoundApplication(application, before, {
-            "binding_mode": BINDING_MODE, "labview_version": version,
+            "binding_mode": mode, "labview_version": version,
             "application_directory": directory, "executable": str(executable),
             "actual_bitness": bits, "observed_pid": before.pid,
             "observed_created": before.created, "process_identity_verified": False,
         })
     except ExtractError as exc:
-        exc.details.update(metadata)
+        exc.details.update(metadata, binding_mode=mode)
         raise
     except Exception as exc:
         # A checkpoint's cancellation must not become a generic binding failure.
@@ -260,9 +316,10 @@ def attach_existing_application(*, checkpoint=lambda: None,
                 ExtractErrorCode.COM_BINDING_MISMATCH if stage == "metadata_verification" else
                 ExtractErrorCode.COM_BINDING_FAILED)
         raise binding_error(code,
-                            "LabVIEW 只附着失败；不启动、不重试、不回退到 COM 激活", stage, exc,
+                            ("LabVIEW 显式启动绑定失败；不重试、不换绑" if activate else
+                             "LabVIEW 只附着失败；不启动、不重试、不回退到 COM 激活"), stage, exc,
                             classification="active_object_unavailable" if unavailable else "binding_failed",
-                            **metadata) from exc
+                            binding_mode=mode, **metadata) from exc
     finally:
         # On failure, even intermediate interface references are released here.
         application = interface = raw = None
@@ -347,11 +404,12 @@ class Attempt:
 class StaSession:
     """A single pinned STA. Caller deadlines cannot terminate its blocked COM call."""
     def __init__(self, *, bind=None, verify=None, cancel_error=SessionCanceledError,
-                 generic_error=RuntimeError):
+                 generic_error=RuntimeError, binding_mode=BINDING_MODE):
         self._bind = bind or attach_existing_application
         self._verify = verify or verify_observation
         self._cancel_error = cancel_error
         self._generic_error = generic_error
+        self._binding_mode = binding_mode
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._thread = None
@@ -359,6 +417,15 @@ class StaSession:
         self._first_error = None
         self._next_id = 0
         self._pending = []
+        self._operation_active = False
+        self.owner_resources = ResourceLedger()
+
+    def resource_observation(self):
+        with self._lock:
+            alive = self._thread is not None and self._thread.is_alive()
+            healthy = self._state in ('unbound', 'attached')
+            pending = alive and (self._operation_active or not healthy)
+        return OwnerResourceObservation(alive, pending, healthy)
 
     @property
     def state(self):
@@ -372,7 +439,7 @@ class StaSession:
     def _gate_error(self):
         return ExtractError(ExtractErrorCode.LV_SESSION_UNHEALTHY,
                             "LabVIEW 会话已失效或关闭；不重新附着", details={
-                                "stage": "session_gate", "binding_mode": BINDING_MODE,
+                                "stage": "session_gate", "binding_mode": self._binding_mode,
                                 "previous_code": getattr(getattr(self._first_error, "code", None), "value", None),
                             })
 
@@ -388,6 +455,7 @@ class StaSession:
                 copied = ExtractError(error.code, str(error), error.vi_path)
             try:
                 copied.details = _plain(error.details)
+                copied.details["binding_mode"] = self._binding_mode
             except (TypeError, RecursionError) as exc:
                 return binding_error(ExtractErrorCode.COM_BINDING_FAILED,
                                      "COM 异常详情不是纯值；会话失效，不发布引用",
@@ -403,7 +471,7 @@ class StaSession:
         attempt.abandoned = True
         if isinstance(error, ExtractError):
             error.details.setdefault("stage", attempt.stage)
-            error.details.update(attempt_id=attempt.attempt_id, binding_mode=BINDING_MODE)
+            error.details.update(attempt_id=attempt.attempt_id, binding_mode=self._binding_mode)
         attempt.error = self._safe_error(error)
         self._state = "invalid" if self._state != "closed" else "closed"
         self._first_error = self._first_error or attempt.error
@@ -486,6 +554,8 @@ class StaSession:
                     continue
                 if attempt is None:
                     return
+                with self._lock:
+                    self._operation_active = True
                 try:
                     attempt.checkpoint()
                     if not initialized:
@@ -543,6 +613,8 @@ class StaSession:
                     value = None
                     attempt.operation = None
                     attempt = None
+                    with self._lock:
+                        self._operation_active = False
                 if self.state in ("invalid", "closed"):
                     return
         finally:

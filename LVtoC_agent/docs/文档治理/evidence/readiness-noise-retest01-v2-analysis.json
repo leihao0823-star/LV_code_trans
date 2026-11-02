@@ -1,0 +1,11 @@
+{
+  "status": "invalid",
+  "errors": [
+    {
+      "binding": "invocation failed or sampler/cleanup unconfirmed"
+    }
+  ],
+  "comparisons": [],
+  "rounds": [],
+  "performance_accepted": false
+}

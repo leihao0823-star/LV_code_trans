@@ -16,7 +16,7 @@ from lv_trans.pipeline import SingleVIPipeline
 from lv_trans.sdk import SDKLibrary
 
 
-def main() -> int:
+def main(argv=None, *, publication_service=None, ai_runtime=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="M1 single-VI pipeline")
@@ -27,7 +27,14 @@ def main() -> int:
     ap.add_argument("--no-ir", action="store_true", help="Skip IR JSON export")
     ap.add_argument("--sdk-dir", type=Path, default=None)
     ap.add_argument("--emit-c", action="store_true", help="Also generate c/<fn>.h/.c from the same IR (M4)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if publication_service is not None:
+        from lv_trans.delivery.publication import PublicationService
+        if type(publication_service) is not PublicationService:
+            raise TypeError('Expected a concrete publication service')
+        report = publication_service.execute_cli_safely('single', args, ai_runtime=ai_runtime)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report['delivery_status'] == 'published' else 1
 
     sdk = SDKLibrary.load(args.sdk_dir) if args.sdk_dir and args.sdk_dir.is_dir() else SDKLibrary()
     pipe = SingleVIPipeline(output_dir=args.output, sdk=sdk)

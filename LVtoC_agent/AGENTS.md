@@ -19,8 +19,8 @@
 
 ## Skills 与执行边界
 
-- [架构工作流](../.claude/skills/project-architecture-workflow/SKILL.md)：源码阅读、分析、修改及文档同步。
-- [提交准备](../.claude/skills/prepare-project-commit/SKILL.md)：优先阅读更新记录，检查实际变更、测试和暂存范围。
+- [架构工作流](docs/文档治理/skills/project-architecture-workflow/SKILL.md)：源码阅读、分析、修改及文档同步。
+- [提交准备](docs/文档治理/skills/prepare-project-commit/SKILL.md)：优先阅读更新记录，检查实际变更、测试和暂存范围。
 - [CLAUDE.md](CLAUDE.md) 是 Claude Code 原生规则入口。当前未创建或启用自动检查 Hook；规范和 Skills 需要执行者遵守，不构成对所有终端、IDE 或其他客户端的技术拦截。
 
 ## 测试与脚本文件
@@ -39,3 +39,5 @@
 - 提交前确认 `tests/_tmp_test.py` 和 `scripts/_tmp_check.py` 均不存在，并清理测试缓存。
 - 保留失败、降级和未实现状态的真实含义，不得为了通过验证删除正式回归或弱化断言。
 - 工作区存在用户或其他任务的改动时，只暂存当前确认要发布的项目文件，不覆盖或回退无关改动。
+
+便携阅读导航使用上述现行项目Skill副本；已核对与原生Skill正文一致，仅相对导航基址不同。原生Skill源位于Git根的 .claude/skills/project-architecture-workflow/SKILL.md 与 .claude/skills/prepare-project-commit/SKILL.md，客户端按其实际配置加载。此导航不创建Hook或更改授权。

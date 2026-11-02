@@ -169,7 +169,7 @@ class SettingsService:
         SQL executor. SQL closures never acquire a settings lock. No such lock
         survives client construction, scheduling, network or COM execution.
         """
-        from ..agent.config import EffectiveRunConfig
+        from ..agent.config import _CapturedRunConfig
         from ..agent.skills import SkillRegistry
 
         def read(connection):
@@ -188,28 +188,29 @@ class SettingsService:
         rows, policy = self._store.transaction(read)
         if policy is None:
             raise WorkbenchError(WorkbenchErrorCode.conversation_not_found, "会话不存在或已删除")
-        chat_revision, chat_raw = rows.get("chat", (0, {}))
-        agent_revision, agent_raw = rows.get("agent", (0, {}))
-        chat = canonical_fields(chat_raw)
-        agent = self._agent_fields(agent_raw)
-        try:
-            skills = SkillRegistry().resolve(skill_ids, agent["enabled_skill_ids"])
-        except ValueError as error:
-            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "技能选择无效") from error
-        key = self._secret_store.load(service_identity(chat)) if self._secret_store is not None else None
-        # Capture constructor defaults as actual request-scoped parameters before
-        # accepting the run. This calls no legacy load/secret lookup and neither
-        # expands public ChatFields nor stores prompt text in run summaries.
-        from .production import MODEL_EXECUTION_FIELDS, build_model_settings
-        model = build_model_settings(chat, "")
-        chat.update({field: getattr(model, field) for field in MODEL_EXECUTION_FIELDS})
-        return EffectiveRunConfig(
-            chat_fields=chat, agent_fields=agent, agent_mode=str(policy[0]),
-            vi_permission_mode=str(policy[1]), approved_paths=tuple(json.loads(policy[2])),
-            approved_folders=tuple(json.loads(policy[3])), skills=skills,
-            chat_revision=chat_revision, agent_revision=agent_revision,
-            policy_revision=int(policy[4]), api_key=key or "",
+        from ..configuration import ConfigurationService
+
+        def normalize_chat(values):
+            return canonical_fields(values)
+
+        def normalize_agent(values):
+            return self._agent_fields(values)
+
+        def resolve_skills(selected, enabled):
+            try:
+                return SkillRegistry().resolve(selected, enabled)
+            except ValueError as error:
+                raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "技能选择无效") from error
+
+        def load_credential(chat):
+            return self._secret_store.load(service_identity(chat)) if self._secret_store is not None else None
+
+        return ConfigurationService.capture_workbench(
+            rows, policy, skill_ids, capture_type=_CapturedRunConfig,
+            canonical_chat=normalize_chat, canonical_agent=normalize_agent,
+            resolve_skills=resolve_skills, load_credential=load_credential,
         )
+
 
     # -- 写 --------------------------------------------------------------------
 

@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModeControls } from "../../src/features/composer/ModeControls";
 import { useUiStore } from "../../src/stores/ui";
-import { SkillControls } from "../../src/features/composer/SkillControls";
 import { composerController, useComposerStore } from "../../src/features/composer/ComposerController";
 import { MarkdownMessage } from "../../src/features/transcript/MarkdownMessage";
 import { api } from "../../src/transport/client";
@@ -16,7 +15,7 @@ import { Composer } from "../../src/features/composer/Composer";
 import { Sidebar } from "../../src/features/sidebar/Sidebar";
 import { ActiveTail, Transcript } from "../../src/features/transcript/Transcript";
 import { initialProjection, useRunsStore } from "../../src/stores/runs";
-import { API, agentSnapshot, chatSnapshot, server, settingsHandlers } from "./msw";
+import { API, chatSnapshot, server, settingsHandlers } from "./msw";
 
 const conversation: ConversationDetailDto = { id: "conv-1", title: "会话一", created_at: "", updated_at: "", revision: 3,
   deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask", active_run: null, has_pending_approval: false };
@@ -237,34 +236,22 @@ it("VI permissions have one entry inside modes and wait for shared CAS save", as
   await waitFor(() => expect(update).toHaveBeenCalledWith("conv-1", { expected_revision: 3, agent_mode: "auto", vi_permission_mode: "auto" }));
 });
 
-it("skills use searchable real metadata, start empty, and stay in conversation memory", async () => {
-  composerController.hydrate(conversation);
-  mount(<SkillControls conversationId="conv-1" />);
-  fireEvent.click(screen.getByRole("button", { name: "操作与技能" }));
-  const skill = await screen.findByRole("checkbox", { name: /VI 检查/ });
-  await waitFor(() => expect(skill).toBeEnabled());
-  expect(skill).toHaveAttribute("aria-checked", "false");
-  expect(skill).toHaveTextContent("inspect_vi"); expect(skill).toHaveTextContent("main");
-  fireEvent.click(skill); fireEvent.click(screen.getByRole("checkbox", { name: /分析规划/ }));
-  expect(useComposerStore.getState().entries["conv-1"]?.skillIds).toEqual(["vi-inspection", "analysis-plan"]);
-  fireEvent.change(screen.getByRole("searchbox", { name: "搜索技能" }), { target: { value: "C 转换" } });
-  expect(screen.queryByRole("checkbox", { name: /VI 检查/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: /C 转换/ })).toHaveTextContent("生成不等于编译");
+it("composer omits manual skill selection and its quick action", () => {
+  const client = mount(<Composer conversation={conversation} busy={false} activeRequestId={null} cancelRequested={false} onRevision={() => undefined} />);
+  expect(screen.queryByRole("button", { name: "操作与技能" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "选择本轮技能" })).not.toBeInTheDocument();
+  expect(client.getQueryState(["skills"])?.fetchStatus).toBe("idle");
+  fireEvent.click(screen.getByRole("button", { name: "快捷操作" }));
+  expect(screen.queryByRole("button", { name: "选择本轮技能" })).not.toBeInTheDocument();
 });
 
-it("globally disabled selected skills stay explicit and removable rather than silently altering POST", async () => {
+it("a legacy selected skill remains visible and removable without a picker", async () => {
   composerController.hydrate(conversation); composerController.setSkills("conv-1", ["vi-inspection"]);
-  server.use(http.get(`${API}/settings/agent`, () => HttpResponse.json({ ...agentSnapshot(), fields: { ...agentSnapshot().fields, enabled_skill_ids: ["result-review"] } })));
-  mount(<SkillControls conversationId="conv-1" />);
-  fireEvent.click(screen.getByRole("button", { name: "操作与技能" }));
-  await screen.findByText(/否则后端会拒绝本轮提交/);
-  expect(useComposerStore.getState().entries["conv-1"]?.skillIds).toEqual(["vi-inspection"]);
-  const selected = screen.getByRole("checkbox", { name: /VI 检查/ });
-  expect(selected).toBeEnabled(); expect(selected).toHaveAttribute("aria-checked", "true");
-  expect(screen.getByRole("checkbox", { name: /分析规划/ })).toBeDisabled();
-  fireEvent.click(selected);
+  mount(<Composer conversation={conversation} busy={false} activeRequestId={null} cancelRequested={false} onRevision={() => undefined} />);
+  const remove = await screen.findByRole("button", { name: "移除技能 VI 检查" });
+  expect(screen.queryByRole("button", { name: "操作与技能" })).not.toBeInTheDocument();
+  fireEvent.click(remove);
   expect(useComposerStore.getState().entries["conv-1"]?.skillIds).toEqual([]);
-  expect(selected).toBeDisabled();
 });
 
 it("policy draft survives a shared draft revision race and explicit 409 refresh/reapply", async () => {
@@ -350,7 +337,7 @@ it("right click opens keyboard menu and renames with current revision", async ()
   let submitted: unknown;
   server.use(http.patch(`${API}/conversations/conv-1`, async ({ request }) => {
     submitted = await request.json();
-    return HttpResponse.json({ id: "conv-1", title: "测量流程", revision: 4 });
+    return HttpResponse.json({ id: "conv-1", title: "测量流程", revision: 4, created_at: "", updated_at: "" });
   }));
   mount(<Sidebar />);
   fireEvent.contextMenu(await screen.findByRole("button", { name: "会话一" }), { clientX: 80, clientY: 120 });
@@ -395,9 +382,9 @@ it("collapses only confirmed successful activity, never failures/degraded/unknow
 it("renders persisted content instead of JSON and deduplicates the active reply", async () => {
   server.use(http.get(`${API}/conversations/conv-1/messages`, () => HttpResponse.json({
     items: [
-      { id: "u", ordinal: 1, request_id: "r", role: "user", kind: "message", payload: { content: "解析这个vi", role: "user" } },
-      { id: "a", ordinal: 2, request_id: "r", role: "assistant", kind: "message", payload: { content: "已解析文件", status: "completed" } },
-      { id: "m", ordinal: 3, request_id: "r", role: "system", kind: "tool_memory", payload: { content: "内部工具记忆" } },
+      { id: "u", conversation_id: "conv-1", payload_version: 1, ordinal: 1, request_id: "r", role: "user", kind: "message", payload: { content: "解析这个vi", role: "user" } },
+      { id: "a", conversation_id: "conv-1", payload_version: 1, ordinal: 2, request_id: "r", role: "assistant", kind: "message", payload: { content: "已解析文件", status: "completed" } },
+      { id: "m", conversation_id: "conv-1", payload_version: 1, ordinal: 3, request_id: "r", role: "system", kind: "tool_memory", payload: { content: "内部工具记忆" } },
     ], next_after_ordinal: null,
   })));
   useRunsStore.getState().beginTail("conv-1", "r", { ...initialProjection(), text: "已解析文件", terminal: true, status: "completed" });

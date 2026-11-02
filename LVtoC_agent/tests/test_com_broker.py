@@ -61,7 +61,41 @@ def test_com_broker_serializes_calls_on_one_owner_thread():
         assert stats.max_active == 1
     finally:
         broker.close()
+
+    assert not broker.resource_observation().supported
+    assert not broker.resource_observation().released
     assert client.closed
+
+
+def test_broker_does_not_claim_unknown_legacy_client_owner_release():
+    client = FakeAdvisorClient()
+    broker = ComExtractionBroker(lambda: client)
+    try:
+        assert broker.connect() == 'fake-1.0'
+        observation = broker.resource_observation()
+        assert not observation.supported and observation.pending
+        assert not observation.released
+    finally:
+        broker.close()
+
+
+def test_broker_retains_a_retired_blocked_sta_owner_without_replacement():
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+    class Client(FakeAdvisorClient):
+        def __init__(self): super().__init__(); self.blocked = True
+        def resource_observation(self): return OwnerResourceObservation(self.blocked, self.blocked, False)
+    client = Client()
+    factories = []
+    def factory(): factories.append(True); return client
+    broker = ComExtractionBroker(factory)
+    assert broker.connect() == 'fake-1.0'
+    broker.close()
+    observation = broker.resource_observation()
+    assert observation.worker_alive and observation.pending and not observation.released
+    with pytest.raises(RuntimeError): broker.start()
+    assert factories == [True]
+    client.blocked = False
+    assert broker.resource_observation().released
 
 
 def test_brokered_client_uses_shared_queue_and_preserves_cancellation():
@@ -314,3 +348,42 @@ def test_set_cancel_event_failure_completes_future_and_worker_recovers():
         assert broker.stats().completed == 1
     finally:
         broker.close()
+
+
+def test_old_broker_operation_cancel_cannot_cancel_new_active_task():
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+    from lv_trans.application.context import ExecutionContext
+    from lv_trans.composition.conversion import tracked_owner_call
+    entered, release = threading.Event(), threading.Event()
+    class Client(FakeAdvisorClient):
+        def resource_observation(self): return OwnerResourceObservation(True, False, True)
+        def get_vi_content(self, vi_path, need_pic=False):
+            if str(vi_path) == 'B.vi':
+                entered.set(); assert release.wait(2)
+                assert not self.cancel_event.is_set()
+            return str(vi_path)
+    client = Client()
+    broker = ComExtractionBroker(lambda: client)
+    old, current = threading.Event(), threading.Event()
+    facade = BrokeredAdvisorClient(broker)
+    facade.set_cancel_event(old)
+    cancel = facade.capture_resource_cancel()
+    a, b = ExecutionContext(), ExecutionContext()
+    try:
+        assert tracked_owner_call(a, facade, lambda: facade.get_vi_content('A.vi')) == 'A.vi'
+        facade.set_cancel_event(current)
+        results = []
+        worker = threading.Thread(target=lambda: results.append(
+            tracked_owner_call(b, facade, lambda: facade.get_vi_content('B.vi'))))
+        worker.start(); assert entered.wait(1)
+        cancel(); a.cancel()
+        assert old.is_set() and not current.is_set()
+        assert broker.capture_resource_cancel() is None
+        # Bare broker cancellation is explicitly unsupported; never wildcard-stop B.
+        from lv_trans.application.context import ResourcePendingError
+        with pytest.raises(ResourcePendingError):
+            tracked_owner_call(ExecutionContext(), broker, lambda: None)
+        release.set(); worker.join(2)
+        assert not worker.is_alive() and results == ['B.vi']
+    finally:
+        release.set(); broker.close()

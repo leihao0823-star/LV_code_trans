@@ -13,19 +13,28 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from lv_trans.agents.aggregation import aggregate_batch_reports
-from lv_trans.desktop.action_policy import AgentMode, DesktopActionPolicy, mode_instruction
-from lv_trans.desktop_tools import extract_vi_folder_paths, extract_vi_paths, requested_conversion_target, tool_result_text
+from lv_trans.agent.policy import AgentMode, mode_instruction
+from lv_trans.agent.intent import extract_vi_folder_paths, extract_vi_paths, requested_conversion_target, tool_result_text
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
-from lv_trans.llm.model_settings import ModelSettings, DEFAULT_SYSTEM_PROMPT
-from lv_trans.llm.transport import ProviderTransport
+from lv_trans.llm.defaults import DEFAULT_SYSTEM_PROMPT
+from lv_trans.contracts.model import FrozenModelProfile, credential_identity
+from lv_trans.agent.host_ports import AgentHostPorts, ModelCallPort, ChildRuntimeFactory, ChildRuntimeContext
 from lv_trans.agent.cancellation import CancellationScope
+from lv_trans.application.context import ExecutionContext
 from lv_trans.agent.config import EffectiveRunConfig
 from lv_trans.agent.contracts import AgentEvent, RunMemoryUpdate, TurnTermination, TerminationReason, thaw
 from lv_trans.agent.prompts import PromptCompiler
 from lv_trans.agent.context import ContextEngine, ContextBudgetExceeded
 from lv_trans.agent.tools import ToolCatalog, ToolDispatcher, ToolBudgetExceeded
+from lv_trans.agent.tool_definitions import TOOL_DEFINITIONS
+from lv_trans.agent.ports import CallableToolExecutor
+from lv_trans.agent.tool_round import ToolRoundExecutor
+from lv_trans.agent.turn import (
+    BatchContinuationPolicy, ContinuationPolicy, CoveragePlanner,
+    FinalResponseAssembler, IntentResolver,
+    RunLifecycle, TurnStateMachine,
+)
 from lv_trans.llm.message_context import (
     _DIGEST_INTERNAL_ID_RE,
     _clean_digest_text,
@@ -86,9 +95,7 @@ from lv_trans.llm.protocol import (
 )
 from lv_trans.agent.subtasks import (
     _latest_logic_tree_file,
-    _logic_tree_child_nodes,
     _subvi_analyzed_keys,
-    _logic_tree_root_node,
     _latest_inspected_vi_path,
     SubtaskCoordinator,
 )
@@ -168,23 +175,13 @@ def requests_complete_vi_analysis(text: str) -> bool:
     return bool(_COMPLETE_VI_ANALYSIS_RE.search(text or ""))
 
 
-def pending_pseudocode_coverage(tool_registry: Any) -> List[Dict[str, Any]]:
+def _core_pending_pseudocode_coverage(tool_registry: AgentHostPorts) -> List[Dict[str, Any]]:
     """Current-conversation VIs whose pseudo-code still has unseen ranges."""
 
-    reader = getattr(tool_registry, "pseudocode_coverage", None)
-    if not callable(reader):
-        return []
-    try:
-        reports = reader()
-    except Exception:
-        return []
-    return [
-        dict(report)
-        for report in reports
-        if isinstance(report, dict)
-        and not bool(report.get("coverage_complete"))
-        and bool(report.get("missing_ranges"))
-    ]
+    reports = tool_registry.coverage.snapshot().reports
+    return [thaw(report) for report in reports
+            if not report.get('coverage_complete') and report.get('missing_ranges')]
+
 
 
 def _coverage_read_prompt(reports: List[Dict[str, Any]]) -> str:
@@ -209,11 +206,17 @@ def _coverage_read_prompt(reports: List[Dict[str, Any]]) -> str:
 
 
 def _coverage_final_prompt(
-    tool_registry: Any,
+    tool_registry: AgentHostPorts,
     complete_analysis: bool,
     coverage_notes_pending: bool = False,
 ) -> str:
-    pending = pending_pseudocode_coverage(tool_registry) if complete_analysis else []
+    if complete_analysis and _coverage_query_failed(tool_registry):
+        return (
+            "伪代码覆盖查询失败，覆盖状态未知。现在只能给出部分解析：逐项区分"
+            "“已由读取内容确认”和“覆盖状态未确认”；不得宣称覆盖完成或完整解析，"
+            "不得推断未读分支、循环或数组变换。"
+        )
+    pending = _core_pending_pseudocode_coverage(tool_registry) if complete_analysis else []
     if not pending and not coverage_notes_pending:
         return _FINAL_SYNTHESIS_PROMPT
     missing = [
@@ -236,13 +239,17 @@ def _coverage_final_prompt(
     ).format(json.dumps(missing, ensure_ascii=False), note_status)
 
 
-def agent_may_self_read(tool_registry: Any) -> bool:
+def _coverage_query_failed(tool_registry: AgentHostPorts) -> bool:
+    return bool(tool_registry.coverage.snapshot().failed_capabilities)
+
+
+def _core_agent_may_self_read(tool_registry: AgentHostPorts) -> bool:
     """Whether this conversation's policy lets the agent start arbitrary reads."""
 
-    return str(getattr(tool_registry, "permission_mode", "ask")) in {"auto", "full"}
+    return tool_registry.policy.snapshot().permission in {"auto", "full"}
 
 
-def agent_may_analyze_discovered_subvis(tool_registry: Any) -> bool:
+def _core_agent_may_analyze_discovered_subvis(tool_registry: AgentHostPorts) -> bool:
     """Whether trusted discovered subVIs may be analyzed without user follow-up.
 
     Ask mode remains safe because the registry only returns true for a real
@@ -250,19 +257,14 @@ def agent_may_analyze_discovered_subvis(tool_registry: Any) -> bool:
     the exact path again.  Missing/third-party registries stay deny-by-default.
     """
 
-    if agent_may_self_read(tool_registry):
+    if _core_agent_may_self_read(tool_registry):
         return True
-    checker = getattr(tool_registry, "may_analyze_discovered_subvis", None)
-    if not callable(checker):
-        return False
-    try:
-        return bool(checker())
-    except Exception:
-        return False
+    return tool_registry.coverage.snapshot().may_analyze
 
 
-def pending_subvi_reads(
-    tool_registry: Any,
+
+def _core_pending_subvi_reads(
+    tool_registry: AgentHostPorts,
     messages: Iterable[Dict[str, object]] = (),
 ) -> List[str]:
     """Discovered-but-unparsed subVIs.
@@ -290,18 +292,9 @@ def pending_subvi_reads(
                 str(value) for value in logic_tree_paths if str(value).strip()
             )
 
-    reader = getattr(tool_registry, "pending_subvi_paths", None)
-    if callable(reader):
-        try:
-            discovered.extend(str(value) for value in reader())
-        except Exception:
-            pass
-    reader = getattr(tool_registry, "inspected_vi_paths", None)
-    if callable(reader):
-        try:
-            inspected.extend(str(value) for value in reader())
-        except Exception:
-            pass
+    coverage = tool_registry.coverage.snapshot()
+    discovered.extend(coverage.pending)
+    inspected.extend(coverage.inspected)
 
     done = {os.path.normcase(os.path.normpath(value)) for value in inspected}
     pending: List[str] = []
@@ -409,32 +402,9 @@ _FINAL_SYNTHESIS_PROMPT = (
 )
 
 def labview_instability_reason(result: Dict[str, Any]) -> str:
-    """Return the condition that makes more LabVIEW COM calls unsafe."""
-
-    diagnostics = result.get("diagnostics", [])
-    if isinstance(diagnostics, list) and any(
-        isinstance(row, dict) and row.get("session_valid") is False for row in diagnostics
-    ):
-        return "结构化诊断表明 LabVIEW COM 会话失效；已停止新的读取"
-    values: List[str] = []
-    for key in ("error", "note"):
-        value = result.get(key)
-        if value:
-            values.append(str(value))
-    for key in ("errors", "error_codes", "labview_dialog_notices"):
-        value = result.get(key)
-        if isinstance(value, list):
-            values.extend(str(item) for item in value)
-    joined = "\n".join(values).casefold()
-    if "authentication" in joined or "enter password" in joined:
-        return "检测到 LabVIEW Authentication/Password 模态窗口"
-    if "com_timeout" in joined:
-        return "检测到 LabVIEW COM_TIMEOUT，当前 COM 会话可能已失效"
-    if "com_disconnected" in joined or "lv_session_unhealthy" in joined:
-        return "LabVIEW COM 会话失效或已断开；已停止新的读取"
-    if "blockingdialogerror" in joined:
-        return "检测到 LabVIEW 阻塞对话框，当前 COM 会话可能已失效"
-    return ""
+    """Compatibility entry for the shared host-free session circuit contract."""
+    from .tool_results import session_instability_reason
+    return session_instability_reason(result)
 
 
 def _labview_circuit_result(
@@ -712,8 +682,9 @@ def remembered_subvi_paths(
     return found
 
 
-_VI_OPERATION_TOOL_NAMES = {"inspect_vi", "convert_vi"}
-_FOLDER_OPERATION_TOOL_NAMES = {"inspect_vi_folder", "convert_vi_folder"}
+_VI_OPERATION_TOOL_NAMES = {item.name for item in TOOL_DEFINITIONS if item.recent_operation == "vi"}
+_FOLDER_OPERATION_TOOL_NAMES = {item.name for item in TOOL_DEFINITIONS if item.recent_operation == "folder"}
+_SUBVI_REFRESH_TOOL_NAMES = frozenset(item.name for item in TOOL_DEFINITIONS if item.refreshes_subvi)
 
 
 def recently_operated_vi_paths(
@@ -996,37 +967,45 @@ class RuntimeBudgets:
     tool_calls: int
 
 
-class AgentRuntime(SubtaskCoordinator):
+class RuntimeCore(SubtaskCoordinator):
     """The sole main loop owns messages, memories and subtask lifecycle."""
 
-    def __init__(self, settings, *, run_configuration=None):
-        self._explicit_run_configuration = run_configuration is not None
-        self.settings = replace(settings)
-        self.run_configuration = run_configuration or EffectiveRunConfig(
-            chat_fields={k: v for k, v in asdict(settings).items() if k != 'api_key'},
-            agent_mode=str(settings.agent_mode), api_key=settings.api_key,
-        )
-        for key, value in self.run_configuration.chat_fields.items():
-            if hasattr(self.settings, key) and key != 'api_key':
-                setattr(self.settings, key, value)
-        self.settings.api_key = self.run_configuration.api_key
-        self.settings.agent_mode = self.run_configuration.agent_mode
-        settings = self.settings
+    def __init__(self, profile: FrozenModelProfile, *, run_configuration: EffectiveRunConfig,
+                 model_calls: ModelCallPort, child_factory: ChildRuntimeFactory,
+                 host: Optional[AgentHostPorts] = None, scope: Optional[CancellationScope] = None,
+                 explicit_configuration: bool = True,
+                 execution_context: Optional[ExecutionContext] = None):
+        self.profile = profile
+        self.run_configuration = run_configuration
+        self._explicit_run_configuration = explicit_configuration
         self.compiled_prompt = PromptCompiler().compile(
-            self.run_configuration, phase=self.run_configuration.phase,
-            core_instruction=self.settings.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION,
-        )
-        self._phase_root_configuration = self.run_configuration
+            run_configuration, phase=run_configuration.phase,
+            core_instruction=profile.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION)
+        self._phase_root_configuration = run_configuration
         self._dispatcher = None
-        self.transport = ProviderTransport(settings, context_preparer=self._prepare_context)
-        self._response_lock = self.transport._response_lock
+        self.model_calls = model_calls
+        self.child_factory = child_factory
+        self.host = host
+        self._bound_host = None
+        self._active_run = False
+        self._runner_lock = threading.RLock()
         self._analysis_runner = None
-        self.scope = CancellationScope()
-        self.transport.scope = self.scope
+        self.scope = scope if scope is not None else CancellationScope()
+        self._parent_scope = scope
+        self.execution_context = execution_context if execution_context is not None else ExecutionContext()
+        self.execution_context.bind_cancellation(self.scope)
+        self.model_calls.bind_context(self._prepare_context)
+        self.model_calls.bind_scope(self.scope)
+        self.scope.register(self.model_calls.cancel)
         self.memory_updates = ()
         self._memory_versions = {}
         self.termination = None
+        self._turn_machine = TurnStateMachine()
         self._event_callback = None
+
+    @property
+    def turn_state(self):
+        return self._turn_machine.state
 
     def _publish_event(self, event):
         if self._event_callback is not None:
@@ -1050,7 +1029,7 @@ class AgentRuntime(SubtaskCoordinator):
         self.run_configuration = self._phase_root_configuration.derive_phase(phase)
         self.compiled_prompt = PromptCompiler().compile(
             self.run_configuration, phase=phase,
-            core_instruction=self.settings.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION)
+            core_instruction=self.profile.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION)
 
     def _remember_memory(self, messages, memory):
         if not memory:
@@ -1068,40 +1047,66 @@ class AgentRuntime(SubtaskCoordinator):
     def _prepare_context(self, messages, tools):
         prepared = ContextEngine().prepare(
             messages, tools, self.compiled_prompt, self.run_configuration,
-            model_input_cap_chars=self.settings.max_input_chars,
+            model_input_cap_chars=self.profile.max_input_chars,
         )
+        context = self.execution_context
+        try:
+            epoch = context.scope.epoch()
+        except InterruptedError:
+            pass
+        else:
+            context.measure_context(prepared.estimated_chars, epoch=epoch)
         return prepared.messages, prepared.tools
 
     def _stream_turn(self, *args, **kwargs):
-        return (yield from self.transport._stream_turn(*args, **kwargs))
+        if self._active_run:
+            self._turn_machine.move('model_wait')
+        return (yield from self.model_calls.stream_turn(*args, **kwargs))
 
-    def _new_child_client(self, settings):
+    def _new_child_client(self, profile):
+        self.execution_context.scope.epoch()
+        lease = self._phase_root_configuration.credential_lease
+        if lease is not None:
+            # Legacy child settings contribute the local cap; the accepted root
+            # supplies the actual provider/domain and all other captured fields.
+            profile = replace(self._phase_root_configuration.model_profile,
+                              max_input_chars=profile.max_input_chars)
+            lease.reveal(domain='chat', provider=profile.provider,
+                         service_identity=credential_identity(profile.provider, profile.base_url))
         child_config = replace(self._phase_root_configuration, chat_fields={
-            **dict(self._phase_root_configuration.chat_fields), 'max_input_chars': settings.max_input_chars})
-        child = type(self)(settings, run_configuration=child_config)
-        child.set_phase('analysis')
-        return child
+            **dict(self._phase_root_configuration.chat_fields), 'max_input_chars': profile.max_input_chars})
+        if lease is not None:
+            child_config.credential_lease.close()
+            object.__setattr__(child_config, 'credential_lease', lease)
+        child_scope = self.scope.child()
+        try:
+            child = self.child_factory.create(ChildRuntimeContext(
+                profile, child_config, child_scope, self.execution_context.child()))
+            child.set_phase('analysis')
+            return child
+        except BaseException:
+            child_scope.close()
+            raise
+
+    def close_scope(self):
+        self.scope.close()
+        if self._parent_scope is not None:
+            self._parent_scope.close()
 
     def cancel(self):
         self.scope.cancel()
-        self.transport.cancel()
+        self.model_calls.cancel()
         runner = self._analysis_runner
         if runner is not None:
             runner.cancel()
 
-    def __getattr__(self, name):
-        transport = self.__dict__.get("transport")
-        if transport is not None and hasattr(transport, name):
-            return getattr(transport, name)
-        raise AttributeError(name)
-
-    @property
-    def _active_response(self):
-        return self.transport._active_response
-
-    @_active_response.setter
-    def _active_response(self, value):
-        self.transport._active_response = value
+    def _require_publication_projection(self):
+        publication = self.execution_context.ledger._publication
+        if publication is not None:
+            from ..delivery.publication import PublicationService, PublicationError
+            if type(publication) is not PublicationService or not publication.model_projection_active(
+                    self.execution_context, self._parent_scope):
+                raise PublicationError('publication_chat_requires_workbench_projection')
 
     def stream(
         self,
@@ -1109,6 +1114,7 @@ class AgentRuntime(SubtaskCoordinator):
         stop_event: threading.Event,
         on_reasoning: Optional[Callable[[str], None]] = None,
     ) -> Iterator[str]:
+        self._require_publication_projection()
         work = [dict(message) for message in messages]
         assistant = yield from self._stream_turn(
             work,
@@ -1127,59 +1133,41 @@ class AgentRuntime(SubtaskCoordinator):
             yield _length_finish_notice(work)
 
     def _continue_after_length(
-        self,
-        work: List[Dict[str, object]],
-        assistant: Dict[str, object],
-        stop_event: threading.Event,
-        on_reasoning: Optional[Callable[[str], None]],
+        self, work: List[Dict[str, object]], assistant: Dict[str, object],
+        stop_event: threading.Event, on_reasoning: Optional[Callable[[str], None]],
     ) -> Iterator[str]:
-        """长度截断时自动续写，直到模型收尾、达到续写轮数或字符上限。
+        policy = ContinuationPolicy(
+            stream_turn=self._stream_turn, bridge=_continuation_bridge_message,
+            limit=_MAX_LENGTH_CONTINUATIONS,
+            max_output_chars=lambda: self.profile.max_output_chars,
+            max_output_tokens=lambda: self.profile.max_output_tokens,
+        )
+        return (yield from policy.stream(work, assistant, stop_event, on_reasoning))
 
-        续写不再限定字数、也不再禁止展开源码/伪代码——用户要求完整逻辑时
-        答案应在对话中直接输出；全局护栏只剩 max_output_chars（跨续写累计）、
-        max_output_tokens 与续写轮数。
-        """
+    def agent_stream(self, messages, stop_event, tool_registry: AgentHostPorts,
+                     on_tool=None, on_reasoning=None, *, deadline=None, on_event=None):
+        self._require_publication_projection()
+        with self._runner_lock:
+            if self._active_run:
+                raise RuntimeError('Runtime already has an active run')
+            self._active_run = True
+        try:
+            return (yield from self._agent_stream(
+                messages, stop_event, tool_registry, on_tool, on_reasoning,
+                deadline=deadline, on_event=on_event))
+        finally:
+            with self._runner_lock:
+                self._active_run = False
+                self._release_run_binding()
 
-        continuations = 0
-        emitted_chars = 0
-        while (
-            assistant.get("finish_reason") == "length"
-            and not assistant.get("truncated")
-            and continuations < _MAX_LENGTH_CONTINUATIONS
-            and not stop_event.is_set()
-        ):
-            emitted_chars += len(str(assistant.get("content", "")))
-            work.append(_continuation_bridge_message(assistant))
-            work.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "从刚才中断处继续，完成尚未输出的剩余内容；"
-                        "不要重复已输出的部分。"
-                    ),
-                }
-            )
-            yield "\n\n"
-            continuations += 1
-            assistant = yield from self._stream_turn(
-                work,
-                stop_event,
-                tools=None,
-                on_reasoning=on_reasoning,
-                output_char_limit=max(
-                    500,
-                    int(self.settings.max_output_chars) - emitted_chars,
-                ),
-                max_tokens=int(self.settings.max_output_tokens),
-                mark_length=False,
-            )
-        return assistant
+    def _release_run_binding(self):
+        """A neutral core retains its explicitly supplied accepted authority."""
 
-    def agent_stream(
+    def _agent_stream(
         self,
         messages: Iterable[Dict[str, object]],
         stop_event: threading.Event,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         *,
@@ -1188,14 +1176,19 @@ class AgentRuntime(SubtaskCoordinator):
     ) -> Iterator[str]:
         """Stream an Agent run and append one final modal-dialog notice."""
 
+        with self._runner_lock:
+            if self._bound_host is not None and self._bound_host is not tool_registry:
+                raise RuntimeError('Runtime already bound to another host authority')
+            self._bound_host = tool_registry
+            self.host = tool_registry
         messages = [dict(message) for message in messages]
         if not self._explicit_run_configuration:
-            raw = getattr(tool_registry, 'agent_mode', self.run_configuration.agent_mode)
+            raw = tool_registry.policy.snapshot().mode
             mode = raw.value if isinstance(raw, AgentMode) else raw
             self.run_configuration = replace(self.run_configuration, agent_mode=mode)
             self.compiled_prompt = PromptCompiler().compile(
                 self.run_configuration, phase=self.run_configuration.phase,
-                core_instruction=self.settings.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION)
+                core_instruction=self.profile.system_prompt + '\n' + TOOL_SYSTEM_INSTRUCTION)
         self.memory_updates = ()
         self._memory_versions = {}
         for message in messages:
@@ -1204,25 +1197,23 @@ class AgentRuntime(SubtaskCoordinator):
                 version = message.get('memory_version', message.get('version', 1))
                 self._memory_versions[key] = max(self._memory_versions.get(key, 0), int(version))
         self.termination = None
+        self._turn_machine = TurnStateMachine()
         self._event_callback = on_event
         if deadline is None:
             latest = next((str(item.get('content') or '') for item in reversed(messages)
                            if item.get('role') == 'user'), '')
             complete = requests_complete_vi_analysis(latest)
-            nested = complete and not _latest_logic_tree_file(messages) and agent_may_analyze_discovered_subvis(tool_registry)
+            nested = complete and not _latest_logic_tree_file(messages) and _core_agent_may_analyze_discovered_subvis(tool_registry)
             hard_rounds = self.phase_budgets(complete, nested).agent_rounds
-            deadline = time.monotonic() + max(1.0, float(self.settings.timeout_seconds)) * (hard_rounds + _MAX_LENGTH_CONTINUATIONS)
-        self.scope = CancellationScope(stop_event, deadline=deadline)
-        self.transport.scope = self.scope
-        self.scope.register(self.transport.cancel)
-        self.scope.register(lambda: getattr(tool_registry, 'cancel_current', lambda: None)())
-        checkpoint = 0
-        checkpoint_reader = getattr(tool_registry, "dialog_checkpoint", None)
-        if callable(checkpoint_reader):
-            try:
-                checkpoint = int(checkpoint_reader())
-            except Exception:
-                checkpoint = 0
+            deadline = time.monotonic() + max(1.0, float(self.profile.timeout_seconds)) * (hard_rounds + _MAX_LENGTH_CONTINUATIONS)
+        lifecycle = RunLifecycle.start(
+            current_scope=self.scope, parent_scope=self._parent_scope,
+            stop_event=stop_event, deadline=deadline,
+        )
+        self.scope = lifecycle.scope
+        lifecycle.bind(self.model_calls, self.execution_context,
+                       tool_registry.control)
+        checkpoint = tool_registry.dialogs.checkpoint()
         pending_error: Optional[Exception] = None
         try:
             for piece in self._run_turns(
@@ -1243,22 +1234,12 @@ class AgentRuntime(SubtaskCoordinator):
                       else TerminationReason.FAILED)
             self.termination = TurnTermination(reason, str(exc))
         finally:
-            if self.termination is None:
-                self.termination = TurnTermination(
-                    TerminationReason.CANCELLED if stop_event.is_set() else TerminationReason.COMPLETED)
-            if self.scope.deadline_expired:
-                self.termination = TurnTermination(TerminationReason.DEADLINE)
-            elif stop_event.is_set():
-                self.termination = TurnTermination(TerminationReason.CANCELLED)
-            self.scope.close()
+            self.termination = lifecycle.resolve_termination(self.termination)
+            lifecycle.close()
+            self._turn_machine.finish(self.termination)
             self._publish_event(AgentEvent('termination', data={'reason': self.termination.reason.value}))
-        notice_reader = getattr(tool_registry, "dialog_notices_since", None)
-        if callable(notice_reader):
-            try:
-                notices = list(notice_reader(checkpoint))
-            except Exception:
-                notices = []
-            if notices:
+        notices = [thaw(item) for item in tool_registry.dialogs.notices_since(checkpoint)]
+        if notices:
                 unique = list(dict.fromkeys(str(value) for value in notices))
                 yield (
                     "\n\n> 本次任务已自动关闭 {} 个 LabVIEW 阻塞窗口"
@@ -1271,198 +1252,80 @@ class AgentRuntime(SubtaskCoordinator):
         self,
         messages: Iterable[Dict[str, object]],
         stop_event: threading.Event,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
     ) -> Iterator[str]:
         """Run local tools and stream model output, including streamed tool calls."""
 
         work = [dict(message) for message in messages]
-        latest_request_text = next(
-            (
-                str(message.get("content", ""))
-                for message in reversed(work)
-                if message.get("role") == "user"
-            ),
-            "",
-        )
+        machine = self._turn_machine
+        machine.move('planning')
+        responses = FinalResponseAssembler(
+            work, compose=_final_synthesis_message,
+            begin_synthesis=lambda: machine.move('synthesizing'))
+        latest_request_text = IntentResolver.latest_request_text(work)
         complete_analysis_requested = requests_complete_vi_analysis(
             latest_request_text
         )
         complete_coverage_enforced = (
             complete_analysis_requested
-            and callable(getattr(tool_registry, "pseudocode_coverage", None))
+            and tool_registry.coverage.snapshot().supported
         )
-        turn_dialog_checkpoint = 0
-        checkpoint_reader = getattr(tool_registry, "dialog_checkpoint", None)
-        if callable(checkpoint_reader):
-            try:
-                turn_dialog_checkpoint = int(checkpoint_reader())
-            except Exception:
-                turn_dialog_checkpoint = 0
-        labview_circuit_reason_value = ""
-        circuit_recovery_attempts = 0
-        terminal_failure_seen = False
-
-        def terminal_targets_exhausted() -> bool:
-            remaining = getattr(tool_registry, "has_extractable_targets", None)
-            return bool(
-                terminal_failure_seen
-                and callable(remaining)
-                and not remaining()
-                and not pending_pseudocode_coverage(tool_registry)
-            )
-
-        def coverage_notes_pending() -> bool:
-            return any(
-                bool(message.get("coverage_note_pending"))
-                for message in work
-            )
+        turn_tools = ToolRoundExecutor(
+            executor=CallableToolExecutor(
+                lambda name, arguments: machine.execute_tool(
+                    lambda: self._execute_tool(tool_registry, name, arguments))),
+            dialogs=tool_registry.dialogs, control=tool_registry.control,
+            coverage=tool_registry.coverage,
+            pending_coverage=lambda: bool(_core_pending_pseudocode_coverage(tool_registry)),
+            detect_instability=labview_instability_reason,
+            circuit_result=_labview_circuit_result,
+            notify=lambda phase, name, value: self._notify_tool(on_tool, phase, name, value),
+            logger=log_event, max_recoveries=_MAX_CIRCUIT_RECOVERIES,
+        )
+        execute_turn_tool = turn_tools.execute
+        terminal_targets_exhausted = turn_tools.terminal_targets_exhausted
 
         def remember_tool_result(name: str, result: Dict[str, Any]) -> None:
             """Keep a compact result in this run before the host persists it."""
 
             self._remember_memory(work, persisted_tool_memory(name, result))
 
-        def execute_turn_tool(
-            name: str,
-            arguments: Dict[str, Any],
-        ) -> Dict[str, Any]:
-            """Stop this turn before another COM call after instability.
-
-            Registry/client 默认禁止进程恢复；VI 权限与模型不能授予重启。
-            仅显式启用两级恢复策略且健康探测成功时清断路器，次数仍封顶
-            ``_MAX_CIRCUIT_RECOVERIES``。会话失效不能靠新请求或清缓存解除。
-            """
-
-            nonlocal labview_circuit_reason_value
-            nonlocal circuit_recovery_attempts
-            nonlocal terminal_failure_seen
-            if not labview_circuit_reason_value:
-                notice_reader = getattr(tool_registry, "dialog_notices_since", None)
-                if callable(notice_reader):
-                    try:
-                        notices = list(notice_reader(turn_dialog_checkpoint))
-                    except Exception:
-                        notices = []
-                    labview_circuit_reason_value = labview_instability_reason(
-                        {"labview_dialog_notices": notices}
-                    )
-                    if labview_circuit_reason_value:
-                        log_event(
-                            "LabVIEW tool circuit opened: {}".format(
-                                labview_circuit_reason_value
-                            ),
-                            level="WARNING",
-                        )
-            if labview_circuit_reason_value:
-                # 会话已不稳：先尝试恢复（重启 + 探活），成功则放行本次调用而非短路。
-                if circuit_recovery_attempts < _MAX_CIRCUIT_RECOVERIES:
-                    circuit_recovery_attempts += 1
-                    recovered = False
-                    recovery_fn = getattr(
-                        tool_registry, "attempt_session_recovery", None
-                    )
-                    if callable(recovery_fn):
-                        try:
-                            recovered = bool(recovery_fn())
-                        except Exception as exc:  # noqa: BLE001
-                            log_event(
-                                "circuit recovery call failed: {}: {}".format(
-                                    type(exc).__name__, exc
-                                ),
-                                level="WARNING",
-                            )
-                    if recovered:
-                        log_event(
-                            "LabVIEW tool circuit recovered after restart; resuming",
-                        )
-                        labview_circuit_reason_value = ""
-                    else:
-                        labview_circuit_reason_value = (
-                            labview_circuit_reason_value or "会话恢复失败"
-                        )
-                if labview_circuit_reason_value:
-                    log_event(
-                        "tool skip {} {} -> {}".format(
-                            name,
-                            arguments.get("vi_path")
-                            or arguments.get("folder_path")
-                            or arguments.get("vi_paths")
-                            or "",
-                            labview_circuit_reason_value,
-                        ),
-                        level="WARNING",
-                    )
-                    return _labview_circuit_result(
-                        name,
-                        arguments,
-                        labview_circuit_reason_value,
-                    )
-
-            result = self._execute_tool(tool_registry, name, arguments)
-            terminal_failure_seen = terminal_failure_seen or bool(result.get("terminal_failure"))
-            detected = labview_instability_reason(result)
-            if detected:
-                labview_circuit_reason_value = detected
-                log_event(
-                    "LabVIEW tool circuit opened after {}: {}".format(name, detected),
-                    level="WARNING",
-                )
-            return result
-
         if self._explicit_run_configuration:
-            if hasattr(tool_registry, 'action_policy'):
-                tool_registry.action_policy = DesktopActionPolicy(self.run_configuration.agent_mode)
-            approvals = getattr(tool_registry, 'set_user_approved_paths', None)
-            if callable(approvals):
-                approvals(self.run_configuration.approved_paths, self.run_configuration.approved_folders)
-            permission = getattr(tool_registry, 'set_permission_mode', None)
-            if callable(permission):
-                permission(self.run_configuration.vi_permission_mode)
-        tool_registry.authorize_from_messages(work)
-        schema_reader = getattr(tool_registry, "available_schemas", None)
-        available_tools = (
-            schema_reader()
-            if callable(schema_reader)
-            else tool_registry.schemas()
-        )
-        target_reader = getattr(
-            tool_registry,
-            "effective_conversion_target",
-            None,
-        )
-        authorized_target = (
-            target_reader()
-            if callable(target_reader)
-            else None
-        )
-        if hasattr(tool_registry, "set_stop_event"):
-            tool_registry.set_stop_event(stop_event)
-        if hasattr(tool_registry, "set_progress_callback"):
-            tool_registry.set_progress_callback(on_tool)
-        raw_registry_mode = getattr(tool_registry, "agent_mode", AgentMode.AUTO)
-        registry_mode = (
-            raw_registry_mode
-            if isinstance(raw_registry_mode, AgentMode)
-            else AgentMode.parse(raw_registry_mode)
-        )
+            tool_registry.policy.apply_accepted_policy(self._phase_root_configuration)
+        tool_registry.policy.authorize_intent(work)
+        available_tools = [thaw(item) for item in tool_registry.schemas.schemas()]
+        policy = tool_registry.policy.snapshot()
+        authorized_target = policy.target
+        target_supported = policy.target_supported
+        tool_registry.control.bind(stop_event, on_tool)
+        AgentMode.parse(policy.mode)
         registry_mode = AgentMode(self.run_configuration.agent_mode)
         # Skills only narrow the registry's actual capabilities. PLAN retains reads.
         initial_nested = bool(complete_analysis_requested and not _latest_logic_tree_file(work)
-                              and agent_may_analyze_discovered_subvis(tool_registry))
+                              and _core_agent_may_analyze_discovered_subvis(tool_registry))
         run_budgets = self.phase_budgets(complete_analysis_requested, initial_nested)
         current_target = requested_conversion_target(latest_request_text)
-        if callable(target_reader):
+        if target_supported:
             current_target = authorized_target
         available_tools = ToolCatalog.select(
             available_tools, mode=registry_mode.value,
             allowed_tools=self.compiled_prompt.allowed_tools, target=current_target)
+        context = self.execution_context
+        if context.snapshot is not None and self._parent_scope is None and not context.authority_bound:
+            capabilities = tuple(sorted(item['function']['name'] for item in available_tools))
+            if not set(capabilities).issubset(context.snapshot.capabilities):
+                raise PermissionError('Host capabilities exceed the captured task')
+            context.snapshot = replace(context.snapshot, capabilities=capabilities)
+            context.authority_bound = True
         self._dispatcher = ToolDispatcher(
             tool_registry, mode=registry_mode, target=current_target,
             allowed_tools=self.compiled_prompt.allowed_tools,
             max_calls=run_budgets.tool_calls,
-            stop_event=stop_event,
+            stop_event=stop_event, executor=tool_registry.executor,
+            manual_confirmation=policy.manual_confirmation,
+            execution_context=self.execution_context,
         )
         work.insert(
             0,
@@ -1471,7 +1334,7 @@ class AgentRuntime(SubtaskCoordinator):
                 "content": "{}\n{}\n{}".format(
                     TOOL_SYSTEM_INSTRUCTION,
                     vi_access_instruction(
-                        getattr(tool_registry, "permission_mode", "ask")
+                        policy.permission
                     ),
                     (
                         "本轮是完整解析：coverage_complete=true 前不得输出完整逻辑；"
@@ -1490,59 +1353,31 @@ class AgentRuntime(SubtaskCoordinator):
             },
         )
 
-        user_messages = [message for message in work if message.get("role") == "user"]
-        latest_user = next(
-            (message for message in reversed(work) if message.get("role") == "user"),
-            None,
-        )
-        path_reader = getattr(tool_registry, "authorized_vi_paths", None)
-        folder_reader = getattr(tool_registry, "authorized_vi_folders", None)
-        conversation_paths: List[str] = (
-            list(path_reader()) if callable(path_reader) else []
-        )
-        conversation_folders: List[str] = (
-            list(folder_reader()) if callable(folder_reader) else []
-        )
-        if not callable(path_reader) or not callable(folder_reader):
-            for message in reversed(user_messages):
-                content = str(message.get("content", ""))
-                if not callable(path_reader):
-                    for path in extract_vi_paths(content):
-                        if path not in conversation_paths:
-                            conversation_paths.append(path)
-                if not callable(folder_reader):
-                    for folder in extract_vi_folder_paths(content):
-                        if folder not in conversation_folders:
-                            conversation_folders.append(folder)
+        intent = IntentResolver(
+            extract_paths=extract_vi_paths, extract_folders=extract_vi_folder_paths,
+            recent_paths=recently_operated_vi_paths,
+            recent_folders=recently_operated_folder_paths,
+            remembered_paths=remembered_subvi_paths,
+            resolve_paths=_resolved_followup_vi_paths,
+            resolve_folders=_resolved_followup_folder_paths,
+            fallback_target=fallback_conversion_target,
+        ).resolve(work, policy)
+        latest_user = intent.latest_user
+        conversation_paths = intent.conversation_paths
+        conversation_folders = intent.conversation_folders
+        machine.move('reading')
 
         batch_reports: List[Dict[str, Any]] = []
         local_action_completed = False
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
-            target = (
-                authorized_target
-                if callable(target_reader) and authorized_target
-                else fallback_conversion_target(latest_content)
-            )
-            # Plan C：本轮是转换指令时，允许 follow-up 回退到"最近操作过的路径"，
-            # 让无路径的"转换为 python 代码"能命中上一轮处理过的 VI/文件夹。
+            target = intent.target
             allow_recent = bool(target)
-            operated_vi = recently_operated_vi_paths(work)
-            operated_folder = recently_operated_folder_paths(work)
-            remembered_subvis = remembered_subvi_paths(work)
-            paths = _resolved_followup_vi_paths(
-                latest_content,
-                conversation_paths,
-                operated_paths=operated_vi,
-                allow_recent=allow_recent,
-                subvi_paths=remembered_subvis,
-            )
-            folders = _resolved_followup_folder_paths(
-                latest_content,
-                conversation_folders,
-                operated_folders=operated_folder,
-                allow_recent=allow_recent,
-            )
+            operated_vi = intent.operated_paths
+            operated_folder = intent.operated_folders
+            remembered_subvis = intent.remembered_subvis
+            paths = intent.paths
+            folders = intent.folders
             # 多历史 + 转换指令下自动复用了最近一个，需给用户一个透明提示，
             # 避免它在不知情下转错了对象。单历史复用足够确定，不加提示。
             recent_vi_note_needed = (
@@ -1695,7 +1530,7 @@ class AgentRuntime(SubtaskCoordinator):
                     )
                     + "\n".join(local_results)
                 )
-            if labview_circuit_reason_value:
+            if turn_tools.state.circuit_reason:
                 available_tools = []
                 latest_user["content"] = (
                     str(latest_user.get("content", ""))
@@ -1728,10 +1563,7 @@ class AgentRuntime(SubtaskCoordinator):
             execute_turn_tool=execute_turn_tool,
         )
 
-        nudges_used = 0
         executed_any_tool = False
-        tool_rounds = 0
-        tool_calls_executed = 0
         has_logic_tree = any(
             message.get("kind") == "tool_memory"
             and bool(message.get("logic_tree_paths"))
@@ -1741,7 +1573,7 @@ class AgentRuntime(SubtaskCoordinator):
         nested_descent = bool(
             complete_analysis_requested
             and not has_logic_tree
-            and agent_may_analyze_discovered_subvis(tool_registry)
+            and _core_agent_may_analyze_discovered_subvis(tool_registry)
         )
         budgets = self.phase_budgets(complete_analysis_requested, nested_descent)
         agent_round_limit, tool_round_limit, tool_call_limit = (
@@ -1752,8 +1584,18 @@ class AgentRuntime(SubtaskCoordinator):
             if complete_analysis_requested
             else _MAX_PENDING_NUDGES
         )
-        tool_request_results: Dict[tuple[str, str], Dict[str, Any]] = {}
+        coverage = CoveragePlanner(
+            work, complete=complete_analysis_requested, enforced=complete_coverage_enforced,
+            nudge_limit=nudge_limit,
+            pending_subvis=lambda: _core_pending_subvi_reads(tool_registry, work),
+            pending_coverage=lambda: _core_pending_pseudocode_coverage(tool_registry),
+            query_failed=lambda: _coverage_query_failed(tool_registry),
+            may_analyze=lambda: _core_agent_may_analyze_discovered_subvis(tool_registry),
+        )
+        coverage_notes_pending = coverage.notes_pending
+        turn_tools.begin_model_phase()
         for _round in range(agent_round_limit):
+            machine.begin_round(_round + 1)
             if stop_event.is_set():
                 return
             try:
@@ -1761,13 +1603,14 @@ class AgentRuntime(SubtaskCoordinator):
                     local_action_completed
                     or executed_any_tool
                     or bool(subvi_digest)
+                    or (complete_analysis_requested and _coverage_query_failed(tool_registry))
                     or (
                         available_tools
                         and (
-                            pending_subvi_reads(tool_registry, work)
+                            _core_pending_subvi_reads(tool_registry, work)
                             or (
                                 complete_analysis_requested
-                                and pending_pseudocode_coverage(tool_registry)
+                                and _core_pending_pseudocode_coverage(tool_registry)
                             )
                         )
                     )
@@ -1806,15 +1649,7 @@ class AgentRuntime(SubtaskCoordinator):
                 )
                 if local_action_completed:
                     if subvi_digest:
-                        work.append(
-                            {
-                                "role": "user",
-                                "content": _final_synthesis_message(
-                                    _FINAL_SYNTHESIS_PROMPT,
-                                    subvi_digest,
-                                ),
-                            }
-                        )
+                        responses.append(_FINAL_SYNTHESIS_PROMPT, subvi_digest)
                     yield from self.stream(
                         work,
                         stop_event,
@@ -1826,7 +1661,7 @@ class AgentRuntime(SubtaskCoordinator):
                 # the normal streaming response in real local data.
                 target = (
                     authorized_target
-                    if callable(target_reader)
+                    if target_supported
                     else fallback_conversion_target(
                         str(latest_user.get("content", ""))
                         if latest_user
@@ -1881,15 +1716,7 @@ class AgentRuntime(SubtaskCoordinator):
                         + "\n".join(folder_results)
                     )
                 if subvi_digest:
-                    work.append(
-                        {
-                            "role": "user",
-                            "content": _final_synthesis_message(
-                                _FINAL_SYNTHESIS_PROMPT,
-                                subvi_digest,
-                            ),
-                        }
-                    )
+                    responses.append(_FINAL_SYNTHESIS_PROMPT, subvi_digest)
                 yield from self.stream(
                     work,
                     stop_event,
@@ -1913,48 +1740,26 @@ class AgentRuntime(SubtaskCoordinator):
                 if calls:
                     assistant = _assistant_with_tool_calls(assistant, calls)
             if calls and not available_tools:
-                work.append(
-                    {
-                        "role": "user",
-                        "content": _final_synthesis_message(
-                            _coverage_final_prompt(
+                responses.append(_coverage_final_prompt(
                                 tool_registry,
                                 complete_analysis_requested,
                                 coverage_notes_pending(),
-                            ),
-                            subvi_digest,
-                        ),
-                    }
-                )
+                            ), subvi_digest)
                 yield from self.stream(
                     work,
                     stop_event,
                     on_reasoning=on_reasoning,
                 )
                 return
-            pending_note_messages = [
-                message
-                for message in work
-                if bool(message.get("coverage_note_pending"))
-            ]
-            assistant_has_coverage_note = (
-                "[覆盖笔记]" in str(assistant.get("content", ""))
-            )
-            coverage_note_accepted = bool(
-                complete_coverage_enforced
-                and pending_note_messages
-                and assistant_has_coverage_note
-            )
-            if coverage_note_accepted:
-                for message in pending_note_messages:
-                    message["coverage_note_pending"] = False
-            elif (
-                complete_coverage_enforced
-                and pending_note_messages
-                and nudges_used < nudge_limit
+            coverage_note_accepted = coverage.accept_notes(assistant)
+            if (
+                not coverage_note_accepted
+                and complete_coverage_enforced
+                and coverage.notes_pending()
+                and coverage.nudges_available
                 and available_tools
             ):
-                nudges_used += 1
+                coverage.nudge()
                 work.append(
                     {
                         "role": "user",
@@ -1970,23 +1775,20 @@ class AgentRuntime(SubtaskCoordinator):
             if not calls:
                 # Internal read plans are never shown. Nudge the model in the
                 # same turn; only a completed answer is released to the UI.
-                pending = pending_subvi_reads(tool_registry, work)
-                coverage_pending = (
-                    pending_pseudocode_coverage(tool_registry)
-                    if complete_analysis_requested
-                    else []
-                )
-                coverage_required = bool(coverage_pending) or coverage_notes_pending()
-                structural = bool(pending) and agent_may_analyze_discovered_subvis(tool_registry)
-                announced = announces_pending_tool_work(
-                    str(assistant.get("content", ""))
-                )
-                if (
-                    nudges_used < nudge_limit
-                    and available_tools
-                    and (coverage_required or structural or announced)
-                ):
-                    nudges_used += 1
+                observed = coverage.observe()
+                pending = observed.subvis
+                coverage_pending = observed.pending
+                coverage_failed = observed.failed
+                coverage_required = observed.required
+                structural = observed.structural
+                announced = announces_pending_tool_work(str(assistant.get("content", "")))
+                action = machine.response_action(
+                    nudges_available=coverage.nudges_available,
+                    tools_available=bool(available_tools), coverage=observed,
+                    note_accepted=coverage_note_accepted, announced=announced,
+                    has_digest=bool(subvi_digest))
+                if action == 'nudge':
+                    coverage.nudge()
                     work.append(assistant)
                     work.append(
                         {
@@ -2009,55 +1811,31 @@ class AgentRuntime(SubtaskCoordinator):
                         }
                     )
                     continue
-                if coverage_note_accepted and not coverage_pending:
+                if action == 'notes_complete':
                     work.append(assistant)
-                    work.append(
-                        {
-                            "role": "user",
-                            "content": _final_synthesis_message(
-                                "覆盖笔记已保存。\n\n" + _FINAL_SYNTHESIS_PROMPT,
-                                subvi_digest,
-                            ),
-                        }
-                    )
+                    responses.append("覆盖笔记已保存。\n\n" + _FINAL_SYNTHESIS_PROMPT, subvi_digest)
                     yield from self.stream(
                         work,
                         stop_event,
                         on_reasoning=on_reasoning,
                     )
                     return
-                if coverage_required:
+                if action == 'partial':
                     work.append(assistant)
-                    work.append(
-                        {
-                            "role": "user",
-                            "content": _final_synthesis_message(
-                                _coverage_final_prompt(
+                    responses.append(_coverage_final_prompt(
                                     tool_registry,
                                     complete_analysis_requested,
                                     coverage_notes_pending(),
-                                ),
-                                subvi_digest,
-                            ),
-                        }
-                    )
+                                ), subvi_digest)
                     yield from self.stream(
                         work,
                         stop_event,
                         on_reasoning=on_reasoning,
                     )
                     return
-                if subvi_digest:
+                if action == 'digest':
                     work.append(assistant)
-                    work.append(
-                        {
-                            "role": "user",
-                            "content": _final_synthesis_message(
-                                _FINAL_SYNTHESIS_PROMPT,
-                                subvi_digest,
-                            ),
-                        }
-                    )
+                    responses.append(_FINAL_SYNTHESIS_PROMPT, subvi_digest)
                     yield from self.stream(
                         work,
                         stop_event,
@@ -2078,46 +1856,19 @@ class AgentRuntime(SubtaskCoordinator):
                 return
 
             work.append(assistant)
-            tool_rounds += 1
+            turn_tools.begin_model_round()
             budget_reached = False
             subvi_inputs_changed = False
             for call in calls:
                 if stop_event.is_set():
                     return
-                request_key = (
-                    call.name,
-                    json.dumps(
-                        call.arguments,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
+                decision = turn_tools.execute_model_call(
+                    call.name, call.arguments,
+                    exposed_tools=lambda: {schema['function']['name'] for schema in available_tools},
+                    call_limit=tool_call_limit,
                 )
-                cached_result = tool_request_results.get(request_key)
-                if cached_result is not None:
-                    result = dict(cached_result)
-                    result["reused_in_current_turn"] = True
-                elif tool_calls_executed >= tool_call_limit:
-                    budget_reached = True
-                    result = {
-                        "tool": call.name,
-                        "ok": True,
-                        "skipped_due_to_budget": True,
-                        "vi_path": str(call.arguments.get("vi_path", "")),
-                        "note": "内部读取预算已达到上限，请基于已有结果完成总结",
-                    }
-                    vi_paths = call.arguments.get("vi_paths")
-                    if isinstance(vi_paths, list):
-                        result["vi_paths"] = list(vi_paths)
-                elif call.name not in {schema['function']['name'] for schema in available_tools}:
-                    result = {'tool': call.name, 'ok': False, 'error': 'Tool not exposed in this phase'}
-                else:
-                    self._notify_tool(on_tool, "start", call.name, call.arguments)
-                    result = execute_turn_tool(call.name, call.arguments)
-                    tool_calls_executed += 1
-                    tool_request_results[request_key] = dict(result)
-                    self._notify_tool(on_tool, "done", call.name, result)
-                if labview_circuit_reason_value:
-                    budget_reached = True
+                result = decision.result
+                budget_reached = budget_reached or decision.budget_reached
                 executed_any_tool = True
                 tool_message: Dict[str, object] = {
                     "role": "tool",
@@ -2135,7 +1886,7 @@ class AgentRuntime(SubtaskCoordinator):
                 work.append(tool_message)
                 remember_tool_result(call.name, result)
                 if (
-                    call.name in {"inspect_vi", "inspect_vi_batch", "inspect_vi_folder"}
+                    call.name in _SUBVI_REFRESH_TOOL_NAMES
                     and bool(result.get("ok"))
                 ):
                     subvi_inputs_changed = True
@@ -2154,10 +1905,10 @@ class AgentRuntime(SubtaskCoordinator):
                     subvi_digest = refreshed_digest
             exhausted = terminal_targets_exhausted()
             if (
-                tool_rounds >= tool_round_limit
-                or tool_calls_executed >= tool_call_limit
+                turn_tools.state.model_rounds >= tool_round_limit
+                or turn_tools.state.model_calls >= tool_call_limit
                 or budget_reached
-                or bool(labview_circuit_reason_value)
+                or bool(turn_tools.state.circuit_reason)
                 or exhausted
             ):
                 self.termination = TurnTermination(
@@ -2165,35 +1916,19 @@ class AgentRuntime(SubtaskCoordinator):
                     "VI 状态不可提取；基于已有诊断收尾" if exhausted else "",
                 )
                 available_tools = []
-                work.append(
-                    {
-                        "role": "user",
-                        "content": _final_synthesis_message(
-                            _coverage_final_prompt(
+                responses.append(_coverage_final_prompt(
                                 tool_registry,
                                 complete_analysis_requested,
                                 coverage_notes_pending(),
-                            ),
-                            subvi_digest,
-                        ),
-                    }
-                )
+                            ), subvi_digest)
 
         if self.termination is None:
             self.termination = TurnTermination(TerminationReason.ROUND_BUDGET)
-        work.append(
-            {
-                "role": "user",
-                "content": _final_synthesis_message(
-                    _coverage_final_prompt(
+        responses.append(_coverage_final_prompt(
                         tool_registry,
                         complete_analysis_requested,
                         coverage_notes_pending(),
-                    ),
-                    subvi_digest,
-                ),
-            }
-        )
+                    ), subvi_digest)
         yield from self.stream(
             work,
             stop_event,
@@ -2201,14 +1936,13 @@ class AgentRuntime(SubtaskCoordinator):
         )
         return
 
-    @staticmethod
-    def _full_batch_results(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _full_batch_results(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
         results = report.get("results")
         values = list(results) if isinstance(results, list) else []
         report_file = str(report.get("report_file", ""))
         if report_file and report.get("omitted_from_response"):
             try:
-                saved = json.loads(Path(report_file).read_text(encoding="utf-8"))
+                saved = thaw(self.host.materials.read_record(report_file))
                 saved_results = saved.get("results")
                 if isinstance(saved_results, list):
                     values = saved_results
@@ -2225,8 +1959,16 @@ class AgentRuntime(SubtaskCoordinator):
     ) -> Iterator[str]:
         """Send each VI result to the model in an independent bounded turn."""
 
-        aggregate = aggregate_batch_reports(reports)
-        if aggregate.total == 0:
+        total = 0
+        for report in reports:
+            values = report.get('results')
+            values = list(values) if isinstance(values, list) else []
+            if report.get('report_file') and report.get('omitted_from_response'):
+                saved = self._read_record_payload(str(report['report_file'])).get('results')
+                if isinstance(saved, list):
+                    values = saved
+            total += sum(isinstance(item, dict) for item in (values or [report]))
+        if total == 0:
             yield "\n没有可提交给模型的批量结果。\n"
             return
 
@@ -2244,20 +1986,24 @@ class AgentRuntime(SubtaskCoordinator):
                 jobs.extend((report, [item]) for item in items)
             else:
                 jobs.append((report, []))
-        total_limit = max(1000, int(self.settings.max_output_chars))
+        total_limit = max(1000, int(self.profile.max_output_chars))
         # 每 VI 输出受全局字符预算和每轮 token 预算共同约束；简单 VI 不强制写长。
         per_vi_limit = max(1200, total_limit // max(1, len(jobs)))
-        emitted = 0
         batch_artifact_paths: List[str] = []
         batch_path_keys = set()
-        model_attempts = 0
         # Batch polling has no historical ordinary-loop 8-round cap; preserve
         # its per-VI scheduling while honoring the configured absolute ceiling.
         model_round_limit = self.run_configuration.agent_fields['max_agent_rounds']
+        continuation = BatchContinuationPolicy(
+            stream_turn=self._stream_turn, bridge=_continuation_bridge_message,
+            total_limit=total_limit, round_limit=model_round_limit,
+            length_limit=_MAX_LENGTH_CONTINUATIONS,
+            max_output_tokens=lambda: self.profile.max_output_tokens,
+        )
         for index, (report, items) in enumerate(jobs, start=1):
-            if stop_event.is_set() or emitted >= total_limit:
+            if stop_event.is_set() or continuation.emitted >= total_limit:
                 break
-            if model_attempts >= model_round_limit:
+            if continuation.rounds_exhausted:
                 self.termination = TurnTermination(TerminationReason.ROUND_BUDGET)
                 yield '\n批量模型轮次预算耗尽；剩余 VI 未完成模型说明。\n'
                 return
@@ -2269,7 +2015,7 @@ class AgentRuntime(SubtaskCoordinator):
                 len(jobs),
                 " · " + vi_name if vi_name else "",
             )
-            emitted += len(heading)
+            continuation.charge(heading)
             yield heading
             # 汇总本轮已知落盘路径，供批尾总量截断提示引用。
             for artifact_value in [
@@ -2303,7 +2049,7 @@ class AgentRuntime(SubtaskCoordinator):
             record_path = str(item_payload.get("record_file", "")).strip()
             if record_path and item_payload.get("ok"):
                 full_pseudo = self._read_record_pseudo(record_path)
-            items_budget = max(3000, self.settings.max_input_chars - 5000)
+            items_budget = max(3000, self.profile.max_input_chars - 5000)
             pseudo_header = (
                 "\n\n当前 VI 完整伪代码（来自 record_file；超过输入预算时中段省略，"
                 "省略部分依据伪代码大纲与上下文说明即可，不要再宣称需要继续读取）：\n"
@@ -2359,7 +2105,7 @@ class AgentRuntime(SubtaskCoordinator):
                         [
                             {
                                 "role": "system",
-                                "content": self.settings.system_prompt,
+                                "content": self.profile.system_prompt,
                             },
                             {
                                 "role": "system",
@@ -2373,7 +2119,7 @@ class AgentRuntime(SubtaskCoordinator):
                 )
                 pseudo_budget = max(
                     3000,
-                    self.settings.max_input_chars
+                    self.profile.max_input_chars
                     - overhead
                     - _LENGTH_CONTINUATION_CONTEXT_RESERVE,
                 )
@@ -2386,56 +2132,16 @@ class AgentRuntime(SubtaskCoordinator):
                 {"role": "system", "content": TOOL_SYSTEM_INSTRUCTION},
                 {"role": "user", "content": prompt},
             ]
-            turn_budget = min(per_vi_limit, total_limit - emitted)
-            last_assistant: Dict[str, object] = {}
-            for _round in range(_MAX_LENGTH_CONTINUATIONS + 1):
-                if turn_budget <= 0 or stop_event.is_set() or emitted >= total_limit:
-                    break
-                if model_attempts >= model_round_limit:
-                    self.termination = TurnTermination(TerminationReason.ROUND_BUDGET)
-                    yield '\n批量模型轮次预算耗尽；当前 VI 说明未完成。\n'
-                    return
-                model_attempts += 1
-                turn = self._stream_turn(
-                    turn_messages,
-                    stop_event,
-                    tools=None,
-                    on_reasoning=on_reasoning,
-                    output_char_limit=turn_budget,
-                    # 每轮输出上限完全跟随设置：开思考（尤其 xhigh）时思考 token
-                    # 与正文共用该额度，固定 3000 会把正文压到千余 token，长 VI
-                    # 的详尽逻辑说明每轮触顶、续写轮耗尽后只能截断。
-                    max_tokens=int(self.settings.max_output_tokens),
-                    mark_length=False,
-                )
-                while True:
-                    try:
-                        chunk = next(turn)
-                    except StopIteration as exc:
-                        if isinstance(exc.value, dict):
-                            last_assistant = exc.value
-                        break
-                    emitted += len(chunk)
-                    turn_budget -= len(chunk)
-                    yield chunk
-                    if emitted >= total_limit:
-                        break
-                if (
-                    last_assistant.get("finish_reason") != "length"
-                    or last_assistant.get("truncated")
-                ):
-                    break
-                turn_messages.append(_continuation_bridge_message(last_assistant))
-                turn_messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "用户原始请求：\n{}\n\n"
-                            "从刚才中断处继续，完成尚未输出的剩余代码逻辑；"
-                            "不要重复已输出的部分。"
-                        ).format(user_request),
-                    }
-                )
+            turn_budget = min(per_vi_limit, total_limit - continuation.emitted)
+            continuation_result = yield from continuation.stream(
+                turn_messages, stop_event, on_reasoning,
+                turn_budget=turn_budget, user_request=user_request,
+            )
+            last_assistant = continuation_result.assistant
+            if continuation_result.round_budget_exhausted:
+                self.termination = TurnTermination(TerminationReason.ROUND_BUDGET)
+                yield '\n批量模型轮次预算耗尽；当前 VI 说明未完成。\n'
+                return
             # 截断提示必须带真实落盘路径：模型可能在被截断前没来得及写出路径。
             if (
                 last_assistant.get("finish_reason") == "length"
@@ -2456,9 +2162,9 @@ class AgentRuntime(SubtaskCoordinator):
                     ).format("；".join(vi_artifact_paths))
                 else:
                     notice = "\n[当前 VI 的模型说明因长度上限被截断。]\n"
-                emitted += len(notice)
+                continuation.charge(notice)
                 yield notice
-        if emitted >= total_limit:
+        if continuation.emitted >= total_limit:
             if batch_artifact_paths:
                 yield (
                     "\n\n[输出已达到桌面端长度上限，剩余内容已停止生成。"
@@ -2467,28 +2173,16 @@ class AgentRuntime(SubtaskCoordinator):
             else:
                 yield _OUTPUT_TRUNCATED
 
-    @staticmethod
-    def _read_record_payload(record_path: str) -> Dict[str, Any]:
-        """Read one persisted extraction record without invoking LabVIEW."""
+    def _read_record_payload(self, record_path: str) -> Dict[str, Any]:
+        return thaw(self.host.materials.read_record(record_path))
 
-        try:
-            with open(record_path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-        except (OSError, ValueError):
-            return {}
-        return payload if isinstance(payload, dict) else {}
-
-    @staticmethod
-    def _read_record_pseudo(record_path: str) -> str:
-        """Read complete pseudo-code from one persisted extraction record."""
-
-        payload = AgentRuntime._read_record_payload(record_path)
-        pseudo = payload.get("pseudo_code")
-        return pseudo.strip() if isinstance(pseudo, str) else ""
+    def _read_record_pseudo(self, record_path: str) -> str:
+        pseudo = self._read_record_payload(record_path).get('pseudo_code')
+        return pseudo.strip() if isinstance(pseudo, str) else ''
 
     def _execute_tool(
         self,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         name: str,
         arguments: Dict[str, Any],
     ) -> Dict[str, Any]:
@@ -2521,3 +2215,17 @@ class AgentRuntime(SubtaskCoordinator):
             callback(str(event.data['phase']), str(event.data['name']), thaw(event.data['value']))
         except Exception:
             pass
+
+
+_LEGACY_EXPORTS = frozenset({
+    'AgentRuntime', 'pending_pseudocode_coverage', 'agent_may_self_read',
+    'agent_may_analyze_discovered_subvis', 'pending_subvi_reads',
+    '_logic_tree_child_nodes', '_logic_tree_root_node',
+})
+
+
+def __getattr__(name):
+    if name not in _LEGACY_EXPORTS:
+        raise AttributeError(name)
+    from lv_trans.composition import agent
+    return getattr(agent, name)

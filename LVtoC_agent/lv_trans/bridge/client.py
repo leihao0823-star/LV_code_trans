@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..application.ports import ResourceOwner
 from ..common.exceptions import ComDisconnectedError, ComTimeoutError, ExtractError, ExtractErrorCode
 from .readiness import EXEC_BAD, EXEC_IDLE, EXEC_RUNNING, read_vi_readiness
 from ..common.polymorphic import instance_names, resolve_names_to_paths
@@ -316,12 +317,12 @@ def _terminate_labview_process() -> None:
     raise ViAdvisorError("Safe LabVIEW process termination is unavailable: COM-to-PID identity is unverified")
 
 
-def _labview_executable() -> Path:
-    """Resolve the installed LabVIEW executable used for persistent relaunch."""
+def _labview_executable(*, require_existing: bool = True) -> Path:
+    """Resolve the configured LabVIEW installation for owned activation."""
     configured = os.environ.get("LV_TRANS_LABVIEW_EXE", "").strip()
     if configured:
         executable = Path(configured)
-        if executable.is_file():
+        if not require_existing or executable.is_file():
             return executable
         raise ViAdvisorError(f"LV_TRANS_LABVIEW_EXE does not exist: {executable}")
 
@@ -360,6 +361,8 @@ def _labview_executable() -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
+    if not require_existing:
+        return candidates[-1]
     raise ViAdvisorError(
         "LabVIEW.exe was not found; set LV_TRANS_LABVIEW_EXE to the installed executable"
     )
@@ -566,7 +569,7 @@ def _close_vi_front_panel(vi: Any, *, checkpoint=None) -> None:
             pass
 
 
-class ViAdvisorClient:
+class ViAdvisorClient(ResourceOwner):
     """Invoke vi_advisor LabVIEW tool VIs through LabVIEW.Application COM."""
 
     # Legacy diagnostic slot only: strict binding never starts a global guard.
@@ -574,14 +577,20 @@ class ViAdvisorClient:
 
     def __init__(self, tools_root: Path | None = None, *, allow_process_restart: bool = False,
                  readiness_timeout_seconds: float = 10.0,
-                 expected_executable: Path | None = None):
+                 expected_executable: Path | None = None, allow_com_activation: bool = False):
+        if type(allow_com_activation) is not bool:
+            raise TypeError("allow_com_activation must be an explicit bool")
+        if allow_com_activation and expected_executable is None:
+            raise ValueError("Explicit COM activation requires expected_executable")
         # Kept for caller compatibility, not authority to activate/kill a server.
         self.allow_process_restart = bool(allow_process_restart)
         self._expected_executable = expected_executable
         self._sta_session = com_binding.StaSession(
-            bind=lambda **kwargs: com_binding.attach_existing_application(
+            bind=lambda **kwargs: (com_binding.activate_application if allow_com_activation
+                                  else com_binding.attach_existing_application)(
                 expected_executable=self._expected_executable, **kwargs),
             cancel_error=OperationCanceledError, generic_error=ViAdvisorError,
+            binding_mode=com_binding.ACTIVATION_MODE if allow_com_activation else com_binding.BINDING_MODE,
         )
         self.readiness_timeout_seconds = readiness_timeout_seconds
         self._lv: Any | None = None
@@ -655,7 +664,7 @@ class ViAdvisorClient:
             return 10.0
 
     def connect(self) -> str:
-        """Attach once; probe the pinned Application without activation or retry."""
+        """Bind once using the explicit policy; probe the pinned Application."""
         return self._connection_probe_once()
 
     def close(self) -> None:
@@ -672,6 +681,15 @@ class ViAdvisorClient:
     @property
     def binding_state(self) -> str:
         return self._sta_session.state
+
+    def resource_observation(self):
+        return self._sta_session.resource_observation()
+
+    def resource_ledger(self):
+        return self._sta_session.owner_resources
+
+    def resource_identity(self):
+        return self._sta_session
 
     @property
     def restart_count(self) -> int:
@@ -695,6 +713,10 @@ class ViAdvisorClient:
             self._cancel_event.set()
         except Exception:
             pass
+
+    def capture_resource_cancel(self):
+        event = self._cancel_event
+        return event.set
 
     def force_cancel(self) -> None:
         """Authorization cannot replace a verified COM-to-PID mapping."""
@@ -1069,6 +1091,46 @@ class ViAdvisorClient:
         return self._call_session(operation, _vi_type_probe_timeout_seconds(),
                                   label="LabVIEW COM VIType probe", vi_path=vi_path)
 
+    def probe_source_state(self, vi_path: str | Path) -> dict:
+        """Read documented ActiveX revision/modification properties on the owner STA.
+
+        This is an explicit diagnostic, not an extraction or SourceBindingProof.
+        RevisionNumber tracks saved revisions; zero modification bits do not
+        establish object identity, atomic capture or memory/disk equivalence.
+        Unsupported properties remain null with errors, never saved defaults.
+        """
+        vi_path = str(Path(vi_path).resolve())
+
+        def operation(lv, attempt):
+            attempt.set_stage("source_state_probe")
+            raw = lv.GetVIReference(vi_path)
+            attempt.checkpoint()
+            vi = _wrap_existing_vi(raw)
+            errors: dict[str, str] = {}
+
+            def read(name, expected):
+                attempt.set_stage("source_state_probe." + name)
+                value = self._read_probe_property(vi, name, errors, attempt,
+                                                  stop_on_access_denied=True)
+                if name not in errors and type(value) is not expected:
+                    errors[name] = "unexpected_property_type"
+                    return None
+                return value
+
+            return {
+                "requested_path": vi_path,
+                "path": read("Path", str),
+                "qualified_name": read("Name", str),
+                "revision_number": read("RevisionNumber", int),
+                "bd_modification_bits": read("BDModificationBitSet", int),
+                "fp_modification_bits": read("FPModificationBitSet", int),
+                "property_errors": errors,
+                "proof_status": "not_established",
+            }
+
+        return self._call_session(operation, _vi_type_probe_timeout_seconds(),
+                                  label="LabVIEW COM source state probe", vi_path=vi_path)
+
     def probe_reentrancy(self, vi_path: str | Path) -> dict:
         """Read-only reentrancy metadata probe for one VI.
 
@@ -1120,13 +1182,15 @@ class ViAdvisorClient:
                                   label="LabVIEW COM reentrancy probe", vi_path=vi_path)
 
     @staticmethod
-    def _read_probe_property(obj, name, errors, attempt):
+    def _read_probe_property(obj, name, errors, attempt, *, stop_on_access_denied=False):
         attempt.checkpoint()
         try:
             value = getattr(obj, name)
         except Exception as exc:
             attempt.checkpoint()
-            if _is_com_disconnect_error(exc):
+            if (_is_com_disconnect_error(exc) or (stop_on_access_denied and (
+                    isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5
+                    or com_binding._hresult(exc) == -2147024891))):
                 raise
             errors[name] = str(exc)[:2000]
             return None
@@ -1245,3 +1309,11 @@ class ViAdvisorClient:
         """Return LabVIEW Example Finder root path."""
         content = self._invoke_tool("get_labview_example_folder", {})
         return str(content or "")
+
+
+def default_vi_advisor_client() -> ViAdvisorClient:
+    """Create the VI tool client used by the Agent and desktop broker."""
+    return ViAdvisorClient(
+        expected_executable=_labview_executable(require_existing=False),
+        allow_com_activation=True,
+    )

@@ -8,10 +8,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { api } from "../../src/transport/client";
+import { ApiError } from "../../src/transport/http";
 import { Composer } from "../../src/features/composer/Composer";
 import { composerController, useComposerStore } from "../../src/features/composer/ComposerController";
 import type { ConversationDetailDto } from "../../src/contracts/api";
-import { useRunsStore } from "../../src/stores/runs";
+import { initialProjection, useRunsStore } from "../../src/stores/runs";
 import { server } from "./msw";
 import { http, HttpResponse } from "msw";
 
@@ -100,13 +101,22 @@ describe("Composer IME/Enter 语义", () => {
 
   it("文件附件随自然语言发送，不再提供动作配置", async () => {
     let submitted: Record<string, unknown> | undefined;
+    let lookups = 0;
+    let posts = 0;
     server.use(
       http.post("*/pickers", () => HttpResponse.json({ grant_id: "selected-vi", kind: "file", display_name: "测量.vi" })),
       http.post("*/conversations/:id/runs", async ({ request }) => {
+        posts += 1;
         submitted = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ request_id: "run-1" }, { status: 201 });
+        return HttpResponse.json({ request_id: "run-1", conversation_id: "conv-1", status: "preparing", phase: "",
+          idempotency_key: submitted["idempotency_key"], request_digest: "digest", config_summary: {}, last_sequence: 1,
+          projection: { ...initialProjection(), last_sequence: 1 }, created_at: "", updated_at: "", user_message: null }, { status: 201 });
       }),
     );
+    server.use(http.get("*/conversations/:id/runs/by-idempotency-key", () => {
+      lookups += 1;
+      return HttpResponse.json(null);
+    }));
     const input = renderComposer();
     expect(screen.queryByLabelText("动作")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
@@ -118,6 +128,12 @@ describe("Composer IME/Enter 语义", () => {
     expect(submitted?.["message"]).toBe("解析这个vi");
     expect(submitted).not.toHaveProperty("action");
     expect(submitted).not.toHaveProperty("target");
+    await waitFor(() => expect(useComposerStore.getState().entries["conv-1"]?.submission?.status).toBe("accepted"));
+    expect(useRunsStore.getState().activeByConversation["conv-1"]).toBe("run-1");
+    expect(useComposerStore.getState().entries["conv-1"]?.attachments).toEqual([]);
+    expect(input).toHaveValue("");
+    expect(posts).toBe(1);
+    expect(lookups).toBe(0);
   });
 
   it("saving global model blocks send/Enter after popup closure until the server accepts", async () => {
@@ -179,14 +195,14 @@ describe("Composer IME/Enter 语义", () => {
   });
 
   it("late force challenge is rejected after switching run identity", async () => {
-    let resolve!: (response: { challenge_id: string; issued_at: string; impact: string[] }) => void;
+    let resolve!: (response: { challenge_id: string; issued_at: string; impact: string }) => void;
     vi.spyOn(api, "forceChallenge").mockImplementation(() => new Promise((done) => { resolve = done; }));
     const force = vi.spyOn(api, "forceCancel").mockResolvedValue({ accepted: true });
     const rendered = renderHarness({ busy: true, activeRequestId: "run-1", cancelRequested: true });
     await waitFor(() => expect(screen.getByRole("button", { name: "强制停止" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "强制停止" }));
     rendered.rerenderComposer({ busy: true, activeRequestId: "run-2", cancelRequested: true });
-    await act(async () => { resolve({ challenge_id: "old", issued_at: new Date().toISOString(), impact: ["旧工作"] }); });
+    await act(async () => { resolve({ challenge_id: "old", issued_at: new Date().toISOString(), impact: "旧工作" }); });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     rendered.rerenderComposer({ busy: true, activeRequestId: "run-1", cancelRequested: true });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -195,12 +211,13 @@ describe("Composer IME/Enter 语义", () => {
 
   it("force challenge expires locally without persisting or consuming it", async () => {
     const force = vi.spyOn(api, "forceCancel").mockResolvedValue({ accepted: true });
-    vi.spyOn(api, "forceChallenge").mockResolvedValue({ challenge_id: "short-lived", issued_at: new Date().toISOString(), impact: ["工作"] });
+    vi.spyOn(api, "forceChallenge").mockResolvedValue({ challenge_id: "short-lived", issued_at: new Date().toISOString(), impact: "工作" });
     renderHarness({ busy: true, activeRequestId: "run-1", cancelRequested: true });
     await waitFor(() => expect(screen.getByRole("button", { name: "强制停止" })).toBeEnabled());
     vi.useFakeTimers();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "强制停止" })); });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toHaveTextContent("无法恢复：工作");
     await act(async () => { await vi.advanceTimersByTimeAsync(60_001); });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(force).not.toHaveBeenCalled();
@@ -240,4 +257,67 @@ describe("Composer IME/Enter 语义", () => {
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
     expect(created).toBe(0);
   });
+});
+
+
+describe("ordinary cancellation feedback and read-only recovery", () => {
+  beforeEach(() => {
+    composerController.reset();
+    useRunsStore.setState({ tails: {}, activeByConversation: {} });
+    useRunsStore.getState().beginTail("conv-1", "run-1", { ...initialProjection(), status: "running", last_sequence: 1 });
+  });
+
+  it.each(["503", "network", "protocol"])("shows an uncertain %s cancellation and checks GET without replaying POST", async (kind) => {
+    const cancel = vi.spyOn(api, "cancelRun").mockRejectedValue(new ApiError(kind === "503" ? 503 : kind === "network" ? 0 : 200,
+      { code: kind === "protocol" ? "protocol_error" : "synthetic_failure", message: kind, retryable: true, request_id: null }));
+    const get = vi.spyOn(api, "getRun").mockResolvedValue({
+      request_id: "run-1", conversation_id: "conv-1", status: "running", phase: "",
+      idempotency_key: "synthetic", request_digest: "synthetic", config_summary: {},
+      last_sequence: 2, high_water: 2, created_at: "", updated_at: "", terminal_at: null,
+      projection: { ...initialProjection(), status: "running", last_sequence: 2 },
+    });
+    renderHarness({ busy: true, activeRequestId: "run-1" });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("取消结果尚未确认");
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: "取消" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(useRunsStore.getState().tails["run-1"]?.projection.terminal).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "检查取消状态" }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+it("authoritative SSE completion replaces uncertain cancel feedback even when GET fails", async () => {
+  useRunsStore.setState({ tails: {}, activeByConversation: {} });
+  useRunsStore.getState().beginTail("conv-1", "run-1", { ...initialProjection(), status: "running", last_sequence: 1 });
+  vi.spyOn(api, "cancelRun").mockRejectedValue(new ApiError(503, { code: "synthetic", message: "offline", retryable: true, request_id: null }));
+  vi.spyOn(api, "getRun").mockRejectedValue(new Error("synthetic lookup failure"));
+  renderHarness({ busy: true, activeRequestId: "run-1" });
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("取消结果尚未确认");
+  act(() => { useRunsStore.getState().replaceProjection("run-1", { ...initialProjection(), status: "completed", terminal: true, last_sequence: 3 }); });
+  expect(await screen.findByText("运行已完成。")).toBeInTheDocument();
+  expect(screen.queryByText(/取消结果尚未确认/)).not.toBeInTheDocument();
+  expect(screen.queryByText("运行已取消。")).not.toBeInTheDocument();
+});
+
+
+it("never renders a foreign conversation terminal as local cancellation feedback", async () => {
+  useRunsStore.setState({ tails: {}, activeByConversation: {} });
+  useRunsStore.getState().beginTail("conv-1", "run-1", { ...initialProjection(), status: "running", last_sequence: 1 });
+  vi.spyOn(api, "cancelRun").mockRejectedValue(new Error("synthetic cancellation failure"));
+  vi.spyOn(api, "getRun").mockRejectedValue(new Error("synthetic query failure"));
+  renderHarness({ busy: true, activeRequestId: "run-1" });
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("取消结果尚未确认");
+  act(() => {
+    useRunsStore.setState({ tails: {}, activeByConversation: {} });
+    useRunsStore.getState().beginTail("foreign", "run-1", { ...initialProjection(), status: "canceled", terminal: true, last_sequence: 3 });
+  });
+  expect(screen.queryByText("运行已取消。")).not.toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("取消结果尚未确认");
 });

@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from ..desktop_client import (
-    MODEL_PROVIDER_PRESETS, ModelSettings, GLM_CODING_BASE_URL,
+from ..llm.defaults import (
+    MODEL_PROVIDER_PRESETS, DEFAULT_MODEL_FIELDS, GLM_CODING_BASE_URL,
     _is_internal_forwarding_base_url,
 )
 from ..llm.contracts import KNOWN_MODELS, EffortLevel, ProviderType, resolve_model_descriptor
@@ -31,11 +31,10 @@ def canonical_provider(value: Any) -> str:
 
 def default_fields(provider: str = "GLM") -> Dict[str, Any]:
     preset = MODEL_PROVIDER_PRESETS[provider]
-    defaults = ModelSettings()
     return {"provider": provider, "model": resolve_model_descriptor(preset.default_model).wire_id,
-            "base_url": preset.base_url, "protocol": defaults.api_protocol,
-            "reasoning_effort": defaults.reasoning_effort,
-            "thinking_enabled": defaults.thinking_enabled}
+            "base_url": preset.base_url, "protocol": DEFAULT_MODEL_FIELDS["api_protocol"],
+            "reasoning_effort": DEFAULT_MODEL_FIELDS["reasoning_effort"],
+            "thinking_enabled": DEFAULT_MODEL_FIELDS["thinking_enabled"]}
 
 
 def normalize_url(provider: str, value: Any) -> str:

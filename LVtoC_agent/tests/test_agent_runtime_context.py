@@ -212,6 +212,109 @@ def test_prepared_context_is_a_deep_copy_of_tool_call_arguments():
     assert source[1]["tool_calls"][0]["function"]["arguments"] == "{}"
 
 
+def test_budget_projection_preserves_frozen_groups_and_detached_nested_values():
+    from lv_trans.agent.contracts import freeze
+
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
+    compiled = PromptCompiler().compile(config, core_instruction="mandatory fixture")
+    source = freeze([
+        {"role": "user", "content": "old", "metadata": [{"values": list(range(32))} for _ in range(1000)]},
+        {"role": "assistant", "content": "old answer"},
+        {"role": "system", "kind": "tool_memory", "memory_key": "same", "content": "old memory", "subvi_paths": ["stale.vi"]},
+        {"role": "system", "kind": "tool_memory", "memory_key": "same", "content": "cleared memory", "subvi_paths": []},
+        {"role": "user", "content": "current", "quoted_message": {
+            "source_message_id": "fixture", "role": "assistant", "content": "quoted", "truncated": False}},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "type": "function",
+            "function": {"name": "inspect_vi", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "one", "content": "result", "coverage_note_pending": True},
+    ])
+    tools = freeze([{"type": "function", "function": {"name": "inspect_vi", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}}}}])
+    before = json.dumps(thaw(source), ensure_ascii=False)
+    prepared = ContextEngine().prepare(source, tools, compiled, config)
+    assert "older_complete_turns" in prepared.omissions
+    assert prepared.estimated_chars <= 16000
+    assert not any(item.get("content") == "old answer" for item in prepared.messages)
+    memories = [item for item in prepared.messages if item.get("kind") == "tool_memory"]
+    assert len(memories) == 1 and memories[0]["subvi_paths"] == []
+    assert memories[0]["content"].endswith("cleared memory")
+    calls = [item for item in prepared.messages if item.get("tool_calls")]
+    results = [item for item in prepared.messages if item.get("role") == "tool"]
+    assert [item["tool_calls"][0]["id"] for item in calls] == ["one"]
+    assert [item["tool_call_id"] for item in results] == ["one"]
+    assert results[0]["coverage_note_pending"] is True
+    current = next(item for item in prepared.messages if item.get("role") == "user")
+    assert "quoted" in current["content"] and "quoted_message" not in current
+    calls[0]["tool_calls"][0]["function"]["arguments"] = "changed"
+    prepared.tools[0]["function"]["parameters"]["properties"]["path"]["type"] = "changed"
+    assert json.dumps(thaw(source), ensure_ascii=False) == before
+    assert thaw(tools)[0]["function"]["parameters"]["properties"]["path"]["type"] == "string"
+
+
+@pytest.mark.parametrize("value,error", [(float("nan"), ValueError), (float("inf"), ValueError), (object(), TypeError)])
+def test_budget_projection_keeps_errors_in_oversized_old_groups(value, error):
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
+    source = [{"role": "user", "content": "x" * 20000, "metadata": {"bad": value}},
+              {"role": "user", "content": "current"}]
+    with pytest.raises(error):
+        ContextEngine().prepare(source, [], PromptCompiler().compile(config), config)
+    assert source[0]["metadata"]["bad"] is value
+
+
+@pytest.mark.parametrize("over_budget", [False, True])
+def test_context_snapshot_remains_detached_during_input_mutation(monkeypatch, over_budget):
+    import threading
+    from dataclasses import asdict
+    from lv_trans.agent import context as module
+
+    shared = {"items": [{"value": "before"}]}
+    source = [{"role": "user", "content": "current", "metadata": shared},
+              {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "function": {
+                  "name": "inspect_vi", "arguments": "{}", "metadata": shared}}]},
+              {"role": "tool", "tool_call_id": "one", "content": "result"}]
+    tools = [{"function": {"name": "inspect_vi", "description": "x" * (20000 if over_budget else 1),
+                           "parameters": {"metadata": shared}}}]
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
+    compiled = PromptCompiler().compile(config)
+    def prepare():
+        try:
+            value = ContextEngine().prepare(source, tools, compiled, config)
+            return value, None
+        except ContextBudgetExceeded as error:
+            return None, (type(error).__name__, str(error))
+    expected, expected_error = prepare()
+    detached, mutated = threading.Event(), threading.Event()
+    original_size = module._size
+    def gated_size(value):
+        if not detached.is_set():
+            detached.set()
+            assert mutated.wait(5)
+        return original_size(value)
+    def change_input():
+        if detached.wait(5):
+            shared["items"][0]["value"] = "after"
+            source[0]["content"] = "changed original"
+            source.append({"role": "user", "content": "late original append"})
+            mutated.set()
+    worker = threading.Thread(target=change_input)
+    monkeypatch.setattr(module, "_size", gated_size)
+    worker.start()
+    try:
+        actual, error = prepare()
+        assert error == expected_error
+        if expected is not None:
+            assert asdict(actual) == asdict(expected)
+            user = next(item for item in actual.messages if item.get("role") == "user")
+            user["metadata"]["items"][0]["value"] = "provider mutation"
+            actual.tools[0]["function"]["parameters"]["metadata"]["items"].clear()
+        assert shared["items"] == [{"value": "after"}]
+        assert source[0]["content"] == "changed original"
+    finally:
+        mutated.set()
+        worker.join(5)
+    assert not worker.is_alive()
+
+
 def test_memory_versions_latest_fact_is_not_new_resource_authority():
     source = [{"role": "system", "kind": "tool_memory", "memory_key": "vi-a", "content": "old", "version": 1},
               {"role": "system", "kind": "tool_memory", "memory_key": "vi-a", "content": "latest", "version": 2},
@@ -235,12 +338,15 @@ def test_resources_can_load_from_zip_without_scanning_personal_directories(tmp_p
         # An isolated package root proves resource-loader behavior, not release
         # completeness or installation of the whole application.
         bundle.writestr("lv_trans/__init__.py", "")
-        for name in ("__init__.py", "skills.py", "resources/__init__.py"):
+        for name in ("__init__.py", "skills.py", "tool_definitions.py", "contracts.py", "resources/__init__.py"):
             bundle.write(root / name, "lv_trans/agent/" + name)
         for skill_id in BUILTIN_SKILL_IDS:
             bundle.write(root / "resources" / (skill_id + ".txt"),
                          "lv_trans/agent/resources/" + skill_id + ".txt")
     code = ("import sys; sys.path.insert(0,sys.argv[1]); "
+            "import lv_trans; import lv_trans.agent.skills as skills; "
+            "assert all(module.__file__.replace(chr(92),'/').startswith("
+            "sys.argv[1].replace(chr(92),'/')+'/') for module in (lv_trans, skills)); "
             "from lv_trans.agent.skills import SkillRegistry; "
             "catalog=SkillRegistry().catalog(); "
             "assert len(catalog)==5; print([item['id'] for item in catalog])")
@@ -260,3 +366,22 @@ def test_shared_agent_modules_parse_as_python38():
     root = Path(__file__).parents[1] / "lv_trans" / "agent"
     for name in ("config.py", "contracts.py", "skills.py", "prompts.py", "context.py"):
         ast.parse((root / name).read_text(encoding="utf-8"), feature_version=8)
+
+
+def test_skill_tool_order_is_independent_of_schema_presentation_order():
+    from lv_trans.agent.tools import ToolCatalog
+
+    read_order = ('inspect_vi', 'read_vi_section', 'inspect_vi_folder', 'inspect_vi_batch')
+    conversion_order = read_order + ('convert_vi', 'convert_vi_folder', 'convert_vi_batch')
+    skills = SkillRegistry().resolve(BUILTIN_SKILL_IDS)
+    assert [skill.allowed_tools for skill in skills] == [
+        read_order, read_order, conversion_order, conversion_order, read_order,
+    ]
+    assert [skill.metadata()['allowed_tools'] for skill in skills] == [
+        list(read_order), list(read_order), list(conversion_order),
+        list(conversion_order), list(read_order),
+    ]
+    assert [item['function']['name'] for item in ToolCatalog.schemas()] == [
+        'inspect_vi', 'convert_vi', 'inspect_vi_folder', 'read_vi_section',
+        'convert_vi_folder', 'inspect_vi_batch', 'convert_vi_batch',
+    ]

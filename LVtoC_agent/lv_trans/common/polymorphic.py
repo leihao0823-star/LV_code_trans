@@ -19,7 +19,26 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+_RESOLUTION = ContextVar('polymorphic_resolution', default=None)
+_TRACE = ContextVar('polymorphic_resolution_trace', default=None)
+
+
+@contextmanager
+def resolution_scope(handler, trace=None):
+    token, trace_token = _RESOLUTION.set(handler), _TRACE.set(trace)
+    try:
+        yield
+    finally:
+        _TRACE.reset(trace_token)
+        _RESOLUTION.reset(token)
+
+
+def active_resolution():
+    return _RESOLUTION.get()
 
 # LabVIEW VI names: at least "a.vi", and far below the 255-byte PString ceiling.
 _MIN_NAME = 4
@@ -36,6 +55,9 @@ def instance_names(poly_vi_path: str | Path) -> list[str]:
         if path.stat().st_size > _MAX_SCAN_BYTES:
             return []
         blob = path.read_bytes()
+        trace = _TRACE.get()
+        if trace is not None:
+            trace('wrapper', str(path), blob)
     except OSError:
         return []
 
@@ -104,6 +126,13 @@ def resolve_names_to_paths(
             for leaf in files:
                 if leaf in wanted and leaf not in found:
                     found[leaf] = str(Path(directory) / leaf)
+            trace = _TRACE.get()
+            if trace is not None:
+                complete = len(found) == len(wanted)
+                trace('directory', directory, (
+                    None if complete else _subdirs,
+                    [leaf for leaf in files if leaf in wanted],
+                    None if complete else len(files), tuple(wanted)))
             if len(found) == len(wanted) or scanned > scan_limit:
                 break
         if len(found) == len(wanted):
@@ -124,6 +153,14 @@ def instance_paths(poly_vi_path: str | Path) -> list[str]:
 def resolve_selection(poly_vi_path: str | Path, selection: int | None) -> str:
     """The instance ``selection`` picks, or "" when it cannot be resolved."""
 
+    handler = _RESOLUTION.get()
+    if handler is not None:
+        return handler(poly_vi_path, selection, _resolve_selection)
+    return _resolve_selection(poly_vi_path, selection)
+
+
+def _resolve_selection(poly_vi_path, selection):
+
     if selection is None or selection < 0:
         return ""
     paths = instance_paths(poly_vi_path)
@@ -132,3 +169,7 @@ def resolve_selection(poly_vi_path: str | Path, selection: int | None) -> str:
     resolved = paths[selection]
     # An unresolved entry is still a bare name, not a usable path.
     return resolved if Path(resolved).is_file() else ""
+
+
+from .native_snapshot import capture_native_namespace as _capture_native
+_MATERIAL_NATIVE = _capture_native(globals())

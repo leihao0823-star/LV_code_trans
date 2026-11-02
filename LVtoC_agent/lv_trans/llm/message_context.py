@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from lv_trans.desktop_tools import tool_result_text
+from lv_trans.agent.intent import tool_result_text
 
 _DIGEST_INTERNAL_ID_RE = re.compile(
     r"\b(?:ter|reg|loopTunnel|ctl)_[A-Za-z0-9_]+\b"

@@ -1,0 +1,113 @@
+{
+  "protocol": "a16-browser-acceptance-v2",
+  "seed": 42,
+  "generator": "repeat ASCII def f_42 then exact-length comment/LF; v1",
+  "samples": [
+    {
+      "id": "preview-10000",
+      "bytes": 10000,
+      "sha256": "4a2e4420330f76c6143baf9fd702d78ab8425a325a334039c8ef6f5c5d2c1a21",
+      "language": "python"
+    },
+    {
+      "id": "preview-100000",
+      "bytes": 100000,
+      "sha256": "7d30fb8d57cdc1a5a7dbeca874e85aa7e37591592e45d6162eb5205a982c339d",
+      "language": "python"
+    },
+    {
+      "id": "preview-1000000",
+      "bytes": 1000000,
+      "sha256": "eb0c37a406f0d5797cb9e9e0af3a09fc937e7600d8e0166c24df8ea940921f9c",
+      "language": "python"
+    }
+  ],
+  "phases": [
+    "H0S1-reference",
+    "H1S1-current"
+  ],
+  "source_difference": [
+    "web/src/features/transcript/CodeBlock.tsx"
+  ],
+  "reference_codeblock_sha256": "72bfdea3bac3bddc320f03faed38b6d13d1d5dddaf42ee14fa5d67d9723ab2f3",
+  "current_codeblock_sha256": "7ddca6bcd8926ffcb2ce79748a5d59234e40a85721457dcf84bc3d7f15497191",
+  "common_settings": "current SettingsRoute/WorkspaceShell both phases; no separate settings runtime benefit",
+  "network": {
+    "latency_ms": 0,
+    "download_bps": -1,
+    "upload_bps": -1,
+    "packet_loss": 0,
+    "mode": "explicit unthrottled loopback, no network-speed gain claim"
+  },
+  "viewport": {
+    "width": 1280,
+    "height": 900,
+    "dpr": 1,
+    "theme": "light"
+  },
+  "cache_modes": [
+    "fresh-profile/cold-engine",
+    "fresh-profile/one10KB-preload/warm-engine"
+  ],
+  "concurrency": [
+    1,
+    3
+  ],
+  "concurrency_scope": "one actual App, one or three active synthetic conversations/streams; never three pages substituted for same-page concurrency",
+  "sample_protocol": {
+    "order": "repeat H0,H1,H1,H0 floor(n/2) times, then H0,H1 if n odd; exact list written before launches",
+    "warmups_per_phase": 5,
+    "readiness_samples_per_phase": 10,
+    "formal_tail_samples_per_phase": 50,
+    "p95": "sorted[ceil(0.95*n)-1]",
+    "cv_limit": 0.05,
+    "non_target_max_ratio": 1.05,
+    "target_gain_threshold": 0.1
+  },
+  "bounds": {
+    "total_runtime_seconds": 10800,
+    "round_seconds": 120,
+    "cleanup_grace_seconds": 90,
+    "noise_retest_max": 1
+  },
+  "status": "maintained replay fixture; execution requires a frozen accepted protocol and source/build binding",
+  "reference_source": {
+    "path": "tests/fixtures/workbench_browser/CodeBlock.reference.tsx",
+    "sha256": "72bfdea3bac3bddc320f03faed38b6d13d1d5dddaf42ee14fa5d67d9723ab2f3",
+    "original": "output/architecture-benchmark/a16a-01/before.zip:web/src/features/transcript/CodeBlock.tsx",
+    "interpretation": "H0S1 current App other inputs fixed; not historical complete App"
+  },
+  "generator_algorithm": {
+    "unit_ascii": "def f_42(x):\n    return x + 42\n",
+    "full_units": "n // len(unit)",
+    "remainder": "r=n%len(unit); r=0 -> empty; r=1 -> LF; r>=2 -> # + x*(r-2) + LF",
+    "sizes_are_decimal_bytes": true
+  },
+  "runtime_target_claim": "none; runtime indicators only non-regression. Original named asset targets remain frozen separately.",
+  "functional_profiles": [
+    {
+      "id": "desktop-light",
+      "width": 1280,
+      "height": 900,
+      "theme": "light"
+    },
+    {
+      "id": "desktop-dark",
+      "width": 1280,
+      "height": 900,
+      "theme": "dark"
+    },
+    {
+      "id": "narrow-light",
+      "width": 400,
+      "height": 700,
+      "theme": "light"
+    },
+    {
+      "id": "narrow-dark",
+      "width": 400,
+      "height": 700,
+      "theme": "dark"
+    }
+  ]
+}

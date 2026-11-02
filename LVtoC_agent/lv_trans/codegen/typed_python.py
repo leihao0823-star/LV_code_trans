@@ -111,6 +111,8 @@ class TypedPythonEmitter:
 
     def nodes(self, nodes, depth):
         for node in nodes:
+            before = len(self.lines)
+            operand = None
             attrs = node.attrs
             if attrs.get("disposition", {}).get("status") == "consumed":
                 if attrs.get("role") == "branch":
@@ -148,6 +150,8 @@ class TypedPythonEmitter:
             else:
                 operand = self.expr(value)
                 self.emit("{} = {}".format(self.define_name(attrs["target"]), operand), depth)
+            from ..ir.source_ledger import record_emission
+            record_emission(self, node, before, operand, "python")
 
     def loop(self, node, depth):
         attrs = node.attrs
@@ -185,6 +189,8 @@ class TypedPythonEmitter:
         self.emit('raise ValueError("Case selector has no supported frame")', depth + 1)
 
     def generate(self):
+        from ..ir.source_ledger import begin_emission, emission_receipt, record_python_outputs
+        begin_emission(self, "python")
         module = self.module
         fn = vi_to_function_name(Path(module.vi_path), TargetLanguage.PYTHON)
         adapter = module.interface_status == "declared" and not module.terminals and bool(module.panel_terminals)
@@ -214,7 +220,9 @@ class TypedPythonEmitter:
         else:
             self.nodes(module.body, 1)
             values = [self.expr(module.execution_outputs[item.name]) for item in outputs]
+            before = len(self.lines)
             self.emit("return " + (", ".join(values) if values else "None"), 1)
+            record_python_outputs(self, outputs, values, before)
         if adapter:
             self.emit("", 0)
             self.emit("def {}() -> None:".format(fn), 0)
@@ -233,4 +241,11 @@ class TypedPythonEmitter:
             *["from {} import {}".format(Path(item.source_file).stem, item.function_name) for item in self.prepared.subvis],
             "", helpers, "", *self.lines, "",
         ])
+        self.source_ledger_receipt = emission_receipt(self, source)
         return source, lowering
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

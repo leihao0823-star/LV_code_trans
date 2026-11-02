@@ -20,6 +20,16 @@ desktop-web = [
     "fastapi>=0.115,<0.116",
     "uvicorn>=0.33,<0.34",
 ]
+test = [
+    "pytest>=7",
+    "httpx>=0.27,<0.28",
+]
+build = [
+    "setuptools>=61",
+    "wheel>=0.37",
+]
+# Compose the declared groups rather than maintaining a second version list.
+dev = ["lv-trans[desktop-web,test,build]"]
 
 [project.scripts]
 lv-trans = "lv_trans.__main__:main"
@@ -37,3 +47,14 @@ include = ["lv_trans*"]
 # SPA 预构建产物（设计 §10.3）：scripts/sync_workbench_assets.py 从
 # web/dist-spa 同步；wheel/sdist 靠这两条 pattern 携带。
 "lv_trans.workbench" = ["webassets/*", "webassets/assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+addopts = ["--strict-markers"]
+markers = [
+    "unit: pure component verification; grants no external IO",
+    "contract: interface and policy contract verification; grants no external IO",
+    "integration: cooperating local components; no real environment qualification",
+    "requires_real_environment(*capabilities): real requirements; blocked before setup by local pytest",
+]

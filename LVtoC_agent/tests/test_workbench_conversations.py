@@ -329,3 +329,145 @@ def test_append_message_missing_conversation(repository):
             body={"content": "内容"},
         )
     assert error.value.code == WorkbenchErrorCode.conversation_not_found
+
+
+@pytest.mark.parametrize("count", [0, 199, 200, 201, 400, 1000])
+def test_fixed_history_prefix_keeps_every_boundary_row(repository, count):
+    conversation = repository.create()
+    for ordinal in range(count):
+        repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                                  kind=MessageKind.message, body={"content": str(ordinal)})
+    upper = repository.capture_history_ordinal(conversation.id)
+    assert upper == count
+    repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                              kind=MessageKind.message, body={"content": "after capture"})
+    records = []
+    after = 0
+    while True:
+        page = repository.list_messages(conversation.id, after_ordinal=after,
+                                        through_ordinal=upper)
+        records.extend(page)
+        if len(page) < 200:
+            break
+        after = page[-1].ordinal
+    assert [item.ordinal for item in records] == list(range(1, count + 1))
+    assert repository.capture_history_ordinal(conversation.id) == count + 1
+    assert repository.list_messages(conversation.id, after_ordinal=count)[0].payload["content"] == "after capture"
+
+
+def test_history_prefix_preserves_legacy_none_limit_and_soft_delete(repository):
+    conversation = repository.create()
+    for ordinal in range(3):
+        repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                                  kind=MessageKind.message, body={"content": str(ordinal)})
+    upper = repository.capture_history_ordinal(conversation.id)
+    assert repository.list_messages(conversation.id, after_ordinal=1, limit=1) == repository.list_messages(
+        conversation.id, after_ordinal=1, limit=1, through_ordinal=None)
+    assert [item.ordinal for item in repository.list_messages(conversation.id, limit=0)] == [1]
+    assert repository.list_messages(conversation.id, through_ordinal=0) == []
+    assert repository.capture_history_ordinal("missing") == 0
+    repository.delete(conversation.id, conversation.revision)
+    assert [item.ordinal for item in repository.list_messages(conversation.id, through_ordinal=upper)] == [1, 2, 3]
+    with pytest.raises(WorkbenchError):
+        repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                                  kind=MessageKind.message, body={"content": "deleted"})
+
+
+@pytest.mark.parametrize("mutation", ["update", "delete"])
+def test_history_prefix_does_not_claim_snapshot_for_unsupported_raw_sql(repository, store, mutation):
+    conversation = repository.create()
+    for ordinal in range(2):
+        repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                                  kind=MessageKind.message, body={"content": "original"})
+    upper = repository.capture_history_ordinal(conversation.id)
+    assert repository.list_messages(conversation.id, limit=1, through_ordinal=upper)[0].ordinal == 1
+    # These are deliberately outside the supported append-only repository API.
+    if mutation == "update":
+        store.transaction(lambda connection: connection.execute(
+            "UPDATE messages SET payload_json = ? WHERE conversation_id = ? AND ordinal = 2",
+            ('{"role":"user","content":"raw edit"}', conversation.id)))
+    else:
+        store.transaction(lambda connection: connection.execute(
+            "DELETE FROM messages WHERE conversation_id = ? AND ordinal = 2", (conversation.id,)))
+    remaining = repository.list_messages(conversation.id, after_ordinal=1, through_ordinal=upper)
+    assert [item.payload["content"] for item in remaining] == (["raw edit"] if mutation == "update" else [])
+
+
+@pytest.mark.parametrize("failure", ["capture_fetch", "page_fetch", "page_decode"])
+def test_history_read_failure_closes_cursor_and_releases_executor(store, monkeypatch, failure):
+    import lv_trans.workbench.conversations as module
+    repository = ConversationRepository(store)
+    conversation = repository.create()
+    repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                              kind=MessageKind.message, body={"content": "old"})
+    closed = []
+
+    class Cursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def fetchone(self):
+            if failure == "capture_fetch":
+                raise OSError("capture failed")
+            return self.cursor.fetchone()
+
+        def fetchall(self):
+            if failure == "page_fetch":
+                raise OSError("page failed")
+            return self.cursor.fetchall()
+
+        def close(self):
+            self.cursor.close()
+            closed.append(True)
+
+    class Connection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, *args):
+            return Cursor(self.connection.execute(*args))
+
+    class TrackingStore:
+        def execute(self, operation):
+            return store.execute(lambda connection: operation(Connection(connection)))
+
+    tracked = ConversationRepository(TrackingStore())
+    if failure == "page_decode":
+        def fail_decode(row):
+            raise ValueError("decode failed")
+        monkeypatch.setattr(module, "_row_to_message", fail_decode)
+    with pytest.raises((OSError, ValueError)):
+        if failure == "capture_fetch":
+            tracked.capture_history_ordinal(conversation.id)
+        else:
+            tracked.list_messages(conversation.id, through_ordinal=1)
+    assert closed == [True]
+    assert store.execute(lambda connection: (connection.in_transaction, connection.execute("SELECT 1").fetchone())) == (False, (1,))
+
+
+def test_history_prefix_close_between_pages_is_explicit(tmp_path):
+    workbench = WorkbenchStore(tmp_path / "prefix-close.db")
+    repository = ConversationRepository(workbench)
+    conversation = repository.create()
+    try:
+        upper = repository.capture_history_ordinal(conversation.id)
+        repository.list_messages(conversation.id, through_ordinal=upper)
+        workbench.close()
+        with pytest.raises(WorkbenchError) as error:
+            repository.list_messages(conversation.id, through_ordinal=upper)
+        assert error.value.code == WorkbenchErrorCode.store_closed
+        assert not workbench._executor._thread.is_alive()
+    finally:
+        workbench.close()
+
+
+
+def test_run_acceptance_appends_beyond_captured_history(repository, store):
+    conversation = repository.create()
+    repository.append_message(conversation.id, request_id="", role=MessageRole.user,
+                              kind=MessageKind.message, body={"content": "old"})
+    upper = repository.capture_history_ordinal(conversation.id)
+    RunRepository(store).create_run(CreateRunInput(conversation_id=conversation.id,
+        idempotency_key="new-run", request_digest="fixture"), user_text="accepted")
+    assert [m.payload["content"] for m in repository.list_messages(conversation.id, through_ordinal=upper)] == ["old"]
+    assert [m.payload["content"] for m in repository.list_messages(conversation.id)] == ["old", "accepted"]

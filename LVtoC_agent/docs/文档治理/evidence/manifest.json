@@ -1,0 +1,73 @@
+{
+  "files": [
+    {
+      "path": "docs/文档治理/evidence/smoke06-v2-analysis.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "4437889a5b5534bbfb721103937726d9e98b29a3e6378ba2d3a5ee6ff2a40af2",
+      "size": 8207
+    },
+    {
+      "path": "docs/文档治理/evidence/readiness01-v2-analysis.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "7fbbb570b2546558ebecb1478286c5aa923947fea6fcd10abbcf31b5e012146b",
+      "size": 21396
+    },
+    {
+      "path": "docs/文档治理/evidence/readiness-noise-retest01-v2-analysis.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "fb08bf9adf52b28efa99e0cbd84feb5dd5154595ba4862d1b95d75042594c926",
+      "size": 206
+    },
+    {
+      "path": "docs/文档治理/evidence/provenance.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "23f0bc56c12fa09b6f0d59fc2216bc6f1442a20898b444caf9bd645da4000bba",
+      "size": 1758
+    },
+    {
+      "path": "tests/fixtures/architecture_benchmark/manifest.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "961f200be6fef8343f9ed2567777fe1dc8e19ae8bf766b27c22202f26ca37fba",
+      "size": 4458
+    },
+    {
+      "path": "tests/fixtures/architecture_benchmark/replay_scenarios.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "624eefb8b36aa35d0a66ede9a358b9fbb2b99c05eb6a10df87a88fb2fd190e77",
+      "size": 1055
+    },
+    {
+      "path": "tests/fixtures/workbench_browser/manifest.json",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "d9c10163f694a3649bc50030981b3fcf92eadc160be58cde01cd5a80fc36bbbb",
+      "size": 3643
+    },
+    {
+      "path": "tests/fixtures/workbench_browser/CodeBlock.reference.tsx",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "72bfdea3bac3bddc320f03faed38b6d13d1d5dddaf42ee14fa5d67d9723ab2f3",
+      "size": 3688
+    },
+    {
+      "original_path": "scripts/run_architecture_benchmark.py",
+      "path": "docs/文档治理/evidence/run_architecture_benchmark-f1e68b6c12.py.txt",
+      "scope": "Exact frozen original public harness data; current script evolves separately. Not executed by analysis replay.",
+      "sha256": "f1e68b6c12dfbddbb975314843a774053c555d7aaf682ef71a160007caed4313",
+      "size": 47328
+    },
+    {
+      "path": "scripts/run_workbench_browser.py",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "9210d90eb6a0fff43b54723678efafdf09b55fc53a56d9b84c19e8f5c6597963",
+      "size": 72411
+    },
+    {
+      "path": "web/scripts/browser-driver.mjs",
+      "scope": "public fixed fixture/harness or exact historical aggregate; no measurement launched",
+      "sha256": "483eea29acc39a889b791295675e680c2d9cbc7db198c7a2373130fc5e16987a",
+      "size": 50749
+    }
+  ],
+  "replay_kind": "historical analysis consistency, not measurement reproduction",
+  "schema": 1
+}

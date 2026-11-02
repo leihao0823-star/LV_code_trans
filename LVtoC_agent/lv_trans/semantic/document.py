@@ -65,6 +65,7 @@ def build_semantic_document(
     *,
     ai_fn: AiSemanticFn | None = None,
     use_ai_if_configured: bool = False,
+    facts_access=None,
 ) -> SemanticDocument:
     """
     Rule Frontend + optional AI Semantic Frontend → merged semantic document.
@@ -77,7 +78,8 @@ def build_semantic_document(
     use_ai=False 会被 ai_config.json 静默推翻并触发真实网络调用。
     仅独立脚本明确想"有配置就用AI"时才传 True。
     """
-    rule_result = analyze_rules(internal)
+    rule_result = (analyze_rules(internal) if facts_access is None
+                   else facts_access.semantic_rules(internal, analyze_rules))
     sources = ["rule_frontend"] if (rule_result.bindings or rule_result.domain_terms or rule_result.vi_mode_hint) else []
     bindings = list(rule_result.bindings)
     contribution = SemanticContribution(outcome="disabled")
@@ -167,3 +169,18 @@ def _aggregate_confidence(bindings: list[SemanticBinding]) -> float:
 def noop_ai_frontend(_internal: InternalFormat) -> list[SemanticBinding]:
     """Placeholder — wire to Cursor/LLM API here."""
     return []
+
+
+_NATIVE_BUILD_SEMANTIC_DOCUMENT = build_semantic_document
+_NATIVE_BUILD_SEMANTIC_DOCUMENT_CODE = build_semantic_document.__code__
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "build_semantic_document": build_semantic_document,
+    "SemanticDocument": SemanticDocument,
+    "SemanticContribution": SemanticContribution,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]

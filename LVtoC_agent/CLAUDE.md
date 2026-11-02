@@ -7,9 +7,11 @@
 [当前项目代码说明](docs/项目架构文档/当前项目代码说明.md)。代码修改后同步架构文档，
 文档修改后按批次登记[项目更新文档](docs/项目更新文档.md)；提交准备时优先阅读该记录。
 
-- 源码分析/修改：使用[架构工作流](../.claude/skills/project-architecture-workflow/SKILL.md)。
-- 提交准备：使用[提交准备工作流](../.claude/skills/prepare-project-commit/SKILL.md)；未获明确授权不 commit/push。
+- 源码分析/修改：使用[架构工作流](docs/文档治理/skills/project-architecture-workflow/SKILL.md)。
+- 提交准备：使用[提交准备工作流](docs/文档治理/skills/prepare-project-commit/SKILL.md)；未获明确授权不 commit/push。
 
 具体一致性、测试和临时文件规则以 [AGENTS.md](AGENTS.md) 为单一规范来源。
 不得用 shell、委派或历史 loop 指令绕过流程与权限拒绝。当前没有自动检查 Hook，
 不能宣称 Skills 已实现工具级强制拦截；未被客户端发现时直接阅读对应 Skill 执行步骤。
+
+便携阅读导航使用上述现行项目Skill副本；已核对与原生Skill正文一致，仅相对导航基址不同。原生Skill源位于Git根的 .claude/skills/project-architecture-workflow/SKILL.md 与 .claude/skills/prepare-project-commit/SKILL.md，客户端按其实际配置加载。此导航不创建Hook或更改授权。

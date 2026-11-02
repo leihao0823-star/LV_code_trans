@@ -15,7 +15,7 @@
 <h1>VI 可重入审计工具设计说明</h1>
 <div class="meta">Windows · LabVIEW 2020 · 纯 COM 元数据 · 只读扫描 · Excel + JSON</div>
 <p>本文件定义待开发工具的功能边界、数据契约和报告含义；不是已实现功能说明，也不是 VI 自动修改指南。</p>
-<div class="scope"><strong>2026-09-21 首轮实施已交付：</strong>纯 COM 元数据审计、Excel/JSON 报告、CLI/图形入口与 x86 onedir exe 已实现；离线测试 38 例全绿，x64 与 exe 两轮实机只读冒烟通过。Shared Clone 真实样本、干净环境冒烟与 x64 构建仍待验证，详见配套文档 8.1 实施记录：<a href="可重入审计工具开发交接.html">开发交接与验收清单</a>。</div>
+<div class="scope"><strong>2026-09-21 首轮实施已交付：</strong>纯 COM 元数据审计、Excel/JSON 报告、CLI/图形入口与 x86 onedir exe 已实现；离线测试 38 例全绿，x64 与 exe 两轮实机只读冒烟通过。Shared Clone 真实样本、干净环境冒烟与 x64 构建仍待验证，详见配套文档 8.1 实施记录：<a href="项目更新文档.md#history">开发交接与验收清单</a>。</div>
 </header>
 <nav aria-label="文档目录"><a href="#scope">目标与边界</a><a href="#rules">COM 判定</a><a href="#graph">扫描语义</a><a href="#architecture">架构</a><a href="#excel">Excel 契约</a><a href="#runtime">运行与交付</a><a href="#evidence">已有证据</a><a href="#limits">风险与后续</a></nav>
 
@@ -238,5 +238,6 @@ unscanned_paths: [...]</code></pre>
 <li><strong>状态收窄另立版本：</strong>若需回答“哪些 VI 真正需要实例隔离”，应另行设计 LabVIEW Scripting 或经验证的状态提取；不把引擎或许可证机制悄悄加回 v1。</li>
 </ul>
 </section>
-<footer>设计基线 v0.2 · 当前阶段：首轮实施已交付（2026-09-21） · 配套 <a href="可重入审计工具开发交接.html">开发交接与验收清单</a>（含 8.1 实施记录与未解决问题）。</footer>
+<section id="handoff-consolidated"><h2>维护交接合并（2026-10-29）</h2><p>旧开发交接的接口草案、实施流水和测试结果已转入changelog及恢复归档。只读审计不运行或保存目标VI，候选不等于必须修改。核心NI库可作判定触发源但不进候选表；多态外壳自身UNKNOWN不作执行模式缺口，实例未解析或探测失败仍报告。目录根与单入口范围不同，packed库、动态调用和外部共享状态不推断完整。</p><p>软超时不证明底层COM已停止，取消清理须遵守owner与存活状态。现行CLI/GUI入口、Python3.8兼容修复、依赖组以当前架构说明及pyproject为准；位数匹配、干净安装、实机模式分别取证，不依目录名猜位数。旧构建建议与重试次数不授予新运行或系统权限。</p><p><a href="项目更新文档.md#history">历史变更和验证限制</a>；<a href="归档/本轮清理索引.json">原件恢复索引</a>。</p></section>
+<footer>设计基线 v0.2 · 当前阶段：首轮实施已交付（2026-09-21） · 配套 <a href="项目更新文档.md#history">开发交接与验收清单</a>（含 8.1 实施记录与未解决问题）。</footer>
 </main>

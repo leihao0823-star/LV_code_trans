@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from enum import Enum
 from pathlib import Path
 
 from .client import (
@@ -12,14 +11,13 @@ from .client import (
     OperationCanceledError,
     ViAdvisorClient,
     ViAdvisorError,
+    default_vi_advisor_client,
 )
 from .extract_guard import check_after_extract, check_before_extract
 from ..common.exceptions import ExtractError
 
 
-class TargetLanguage(str, Enum):
-    PYTHON = "python"
-    C = "c"
+from ..contracts.targets import TargetLanguage
 
 
 @dataclass
@@ -57,7 +55,7 @@ class LvTransAgent:
     """
 
     def __init__(self, client: ViAdvisorClient | None = None):
-        self.client = client or ViAdvisorClient()
+        self.client = client if client is not None else default_vi_advisor_client()
 
     def extract(self, task: ConversionTask) -> ConversionResult:
         vi_path = task.vi_path.resolve()

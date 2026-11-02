@@ -11,9 +11,11 @@ import threading
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..application.context import AdmissionRejected, ExecutionContext
+from ..application.ports import ExecutionContextConsumer
 from .conversations import MAX_LIST_LIMIT
 from .errors import WorkbenchError, WorkbenchErrorCode
-from .models import MessageRecord, new_id
+from .models import new_id
 from .quotes import resolve_message_quote
 
 
@@ -29,6 +31,57 @@ def explicit_request_digest(text: str, config: Dict[str, Any],
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+class _PagedHistoryInput(ExecutionContextConsumer):
+    """Freeze the v2 prefix before acceptance; project in the accepted scope."""
+
+    def __init__(self, repository: Any, conversation_id: str, text: str,
+                 quoted_message: Optional[Dict[str, Any]]) -> None:
+        self._repository = repository
+        self._conversation_id = conversation_id
+        self._text = text
+        self._through = repository.capture_history_ordinal(conversation_id)
+        self._quote = deepcopy(quoted_message)
+        self._context: Optional[ExecutionContext] = None
+        self._consumed = False
+
+    def bind_execution_context(self, context: ExecutionContext) -> None:
+        if not isinstance(context, ExecutionContext) or self._context is not None:
+            raise ValueError("History input requires one request context")
+        self._context = context
+
+    def __iter__(self):
+        from .service import _project_model_request_pages
+
+        if self._context is None or self._consumed:
+            raise ValueError("History input is unbound or already consumed")
+        self._consumed = True
+        scope = self._context.scope
+        epoch = scope.epoch()
+
+        def check() -> None:
+            if not scope.accepts(epoch):
+                raise AdmissionRejected("History projection scope ended")
+
+        def history_pages():
+            after = 0
+            while True:
+                check()
+                page = self._repository.list_messages(
+                    self._conversation_id, after_ordinal=after, through_ordinal=self._through)
+                check()
+                yield page
+                if len(page) < MAX_LIST_LIMIT:
+                    break
+                after = page[-1].ordinal
+                del page
+
+        # The repository owns its existing executor/connection. This consumer
+        # opens no physical reader and must not charge a fictitious RESOURCE.
+        messages = _project_model_request_pages(history_pages(), self._text, self._quote)
+        check()
+        return iter(messages)
+
+
 class RunApplicationService:
     def __init__(self, service: Any) -> None:
         self._service = service
@@ -41,8 +94,6 @@ class RunApplicationService:
                messages: Optional[List[Dict[str, Any]]] = None,
                skill_ids: Sequence[str] = (), attachment_grant_ids: Sequence[str] = (),
                target_grant_id: Optional[str] = None, quote_message_id: Optional[str] = None):
-        from .service import project_model_request
-
         if not isinstance(text, str):
             raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "消息正文必须是字符串")
         if not isinstance(skill_ids, (list, tuple)) or any(not isinstance(item, str) for item in skill_ids):
@@ -75,7 +126,7 @@ class RunApplicationService:
                 if existing.request_digest != digest:
                     raise WorkbenchError(WorkbenchErrorCode.idempotency_conflict, "幂等键已用于不同请求内容")
                 return existing
-            quote = resolve_message_quote(service.conversations, conversation_id, quote_message_id)
+            quote = resolve_message_quote(service, conversation_id, quote_message_id)
             if quote is not None and messages is not None:
                 messages = deepcopy(messages)
                 current_user = next((item for item in reversed(messages) if item.get("role") == "user"), None)
@@ -100,15 +151,11 @@ class RunApplicationService:
                 if field in explicit:
                     summary[field] = explicit[field]
             if messages is None:
-                records: List[MessageRecord] = []
-                after = 0
-                while True:
-                    page = service.conversations.list_messages(conversation_id, after_ordinal=after)
-                    records.extend(page)
-                    if len(page) < MAX_LIST_LIMIT:
-                        break
-                    after = page[-1].ordinal
-                messages = project_model_request(records, submitted_text, quote)
+                from .history_index_candidate import CandidateHistoryInput, CandidateHistoryStore
+                if type(getattr(service, "_store", None)) is CandidateHistoryStore:
+                    messages = CandidateHistoryInput(service._store, conversation_id, submitted_text, quote)
+                else:
+                    messages = _PagedHistoryInput(service.conversations, conversation_id, submitted_text, quote)
             elif quote is not None:
                 current_user["content"] = submitted_text
             return service.engine.submit(

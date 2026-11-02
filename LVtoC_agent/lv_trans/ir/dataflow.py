@@ -285,6 +285,12 @@ class _Lowerer:
                         "c_abi": C_VALUE_ABI if any(item.lv_type.kind in
                             (LvTypeKind.ARRAY, LvTypeKind.TIMESTAMP, LvTypeKind.WAVEFORM)
                             for item in signature.params + signature.returns) else "legacy-scalar-v1"}
+                    from ..registry.hashing import canonical_path_key
+                    exact = [record for path, record in getattr(self.sdk, "converted_functions", {}).items()
+                             if canonical_path_key(path) == canonical_path_key(attrs["subvi_path"])]
+                    if (len(exact) == 1 and isinstance(exact[0], dict)
+                            and isinstance(exact[0].get("c_call_contract"), dict)):
+                        attrs["c_call_contract"] = deepcopy(exact[0]["c_call_contract"])
                     for target, returned in zip(targets, returns):
                         self.bind(target, expression("symbol", returned.lv_type, name=target))
                     attrs["disposition"] = {"status": "lowered", "reason": "typed SubVI ABI projection"}
@@ -478,3 +484,8 @@ def lower_module_dataflow(module: IrModule, sdk=None) -> IrModule:
         _consume_unused_aliases(module)
     module.ir_version = max(module.ir_version, 6)
     return module
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

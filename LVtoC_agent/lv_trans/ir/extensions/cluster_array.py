@@ -33,3 +33,8 @@ def _tag_node(node: TypedIrNode) -> None:
         node.attrs["codegen_hint"] = "list"  # vector in C
     elif re.search(r"viarray\.index_array\b|index\s*array\b|array\s*subset|auto\s*index", line, re.I):
         node.kind = IrNodeKind.ARRAY_INDEX
+
+
+from ...common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

@@ -1,8 +1,7 @@
 /** Input presentation; the memory controller owns draft PATCH and run submission lifetimes. */
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, ArrowUp, Square, SquareSlash, FolderOpen, File, BookOpen, SlidersHorizontal, Zap, WandSparkles } from "lucide-react";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, ArrowUp, Square, SquareSlash, FolderOpen, File, BookOpen, SlidersHorizontal, Zap } from "lucide-react";
 import { Popover } from "../../components/Popover";
-import { SkillControls } from "./SkillControls";
 import { ModeControls } from "./ModeControls";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CompositionEvent, type KeyboardEvent, type JSX } from "react";
 import { Button } from "../../components/Button";
@@ -11,7 +10,8 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import type { ConversationDetailDto, ForceChallengeResponse } from "../../contracts/api";
 import { api } from "../../transport/client";
 import { errorMessage } from "../../transport/errors";
-import { composerController, useComposerStore } from "./ComposerController";
+import { cancellationFeedback, composerController, useComposerStore } from "./ComposerController";
+import { useRunsStore } from "../../stores/runs";
 import { MessageQuote } from "../transcript/MessageQuote";
 
 interface ComposerProps {
@@ -34,6 +34,12 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
   const entry = useComposerStore((state) => state.entries[id]);
   const text = entry?.text ?? conversation.draft_text;
   const attachments = entry?.attachments ?? [];
+  const cancelAttempt = activeRequestId ? entry?.cancellations[activeRequestId] : undefined;
+  const cancelProjection = useRunsStore((state) => {
+    const tail = activeRequestId ? state.tails[activeRequestId] : undefined;
+    return tail?.conversationId === id ? tail.projection : undefined;
+  });
+  const cancellation = cancelAttempt ? cancellationFeedback(cancelAttempt, cancelProjection) : undefined;
   const pending = entry?.submission?.status === "submitting" || entry?.submission?.status === "uncertain";
   const [modelBusy, setModelBusy] = useState(false);
   const [policyBusy, setPolicyBusy] = useState(false);
@@ -44,13 +50,12 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
   const actionAnchor = useRef<HTMLButtonElement>(null);
   const modelAnchor = useRef<HTMLButtonElement>(null);
   const modeAnchor = useRef<HTMLButtonElement>(null);
-  const skillAnchor = useRef<HTMLButtonElement>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [actionSearch, setActionSearch] = useState("");
-  const skills = useQuery({ queryKey: ["skills"], queryFn: ({ signal }) => api.listSkills(signal) });
+  const skillIds = entry?.skillIds ?? [];
+  const skills = useQuery({ queryKey: ["skills"], queryFn: ({ signal }) => api.listSkills(signal), enabled: skillIds.length > 0 });
   const capabilities = useQuery({ queryKey: ["capabilities"], queryFn: ({ signal }) => api.capabilities(signal), retry: false });
   const forceAvailable = capabilities.isSuccess && capabilities.data.features.force_cancel === true;
-  const skillIds = entry?.skillIds ?? [];
   const skillTitle = (skillId: string) => skills.data?.skills.find((skill) => skill.id === skillId)?.title ?? skillId;
   const [challenge, setChallenge] = useState<LocalChallenge | null>(null);
   const [scope, setScope] = useState({ id, requestId: activeRequestId, token: Symbol() });
@@ -119,10 +124,6 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
     return () => { window.clearTimeout(timer); };
   }, [challenge]);
 
-  const cancel = useMutation({
-    mutationFn: ({ conversationId, requestId }: { conversationId: string; requestId: string }) =>
-      api.cancelRun(conversationId, requestId),
-  });
   const submit = useCallback(() => {
     if (busy || modelBusy || policyBusy || settingsPending || policyPending || pending || entry?.picking) return;
     void composerController.submit(id, () => {
@@ -169,14 +170,13 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
   }, [currentChallenge, forceBusy, forceAvailable, setChallenge]);
   const quickActions = [
     { title: "添加附件", Icon: Plus, target: "attachment", disabled: busy || pending || !!entry?.picking },
-    { title: "选择本轮技能", Icon: WandSparkles, target: "skill", disabled: false },
     { title: "模型与推理强度", Icon: SlidersHorizontal, target: "model", disabled: settingsPending },
     { title: "执行模式", Icon: Zap, target: "mode", disabled: policyPending },
   ];
 
   return (
     <div className="wb-composer" data-busy={busy || pending}>
-      {(entry?.conflict || entry?.saveError || busy || entry?.submission?.status === "uncertain" || entry?.submission?.status === "failed" || entry?.pickerError || forceError) && <div className="wb-composer-notices">
+      {(entry?.conflict || entry?.saveError || busy || entry?.submission?.status === "uncertain" || entry?.submission?.status === "failed" || entry?.pickerError || forceError || cancellation) && <div className="wb-composer-notices">
         {entry?.conflict && <div role="status">
           <p className="wb-error-text">草稿已在其他窗口更新；本地输入已保留。刷新后请选择重新应用或放弃，继续编辑不会覆盖远端草稿。</p>
           <Button variant="ghost" onClick={() => { void composerController.refreshConflict(id); }}>刷新远端草稿</Button>
@@ -201,6 +201,11 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
         {entry?.submission?.status === "failed" && <p className="wb-error-text" role="alert">发送失败：{entry.submission.error}；如有附件，请重新选择后发送。</p>}
         {entry?.pickerError && <p className="wb-error-text" role="alert">选择文件失败：{entry.pickerError}</p>}
         {forceError && <p className="wb-error-text" role="alert">停止失败：{forceError}</p>}
+        {cancellation && <div role={cancellation.status === "uncertain" || cancellation.status === "failed" ? "alert" : "status"}>
+          <p>{cancellation.message}</p>
+          {cancellation.status !== "submitting" && <Button variant="ghost" busy={cancellation.checking}
+            onClick={() => { if (activeRequestId) void composerController.checkCancellation(id, activeRequestId); }}>检查取消状态</Button>}
+        </div>}
       </div>}
       {(attachments.length > 0 || skillIds.length > 0) && <div className="wb-composer-chips" aria-label="附件与技能">
         {attachments.map((chip) => <span key={chip.grant_id} className="wb-chip">
@@ -222,13 +227,13 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
             disabled={busy || pending || !!entry?.picking} onClick={() => setAttachmentsOpen(true)}><Plus size={16} aria-hidden /><span>附件</span></button>
           <button type="button" className="wb-composer-summary wb-composer-icon" ref={actionAnchor} aria-label="快捷操作" title="快捷操作" aria-haspopup="dialog" aria-expanded={actionsOpen}
             onClick={() => { setActionSearch(""); setActionsOpen(true); }}><SquareSlash size={16} aria-hidden /></button>
-          <SkillControls conversationId={id} triggerRef={skillAnchor} />
           <ModelControls busy={busy || pending} onBusy={setModelBusy} triggerRef={modelAnchor} />
         </div>
         <div className="wb-composer-send">
         <ModeControls key={id} conversation={conversation} busy={busy || pending} onBusy={setPolicyBusy} triggerRef={modeAnchor} />
         {busy ? <>
-          <Button variant="secondary" onClick={() => { if (activeRequestId) cancel.mutate({ conversationId: id, requestId: activeRequestId }); }} busy={cancel.isPending}>
+          <Button variant="secondary" onClick={() => { if (activeRequestId) void composerController.requestCancel(id, activeRequestId); }}
+            busy={cancellation?.status === "submitting"} disabled={!activeRequestId || !!cancellation}>
             <Square size={14} aria-hidden />取消
           </Button>
           <Button variant="danger" onClick={onForceChallenge} disabled={!forceAvailable || !cancelRequested || forceBusy}>强制停止</Button>
@@ -241,7 +246,7 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
         <div className="wb-quick-actions">{quickActions.filter((action) => action.title.includes(actionSearch)).map(({ title, Icon, target, disabled }) =>
           <Button key={title} variant="ghost" disabled={disabled} onClick={() => {
             setActionsOpen(false);
-            const trigger = target === "attachment" ? attachmentAnchor : target === "skill" ? skillAnchor : target === "model" ? modelAnchor : modeAnchor;
+            const trigger = target === "attachment" ? attachmentAnchor : target === "model" ? modelAnchor : modeAnchor;
             trigger.current?.click();
           }}><Icon size={16} aria-hidden />{title}</Button>)}</div>
         {quickActions.every((action) => !action.title.includes(actionSearch)) && <p role="status" className="wb-hint">没有匹配的操作。</p>}
@@ -252,7 +257,7 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
         <Button variant="ghost" disabled={busy || pending || !!entry?.picking} onClick={() => { setAttachmentsOpen(false); if (mountRef.current) void composerController.pick(id, mountRef.current, "folder"); }} aria-label="选择文件夹"><FolderOpen size={16} aria-hidden />选择 VI 文件夹</Button>
       </Popover>
       <ConfirmDialog open={currentChallenge !== null} title="强制停止运行"
-        body={currentChallenge ? `以下进行中的工作将被立即中断且无法恢复：${currentChallenge.response.impact.join("；")}` : ""}
+        body={currentChallenge ? `以下进行中的工作将被立即中断且无法恢复：${currentChallenge.response.impact}` : ""}
         confirmLabel="强制停止" danger busy={forceBusy} onConfirm={onForceConfirm} onCancel={() => { setChallenge(null); }} />
     </div>
   );

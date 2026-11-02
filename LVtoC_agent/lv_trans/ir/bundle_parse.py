@@ -121,3 +121,8 @@ def _read_value(s: str, start: int) -> tuple[str, int]:
             return s[start:i].strip(), i
         i += 1
     return s[start:].strip(), len(s)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

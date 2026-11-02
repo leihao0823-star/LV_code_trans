@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import queue
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .errors import WorkbenchError, WorkbenchErrorCode
 from .events import EventEnvelope, EventSubscription, EventType, replay_events
@@ -86,6 +86,7 @@ class RunStreamSession:
         snapshot: Dict[str, Any],
         start_cursor: int,
         terminal: bool,
+        unsubscribe: Optional[Callable[[EventSubscription], None]] = None,
     ) -> None:
         self.conversation_id = conversation_id
         self.request_id = request_id
@@ -96,6 +97,7 @@ class RunStreamSession:
         self._done = terminal and not replay
         self._closed_by_us = False
         self._complete_emitted = False
+        self._unsubscribe = unsubscribe
 
     # -- 初始帧 ------------------------------------------------------------------
 
@@ -154,7 +156,10 @@ class RunStreamSession:
         """断线/结束只撤销 subscriber；run 继续执行并存档（§7.4 规则 7）。"""
 
         self._closed_by_us = True
-        self._subscription.closed.set()
+        if self._unsubscribe is not None:
+            self._unsubscribe(self._subscription)
+        else:
+            self._subscription.closed.set()
 
     @property
     def watermark(self) -> int:
@@ -212,37 +217,40 @@ class RunStreamCoordinator:
             )
         # 先订阅、后读 high-water：见模块 docstring 的顺序论证。
         subscription = self._hub.subscribe(maxsize=maxsize)
-        fresh = self._runs.get_run(request_id)
-        if fresh is None:  # pragma: no cover - 删除竞争路径，防御性处理
-            self._hub.unsubscribe(subscription)
-            raise WorkbenchError(
-                WorkbenchErrorCode.run_not_found, "run 不存在"
+        try:
+            fresh = self._runs.get_run(request_id)
+            if fresh is None:  # pragma: no cover - 删除竞争路径，防御性处理
+                raise WorkbenchError(
+                    WorkbenchErrorCode.run_not_found, "run 不存在"
+                )
+            high_water = fresh.last_sequence
+            if cursor is not None and cursor > high_water:
+                raise WorkbenchError(
+                    WorkbenchErrorCode.cursor_invalid,
+                    "cursor 超前于已提交事件，请用 fresh snapshot 重连",
+                    details={"cursor": cursor, "high_water": high_water},
+                )
+            start = high_water if cursor is None else max(cursor, 0)
+            if start == high_water:
+                snapshot = dict(fresh.projection)
+                replay: List[EventEnvelope] = []
+            else:
+                envelopes = self._runs.load_events(request_id, after_sequence=0)
+                upto = [item for item in envelopes if item.sequence <= start]
+                beyond = [item for item in envelopes if item.sequence > start]
+                snapshot = replay_events(upto)
+                replay = beyond
+            terminal = fresh.status in {status.value for status in TERMINAL_RUN_STATUSES}
+            return RunStreamSession(
+                conversation_id=conversation_id,
+                request_id=request_id,
+                subscription=subscription,
+                unsubscribe=self._hub.unsubscribe,
+                replay=replay,
+                snapshot=snapshot,
+                start_cursor=start,
+                terminal=terminal,
             )
-        high_water = fresh.last_sequence
-        if cursor is not None and cursor > high_water:
+        except BaseException:
             self._hub.unsubscribe(subscription)
-            raise WorkbenchError(
-                WorkbenchErrorCode.cursor_invalid,
-                "cursor 超前于已提交事件，请用 fresh snapshot 重连",
-                details={"cursor": cursor, "high_water": high_water},
-            )
-        start = high_water if cursor is None else max(cursor, 0)
-        if start == high_water:
-            snapshot = dict(fresh.projection)
-            replay: List[EventEnvelope] = []
-        else:
-            envelopes = self._runs.load_events(request_id, after_sequence=0)
-            upto = [item for item in envelopes if item.sequence <= start]
-            beyond = [item for item in envelopes if item.sequence > start]
-            snapshot = replay_events(upto)
-            replay = beyond
-        terminal = fresh.status in {status.value for status in TERMINAL_RUN_STATUSES}
-        return RunStreamSession(
-            conversation_id=conversation_id,
-            request_id=request_id,
-            subscription=subscription,
-            replay=replay,
-            snapshot=snapshot,
-            start_cursor=start,
-            terminal=terminal,
-        )
+            raise

@@ -4,8 +4,8 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { MessageSquarePlus, PanelLeftClose, Settings, Trash2, MoreHorizontal } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Plus, MessageSquare, PanelLeftClose, Settings, Trash2, MoreHorizontal, Search, X, Folder, FolderPlus, SquarePen, ChevronDown } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { useConversations } from "../../app/queries";
 import { composerController } from "../composer/ComposerController";
 import { Button } from "../../components/Button";
@@ -13,7 +13,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Dialog } from "../../components/Dialog";
 import { ContextMenu, type MenuPosition } from "../../components/ContextMenu";
 import { errorMessage } from "../../transport/errors";
-import type { ConversationSummaryDto } from "../../contracts/api";
+import type { ConversationSummaryDto, PickerResult } from "../../contracts/api";
 import { isTerminalRunStatus } from "../../contracts/events";
 import { api } from "../../transport/client";
 import { useRunsStore } from "../../stores/runs";
@@ -23,6 +23,20 @@ import type { JSX } from "react";
 interface SidebarProps {
   onClose?: () => void;
   onNavigate?: () => void;
+}
+
+interface WorkspaceProject { name: string; folder: string; conversationId: string }
+const PROJECTS_KEY = "lv-agent-workspace-projects-v1";
+const PROJECT_TITLE_PREFIX = "项目 · ";
+
+function readProjects(): WorkspaceProject[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is WorkspaceProject =>
+      typeof item === "object" && item !== null && typeof item.name === "string" &&
+      typeof item.folder === "string" && typeof item.conversationId === "string");
+  } catch { return []; }
 }
 
 export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
@@ -36,6 +50,19 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   const [menu, setMenu] = useState<{ item: ConversationSummaryDto; position: MenuPosition } | null>(null);
   const [renaming, setRenaming] = useState<ConversationSummaryDto | null>(null);
   const [title, setTitle] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState("");
+  const [projectFolder, setProjectFolder] = useState<{ conversation: ConversationSummaryDto; grant: PickerResult } | null>(null);
+  const [projects, setProjects] = useState(readProjects);
+  const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [recentExpanded, setRecentExpanded] = useState(true);
+  const saveProjects = (next: WorkspaceProject[]): void => {
+    setProjects(next);
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(next)); } catch { /* Keep this session usable. */ }
+  };
   const rename = useMutation({
     mutationFn: async (item: ConversationSummaryDto) => {
       // List revisions may lag behind the composer's draft writes.
@@ -53,11 +80,17 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
 
   const conversations = useConversations();
   const [filter, setFilter] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const items = useMemo(() => {
     const byId = new Map<string, ConversationSummaryDto>();
     for (const page of conversations.data?.pages ?? []) for (const item of page.items) byId.set(item.id, item);
     return [...byId.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id));
   }, [conversations.data]);
+  const visibleProjects = [
+    ...projects,
+    ...items.filter((item) => item.title.startsWith(PROJECT_TITLE_PREFIX) && !projects.some((project) => project.conversationId === item.id))
+      .map((item) => ({ name: item.title.slice(PROJECT_TITLE_PREFIX.length), folder: "", conversationId: item.id })),
+  ];
   const filtered = items.filter((item) => item.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
 
   const create = useMutation({
@@ -77,6 +110,9 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
       return api.deleteConversation(item.id, current.revision);
     },
     onSuccess: (_result, item) => {
+      if (projects.some((project) => project.conversationId === item.id)) {
+        saveProjects(projects.filter((project) => project.conversationId !== item.id));
+      }
       setPendingDelete(null);
       const runIds = new Set(Object.values(useRunsStore.getState().tails)
         .filter((tail) => tail.conversationId === item.id).map((tail) => tail.requestId));
@@ -101,38 +137,109 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
     },
   });
 
+  const discardProjectFolder = async (): Promise<void> => {
+    if (projectFolder === null) return;
+    const current = await api.getConversation(projectFolder.conversation.id);
+    await api.deleteConversation(current.id, current.revision);
+    setProjectFolder(null);
+    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+  };
+
+  const closeProject = async (): Promise<void> => {
+    if (projectBusy) return;
+    setProjectBusy(true); setProjectError("");
+    try {
+      await discardProjectFolder();
+      setProjectOpen(false);
+    } catch (error) {
+      setProjectError(`无法取消项目：${errorMessage(error)}`);
+    } finally { setProjectBusy(false); }
+  };
+
+  const pickProjectFolder = async (): Promise<void> => {
+    const name = projectName.trim();
+    if (projectBusy || projectFolder !== null) return;
+    setProjectBusy(true); setProjectError("");
+    let created: ConversationSummaryDto | undefined;
+    try {
+      created = await api.createConversation({ title: `${PROJECT_TITLE_PREFIX}${name || "未命名项目"}` });
+      const grant = await api.requestPicker({ kind: "folder", purpose: "composer-attachment", conversation_id: created.id });
+      setProjectFolder({ conversation: created, grant });
+    } catch (error) {
+      if (created) {
+        try {
+          const current = await api.getConversation(created.id);
+          await api.deleteConversation(created.id, current.revision);
+        } catch { /* The empty conversation remains recoverable in Recent. */ }
+      }
+      setProjectError(`文件夹未添加：${errorMessage(error)}`);
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    } finally { setProjectBusy(false); }
+  };
+
+  const createProject = async (): Promise<void> => {
+    const name = projectName.trim();
+    const selected = projectFolder;
+    if (!name || projectBusy) return;
+    if (selected === null) { setProjectError("请先添加源文件夹"); return; }
+    setProjectBusy(true); setProjectError("");
+    try {
+      let detail = await api.getConversation(selected.conversation.id);
+      if (detail.title !== `${PROJECT_TITLE_PREFIX}${name}`) {
+        await api.renameConversation(detail.id, { title: `${PROJECT_TITLE_PREFIX}${name}`, expected_revision: detail.revision });
+        detail = await api.getConversation(detail.id);
+      }
+      composerController.hydrate(detail);
+      composerController.addAttachment(detail.id, selected.grant);
+      saveProjects([...projects, { name, folder: selected.grant.display_name, conversationId: detail.id }]);
+      selectConversation(detail.id);
+      setPage("workspace");
+      setProjectFolder(null);
+      setProjectOpen(false);
+      onNavigate?.();
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    } catch (error) {
+      setProjectError(`项目未创建：${errorMessage(error)}`);
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    } finally { setProjectBusy(false); }
+  };
+
   return (
-    <aside className="wb-sidebar" aria-label="会话列表">
+    <aside className="wb-sidebar" aria-label="工作区导航">
       <div className="wb-sidebar-head">
-        <Button
-          variant="primary"
-          busy={create.isPending}
-          disabled={settingsGuard}
-          title={settingsGuard ? "请先保存设置，或返回工作区并确认放弃修改" : undefined}
-          onClick={() => {
-            if (!settingsGuard) create.mutate();
-          }}
-        >
-          <MessageSquarePlus size={14} aria-hidden />
-          新对话
-        </Button>
+        <span className="wb-sidebar-heading">工作区</span>
+        <button type="button" className="wb-sidebar-heading-action" aria-label="搜索会话" aria-expanded={searchOpen}
+          onClick={() => { setSearchOpen(!searchOpen); if (!searchOpen) window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={13} aria-hidden /></button>
         {onClose !== undefined && (
-          <Button variant="ghost" aria-label="收起侧栏" onClick={onClose}>
-            <PanelLeftClose size={16} aria-hidden />
+          <Button variant="ghost" className="wb-sidebar-toggle" aria-label="收起侧栏" title="收起侧栏" onClick={onClose}>
+            <PanelLeftClose size={13} aria-hidden />
           </Button>
         )}
       </div>
-      <label className="wb-sidebar-search"><span className="wb-visually-hidden">筛选已加载会话</span>
-        <input value={filter} placeholder="筛选已加载会话…" onChange={(event) => setFilter(event.target.value)} />
-      </label>
+      {searchOpen && <div className="wb-sidebar-search">
+        <Search size={13} aria-hidden />
+        <input ref={searchRef} type="search" aria-label="筛选已加载会话" title="搜索已加载的会话" value={filter} placeholder="搜索会话…" onChange={(event) => setFilter(event.target.value)} />
+        <button type="button" aria-label={filter ? "清空会话筛选" : "关闭搜索"} onClick={() => {
+          if (filter) { setFilter(""); searchRef.current?.focus(); }
+          else setSearchOpen(false);
+        }}><X size={13} aria-hidden /></button>
+      </div>}
       <nav className="wb-sidebar-list" aria-label="会话">
         {conversations.isLoading && <p className="wb-hint">加载中…</p>}
         {conversations.isError && (
           <p className="wb-error-text" role="alert">会话列表加载失败。<Button onClick={() => { void conversations.refetch(); }}>重试</Button></p>
         )}
-        {filtered.map((item, index) => (
+        <div className="wb-sidebar-section-head"><button type="button" aria-expanded={projectsExpanded} onClick={() => setProjectsExpanded(!projectsExpanded)}>项目 <ChevronDown size={12} aria-hidden /></button>
+          <button type="button" aria-label="创建项目" disabled={settingsGuard || projectBusy} onClick={() => { setProjectName(""); setProjectFolder(null); setProjectError(""); setProjectOpen(true); }}><Plus size={13} aria-hidden /></button></div>
+        {projectsExpanded && visibleProjects.map((project) => <div key={project.conversationId} className="wb-sidebar-project">
+          <button type="button" className="wb-sidebar-project-name" title={project.folder || project.name} onClick={() => { selectConversation(project.conversationId); setPage("workspace"); onNavigate?.(); }}><Folder size={13} aria-hidden /><span>{project.name}</span></button>
+          {items.filter((item) => item.id === project.conversationId).map((item) => <SidebarItem key={item.id} item={item} mutationBlocked={settingsGuard} selected={page === "workspace" && item.id === selectedId}
+            onSelect={() => { selectConversation(item.id); setPage("workspace"); onNavigate?.(); }} onDelete={() => { if (!settingsGuard) setPendingDelete(item); }} onMenu={(position) => setMenu({ item, position })} />)}
+        </div>)}
+        <div className="wb-sidebar-section-head"><button type="button" aria-expanded={recentExpanded} onClick={() => setRecentExpanded(!recentExpanded)}>最近 <ChevronDown size={12} aria-hidden /></button>
+          <Button variant="ghost" className="wb-sidebar-new" busy={create.isPending} disabled={settingsGuard} aria-label="新对话" onClick={() => { if (!settingsGuard) create.mutate(); }}><SquarePen size={13} aria-hidden /></Button></div>
+        {recentExpanded && filtered.map((item) => (
           <div key={item.id}>
-          {dateGroup(item.updated_at) !== dateGroup(filtered[index - 1]?.updated_at) && <h2 className="wb-sidebar-group">{dateGroup(item.updated_at)}</h2>}
           <SidebarItem
             key={item.id}
             item={item}
@@ -150,13 +257,25 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
           />
           </div>
         ))}
-        {conversations.hasNextPage && <Button busy={conversations.isFetchingNextPage} onClick={() => { void conversations.fetchNextPage(); }}>加载更早会话</Button>}
+        {conversations.hasNextPage && <Button variant="ghost" className="wb-sidebar-load" busy={conversations.isFetchingNextPage} onClick={() => { void conversations.fetchNextPage(); }}>加载更早会话</Button>}
         {filter !== "" && filtered.length === 0 && <p className="wb-hint">已加载会话中没有匹配结果。</p>}
-        {items.length === 0 && (
-          <p className="wb-hint">还没有会话，点击“新对话”开始。</p>
-        )}
+        {items.length === 0 && <p className="wb-hint">还没有会话，点击“新对话”开始。</p>}
       </nav>
       <SidebarFooter onNavigate={onNavigate} />
+      <Dialog open={projectOpen} title="创建项目" onClose={() => { void closeProject(); }} width={520} className="wb-project-dialog">
+        <form className="wb-project-form" onSubmit={(event) => { event.preventDefault(); void createProject(); }}>
+          <label className="wb-project-name"><span className="wb-sr-only">项目名称</span><Folder size={16} aria-hidden /><input autoFocus maxLength={200} value={projectName} disabled={projectBusy} placeholder="项目名称" onChange={(event) => setProjectName(event.target.value)} /></label>
+          <span className="wb-project-folder-label">源文件夹</span>
+          <div className="wb-project-folder">
+            <span>{projectFolder === null ? "在此电脑上添加文件夹" : projectFolder.grant.display_name} <ChevronDown size={13} aria-hidden /></span>
+            {projectFolder === null
+              ? <Button variant="ghost" className="wb-project-folder-action" disabled={projectBusy} onClick={() => { void pickProjectFolder(); }}><FolderPlus size={14} aria-hidden />添加</Button>
+              : <Button variant="ghost" className="wb-project-folder-action" disabled={projectBusy} onClick={() => { void discardProjectFolder().catch((error: unknown) => setProjectError(`无法移除文件夹：${errorMessage(error)}`)); }}><X size={14} aria-hidden />移除</Button>}
+          </div>
+          {projectError && <p role="alert" className="wb-error-text">{projectError}</p>}
+          <div className="wb-project-form-actions"><Button variant="ghost" disabled={projectBusy} onClick={() => { void closeProject(); }}>取消</Button><Button type="submit" variant="primary" busy={projectBusy} disabled={!projectName.trim() || projectFolder === null}>创建项目</Button></div>
+        </form>
+      </Dialog>
       {menu !== null && <ContextMenu position={menu.position} onClose={() => setMenu(null)}
         onRename={() => {
           rename.reset(); setTitle(menu.item.title); setRenaming(menu.item); setMenu(null);
@@ -207,7 +326,7 @@ export function SidebarFooter({ compact = false, onNavigate }: {
     <nav className="wb-sidebar-footer" aria-label="全局导航">
       <Button
         variant="ghost"
-        className="wb-button wb-button-ghost wb-settings-link"
+        className="wb-settings-link"
         aria-label="设置"
         title={compact ? "设置" : undefined}
         aria-current={page === "settings" ? "page" : undefined}
@@ -216,22 +335,11 @@ export function SidebarFooter({ compact = false, onNavigate }: {
           onNavigate?.();
         }}
       >
-        <Settings size={18} aria-hidden />
+        <Settings size={13} aria-hidden />
         {!compact && <span>设置</span>}
       </Button>
     </nav>
   );
-}
-
-function dateGroup(value: string | undefined): string {
-  if (value === undefined) return "";
-  const date = new Date(value);
-  const today = new Date();
-  if (!Number.isFinite(date.getTime())) return "更早";
-  if (date.toDateString() === today.toDateString()) return "今天";
-  today.setDate(today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return "昨天";
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(date);
 }
 
 function SidebarItem({
@@ -269,8 +377,9 @@ function SidebarItem({
         }
       }}
     >
-      <button type="button" className="wb-sidebar-select" onClick={onSelect} aria-current={selected || undefined}>
-        <span className="wb-sidebar-title">{item.title}</span>
+      <button type="button" className="wb-sidebar-select" onClick={onSelect} title={item.title} aria-current={selected || undefined}>
+        <MessageSquare size={13} className="wb-sidebar-conversation-icon" aria-hidden />
+        <span className="wb-sidebar-title">{item.title.startsWith(PROJECT_TITLE_PREFIX) ? item.title.slice(PROJECT_TITLE_PREFIX.length) : item.title}</span>
         {activeStatus !== undefined && !isTerminalRunStatus(activeStatus) && (
           <span className="wb-badge" data-status={activeStatus}>
             {item.has_pending_approval || activeStatus === "awaiting_approval"
@@ -283,14 +392,15 @@ function SidebarItem({
           </span>
         )}
       </button>
-      <button type="button" className="wb-sidebar-delete" aria-label={"会话操作 ".concat(item.title)} aria-haspopup="menu" onClick={(event) => {
+      <button type="button" className="wb-sidebar-action" title="会话操作" aria-label={"会话操作 ".concat(item.title)} aria-haspopup="menu" onClick={(event) => {
         const rect = event.currentTarget.getBoundingClientRect(); onMenu({ x: rect.left, y: rect.bottom });
       }}>
         <MoreHorizontal size={14} aria-hidden />
       </button>
       <button
         type="button"
-        className="wb-sidebar-delete"
+        className="wb-sidebar-action wb-sidebar-delete"
+        title="删除会话"
         aria-label={"删除会话 ".concat(item.title)}
         onClick={onDelete}
         disabled={item.deleted || mutationBlocked}

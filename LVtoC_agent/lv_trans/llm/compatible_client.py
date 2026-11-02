@@ -12,7 +12,9 @@ from lv_trans.llm.secrets import get_secret_store
 from lv_trans.llm.usage import get_usage_tracker
 from lv_trans.llm.model_settings import ModelSettings
 from lv_trans.llm.transport import ProviderTransport
+from lv_trans.llm.gateway import CompatibilityProfile
 from lv_trans.agent.cancellation import CancellationScope
+from lv_trans.application.context import ExecutionContext, ResourceLedger
 
 
 class CompatibleChatClient:
@@ -26,6 +28,8 @@ class CompatibleChatClient:
         self._scope = CancellationScope()
         self._transport = None
         self._canceled = False
+        self._owner_resources = ResourceLedger()
+        self.execution_context = None
 
     def cancel(self):
         self._canceled = True
@@ -55,23 +59,46 @@ class CompatibleChatClient:
             system_prompt='',
         )
         # The caller owns its request context; do not inject desktop instructions.
-        transport = ProviderTransport(settings, context_preparer=lambda messages, tools: (messages, tools))
+        transport = ProviderTransport(settings, context_preparer=lambda messages, tools: (messages, tools),
+                                      profile=CompatibilityProfile.SINGLE_CALL_V1)
         self._transport = transport
         transport.scope = self._scope
+        self.execution_context = ExecutionContext(owner_resources=self._owner_resources)
+        self.execution_context.bind_cancellation(self._scope)
+        transport.gateway.bind_execution_context(self.execution_context)
         self._scope.register(transport.cancel)
         turn = transport._stream_turn(request.messages, self._scope.event, tools=request.tools,
                                       on_reasoning=on_thinking, mark_length=False)
         assistant = {}
         parts = []
-        while True:
+        protected_outcome = False
+        advancing = False
+        try:
+            while True:
+                try:
+                    advancing = True
+                    piece = next(turn)
+                    advancing = False
+                    parts.append(piece)
+                    if on_chunk:
+                        on_chunk(piece)
+                except StopIteration as done:
+                    # Keep callback StopIteration's legacy completion projection.
+                    protected_outcome = not advancing
+                    assistant = done.value or {}
+                    break
+        except BaseException:
+            protected_outcome = True
+            raise
+        finally:
             try:
-                piece = next(turn)
-                parts.append(piece)
-                if on_chunk:
-                    on_chunk(piece)
-            except StopIteration as done:
-                assistant = done.value or {}
-                break
+                close = getattr(turn, 'close', None)
+                if close is not None:
+                    close()
+            except BaseException:
+                # The session retains failed-close ownership; preserve the caller.
+                if not protected_outcome:
+                    raise
         self._canceled = self._scope.event.is_set()
         calls = assistant.get('tool_calls', [])
         if on_tool:

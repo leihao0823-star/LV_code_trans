@@ -15,6 +15,9 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..application.ports import ConversionApplicationConsumer
+from ..composition.conversion import compose_conversion, project_combined_outcome
+from ..contracts.errors import InternalContractError
 from ..batch.orchestrator import BatchConverter, BatchResult
 from ..batch.state import BatchStateStore
 from ..ai.service import resolve_ai_runtime
@@ -50,7 +53,7 @@ class BatchPipelineResult:
     shared_sdk: dict | None = None
 
 
-class BatchPipeline:
+class BatchPipeline(ConversionApplicationConsumer):
     """
     M2 管线：2.1 扫描 → 2.3 依赖图 → 2.4 SDK 初始化 → 2.5 拓扑转换
     → 2.6 Batch 去重补全 → 2.8 集成验证。
@@ -64,19 +67,63 @@ class BatchPipeline:
         shared_sdk_dir: Path | None = None,
         use_ai: bool | None = None,
         ai_client=None,
+        ai_runtime=None,
     ):
         self.output_dir = output_dir.resolve()
         self.sdk = sdk or SDKLibrary()
         self.agent = agent
         # M3：共享SDK存档目录。运行前加载补充签名，运行后回灌新转换成果。
         self.shared_sdk_dir = shared_sdk_dir.resolve() if shared_sdk_dir else None
-        self._ai_runtime = resolve_ai_runtime(ai_client, use_ai=use_ai)
+        self._application = compose_conversion(host_factories={'agent': lambda: self.agent},
+                                              ai_client=ai_client, ai_runtime=ai_runtime, use_ai=use_ai)
+        self._ai_runtime = self._application.model_runtime
         self._ai_client = self._ai_runtime.client
         # Share one immutable request policy across both production paths.
         self._converter = BatchConverter(agent=self.agent, ai_runtime=self._ai_runtime)
+        if isinstance(self._converter, ConversionApplicationConsumer):
+            self._converter.bind_conversion_application(self._application.child())
         self._scanner = ProjectScanner()
 
-    def run(
+    def bind_conversion_application(self, application):
+        if application.model_runtime is not self._ai_runtime:
+            raise ValueError('Conversion application must use the captured model runtime')
+        self._application = application
+        service = application.publication_service
+        if service is not None:
+            from ..delivery.publication import PublicationError
+            if self.shared_sdk_dir is not None:
+                raise PublicationError('shared_sdk_requires_published_projection')
+            self.output_dir = service.candidate_directory(self.output_dir, 'combined')
+            self.sdk = service.private_sdk(self.sdk)
+        if isinstance(self._converter, ConversionApplicationConsumer):
+            self._converter.bind_conversion_application(application.child())
+
+    def run(self, root, *, target='python', mode='dev', run_exec=False, skip_batch_if_topology=True):
+        service = self._application.publication_service
+        if service is not None and run_exec:
+            from ..delivery.publication import PublicationError
+            raise PublicationError('legacy_host_execution_forbidden')
+        language = TargetLanguage(target)
+        parsed_mode = ConversionMode.parse(getattr(mode, 'value', mode))
+        targets = ((language,) if service is not None else
+                   (TargetLanguage.PYTHON, TargetLanguage.C) if language == TargetLanguage.C
+                   else (TargetLanguage.PYTHON,))
+        return self._application.run('directory', (root,), targets,
+            {'target': language, 'mode': parsed_mode, 'output_dir': self.output_dir,
+             'use_ai': self._ai_runtime.effective},
+            lambda accepted: self._run_legacy(root, target=language.value, mode=parsed_mode,
+                run_exec=run_exec, skip_batch_if_topology=skip_batch_if_topology),
+            projector=self._project_result)
+
+    @staticmethod
+    def _project_result(request, value, stage_results, descendants=()):
+        if not isinstance(value, BatchPipelineResult):
+            raise InternalContractError('Expected BatchPipelineResult')
+        if value.batch is not None and not isinstance(value.batch, BatchResult):
+            raise InternalContractError('Expected BatchResult')
+        return project_combined_outcome(request, value, stage_results, descendants)
+
+    def _run_legacy(
         self,
         root: Path,
         *,
@@ -102,6 +149,8 @@ class BatchPipeline:
 
         # Prefer on-disk extract cache; empty cache still builds a path-only graph.
         pseudo_cache = load_pseudo_cache(pseudo_dir(self.output_dir))
+        if type(self._scanner) is ProjectScanner:
+            self._scanner._facts_access = self._application.facts_access
         dep_graph = self._scanner.scan(root, pseudocode_cache=pseudo_cache or None)
         steps.append("2.2 pseudo_batch")
         steps.append("2.3 dependency_graph")
@@ -129,7 +178,8 @@ class BatchPipeline:
                 )
         fetch_fn = None
         if self.agent is not None:
-            fetch_fn = lambda p: self.agent.client.get_subvi_info(p, need_pic=False)
+            fetch_fn = lambda p: self._application.owner_call(self.agent.client,
+                lambda: self.agent.client.get_subvi_info(p, need_pic=False))
         lib_pending = ensure_library_signatures(
             dep_graph.library_vi_paths,
             self.sdk,
@@ -160,6 +210,10 @@ class BatchPipeline:
             ai_client=self._ai_client,
             ai_runtime=self._ai_runtime,
         )
+        if isinstance(converter, ConversionApplicationConsumer):
+            converter.bind_conversion_application(self._application.child())
+        if isinstance(self._converter, ConversionApplicationConsumer):
+            self._converter.bind_conversion_application(self._application.child())
         # use_fixture=False: only convert VIs with cached pseudo (no live LV).
         # TopologyConverter writes progress.json every 10 VIs with live counts.
         topo = converter.convert(
@@ -176,6 +230,7 @@ class BatchPipeline:
 
         # Publish topology outputs so Batch resume / is_stale sees them.
         registry = ConversionRegistry(self.output_dir, target_lang)
+        self._application.context.scope.epoch()
         registered = register_topology_results(topo, registry, self.output_dir, target=target_lang)
         sync_sdk_from_registry(self.sdk, registry)
 
@@ -220,6 +275,7 @@ class BatchPipeline:
             order_paths=order_paths,
         )
 
+        self._application.context.scope.epoch()
         merge_stats = converted_index.merge_batch(batch)
         merge_stats["registry_registered"] = registered
         merge_stats["skip_keys"] = len(skip_keys)

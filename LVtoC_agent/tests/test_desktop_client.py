@@ -380,7 +380,7 @@ def test_compatible_client_cancel_closes_active_stream_response():
             self.closed = True
 
     response = Response()
-    client._active_response = response
+    client.transport.gateway.session.activate(response)
     client.cancel()
 
     assert response.closed is True
@@ -1917,7 +1917,8 @@ class _ColdBatchRegistry(_SubviToolRegistry):
         }
 
 
-def test_collect_jobs_restores_topology_from_truncated_batch(tmp_path):
+@pytest.mark.parametrize("keyword_executor", [False, True])
+def test_collect_jobs_restores_topology_from_truncated_batch(tmp_path, keyword_executor):
     """重启后冷缓存：批量提取恢复的节点仍带树深度/子节点，冷根节点不丢失。"""
 
     main_vi = tmp_path / "Main.vi"
@@ -1943,13 +1944,16 @@ def test_collect_jobs_restores_topology_from_truncated_batch(tmp_path):
     registry = _ColdBatchRegistry(tmp_path / "out")
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
 
-    jobs = client._collect_subvi_analysis_jobs(
-        registry,
-        _subvi_conversation(tree_file),
-        threading.Event(),
-        None,
-        registry.execute,
-    )
+    if keyword_executor:
+        jobs = client._collect_subvi_analysis_jobs(
+            registry, _subvi_conversation(tree_file), threading.Event(), None,
+            execute_turn_tool=registry.execute,
+        )
+    else:
+        jobs = client._collect_subvi_analysis_jobs(
+            registry, _subvi_conversation(tree_file), threading.Event(), None,
+            registry.execute,
+        )
 
     # 冷根节点并入批量提取，而不是被静默跳过
     assert [name for name, _ in registry.executed] == ["inspect_vi_batch"]

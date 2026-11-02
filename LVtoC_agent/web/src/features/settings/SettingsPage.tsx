@@ -2,17 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 import { Button } from "../../components/Button";
-import { isChatSettings, type AgentSettingsFields, type ChatSettingsFields, type ChatSettingsSnapshotDto, type SettingsEffort, type SettingsProtocol } from "../../contracts/api";
+import { isChatSettings, type ChatSettingsFields, type ChatSettingsSnapshotDto, type SettingsEffort, type SettingsProtocol } from "../../contracts/api";
 import { useUiStore, type ThemeMode } from "../../stores/ui";
 import { api } from "../../transport/client";
 import { errorMessage } from "../../transport/errors";
 import { ApiError } from "../../transport/http";
 import "../../styles/settings.css";
 
-type Section = "appearance" | "chat" | "agent" | "conversion";
+type Section = "appearance" | "chat";
 const SECTIONS: Array<{ id: Section; label: string }> = [
-  { id: "appearance", label: "外观" }, { id: "chat", label: "聊天模型" },
-  { id: "agent", label: "Agent 与技能" }, { id: "conversion", label: "转换配置状态" },
+  { id: "appearance", label: "外观" }, { id: "chat", label: "模型与连接" },
 ];
 
 function chatFields(snapshot: ChatSettingsSnapshotDto): ChatSettingsFields {
@@ -29,12 +28,11 @@ export function SettingsPage(): JSX.Element {
   const [section, setSection] = useState<Section>("chat");
   const [busy, setBusy] = useState(false);
   const ui = useUiStore();
-  const [guards, setGuards] = useState({ chat: { dirty: false, busy: false }, agent: { dirty: false, busy: false } });
-  const chatGuard = useCallback((dirty: boolean, guardedBusy: boolean) => setGuards((previous) => ({ ...previous, chat: { dirty, busy: guardedBusy } })), []);
-  const agentGuard = useCallback((dirty: boolean, guardedBusy: boolean) => setGuards((previous) => ({ ...previous, agent: { dirty, busy: guardedBusy } })), []);
+  const [guard, setLocalGuard] = useState({ dirty: false, busy: false });
+  const chatGuard = useCallback((dirty: boolean, guardedBusy: boolean) => setLocalGuard({ dirty, busy: guardedBusy }), []);
   const setGuard = useUiStore((state) => state.setSettingsGuard);
-  const dirty = guards.chat.dirty || guards.agent.dirty;
-  const guardedBusy = busy || guards.chat.busy || guards.agent.busy;
+  const dirty = guard.dirty;
+  const guardedBusy = busy || guard.busy;
   useEffect(() => {
     setGuard(dirty, guardedBusy);
     const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty || guardedBusy) { event.preventDefault(); event.returnValue = ""; } };
@@ -44,7 +42,7 @@ export function SettingsPage(): JSX.Element {
   return (
     <main className="wb-main wb-settings-page" aria-label="设置中心">
       <header className="wb-settings-header">
-        <div><h1>设置</h1><p className="wb-hint">工作台偏好与聊天服务配置</p></div>
+        <div><h1>设置</h1><p className="wb-hint">外观与聊天模型</p></div>
         <Button disabled={guardedBusy} onClick={() => ui.setPage("workspace")}>返回工作区</Button>
       </header>
       <div className="wb-settings-body">
@@ -63,8 +61,6 @@ export function SettingsPage(): JSX.Element {
             </select></label>
           </section>}
           <div hidden={section !== "chat"}><ChatSettings active={section === "chat"} onBusy={setBusy} onGuard={chatGuard} /></div>
-          <div hidden={section !== "agent"}><AgentSettings onGuard={agentGuard} /></div>
-          {section === "conversion" && <ConversionStatus />}
         </div>
       </div>
     </main>
@@ -129,8 +125,8 @@ function ChatSettings({ active, onBusy, onGuard }: { active: boolean; onBusy: (b
     finally { setRefreshing(false); onBusy(false); }
   };
   return <section aria-labelledby="settings-chat">
-    <h2 id="settings-chat">聊天模型</h2>
-    <p className="wb-hint">设置仅用于桌面聊天。保存后在下一次运行生效，不会改变当前运行。</p>
+    <h2 id="settings-chat">模型与连接</h2>
+    <p className="wb-hint">聊天配置在下一次运行生效。</p>
     <p role="status">{busy ? "正在处理…" : dirty ? "聊天配置有未保存修改" : `已保存配置 · 修订 ${data.revision}`}</p>
     <Button disabled={dirty || busy || discovery.isFetching} onClick={() => { void discovery.refetch(); }}>刷新服务商模型</Button>
     {discovery.isFetching && <p role="status">正在拉取已保存服务的模型列表…</p>}
@@ -152,7 +148,6 @@ function ChatSettings({ active, onBusy, onGuard }: { active: boolean; onBusy: (b
             reasoning_effort: (nextModel?.supported_efforts.includes(fields.reasoning_effort) ? fields.reasoning_effort : nextModel?.supported_efforts[0] ?? "off") as SettingsEffort,
             thinking_enabled: nextModel?.supports_thinking === true && fields.thinking_enabled });
         }}>{catalog.providers.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select></label>
-        <p className="wb-hint">切换服务商会使用其默认模型、官方地址和协议；需要内部转发或自定义模型时，请在切换后重新填写。</p>
         <label className="wb-settings-field">模型<select value={isCustom ? "__custom__" : fields.model} onChange={(event) => {
           if (event.target.value === "__custom__") { setCustom(true); change({ model: "" }); return; }
           setCustom(false);
@@ -161,18 +156,19 @@ function ChatSettings({ active, onBusy, onGuard }: { active: boolean; onBusy: (b
             reasoning_effort: (next?.supported_efforts.includes(fields.reasoning_effort) ? fields.reasoning_effort : next?.supported_efforts[0] ?? "off") as SettingsEffort });
         }}>{models.map((item) => <option key={item.wire_id} value={item.wire_id}>{item.display_name}</option>)}<option value="__custom__">自定义模型 ID</option></select></label>
         {isCustom && <label className="wb-settings-field">自定义模型 ID<input required maxLength={200} value={fields.model} onChange={(event) => change({ model: event.target.value })} /></label>}
-        <label className="wb-settings-field">服务地址（Base URL）<input type="url" required value={fields.base_url} onChange={(event) => change({ base_url: event.target.value })} /></label>
-        <p className="wb-hint">使用官方地址或可信的本地/私网转发地址。任意公网地址不受支持；请勿填写凭据、查询参数或片段。</p>
-        <label className="wb-settings-field">协议<select value={fields.protocol} onChange={(event) => change({ protocol: event.target.value as SettingsProtocol })}>
-          {(provider?.protocols ?? catalog.protocols).map((item) => <option key={item} value={item}>{item}</option>)}
-        </select></label>
         <label className="wb-settings-field">推理强度<select value={fields.reasoning_effort} disabled={model !== undefined && model.capabilities_known !== false && model.supported_efforts.length === 0}
           onChange={(event) => change({ reasoning_effort: event.target.value as SettingsEffort })}>
           {catalog.reasoning_efforts.map((item) => <option key={item} value={item} disabled={model !== undefined && model.capabilities_known !== false && !model.supported_efforts.includes(item)}>{item}</option>)}
         </select></label>
         <label className="wb-settings-check"><input type="checkbox" checked={fields.thinking_enabled} disabled={model !== undefined && model.capabilities_known !== false && !model.supports_thinking}
           onChange={(event) => change({ thinking_enabled: event.target.checked })} />启用 Thinking</label>
-        <p className="wb-hint">{model === undefined || model.capabilities_known === false ? "自定义模型能力未知，请按服务文档设置。" : model.supports_thinking ? "当前模型支持 Thinking。" : "当前模型不支持 Thinking。"}</p>
+        <details className="wb-settings-advanced"><summary>高级连接设置</summary>
+          <label className="wb-settings-field">服务地址（Base URL）<input type="url" required value={fields.base_url} onChange={(event) => change({ base_url: event.target.value })} /></label>
+          <label className="wb-settings-field">协议<select value={fields.protocol} onChange={(event) => change({ protocol: event.target.value as SettingsProtocol })}>
+            {(provider?.protocols ?? catalog.protocols).map((item) => <option key={item} value={item}>{item}</option>)}
+          </select></label>
+          <p className="wb-hint">仅使用官方地址或可信的本地连接；不要在地址中填写凭据。</p>
+        </details>
         <Button type="submit" variant="primary" disabled={!dirty || conflict || stale || fields.model.trim() === ""} busy={save.isPending}>保存聊天配置</Button>
       </fieldset>
     </form>
@@ -189,8 +185,10 @@ function ChatSettings({ active, onBusy, onGuard }: { active: boolean; onBusy: (b
       </div>
     </div>}
     {notice !== "" && <p role="status">{notice}</p>}
-    {active && <SecretSettings key={`${data.revision}:${fields.provider}:${fields.base_url}:${fields.protocol}`} snapshot={data}
-      blocked={dirty || busy || stale || conflict} onBusy={(value) => { setSecretBusy(value); onBusy(value); }} />}
+    {active && <details className="wb-settings-advanced"><summary>API 密钥 {data.has_secret ? "· 已配置" : "· 未配置"}</summary>
+      <SecretSettings key={`${data.revision}:${fields.provider}:${fields.base_url}:${fields.protocol}`} snapshot={data}
+        blocked={dirty || busy || stale || conflict} onBusy={(value) => { setSecretBusy(value); onBusy(value); }} />
+    </details>}
   </section>;
 }
 
@@ -227,73 +225,5 @@ function SecretSettings({ snapshot, blocked, onBusy }: { snapshot: ChatSettingsS
         <Button variant="danger" disabled={blocked || !snapshot.has_secret} onClick={() => { void submit(true); }}>清除密钥</Button></div>
     </>}
     {notice !== "" && <p role="status">{notice}</p>}
-  </section>;
-}
-
-function AgentSettings({ onGuard }: { onGuard: (dirty: boolean, busy: boolean) => void }): JSX.Element {
-  const client = useQueryClient();
-  const snapshot = useQuery({ queryKey: ["settings", "agent"], queryFn: ({ signal }) => api.getAgentSettings(signal) });
-  const skills = useQuery({ queryKey: ["skills"], queryFn: ({ signal }) => api.listSkills(signal) });
-  const [edit, setEdit] = useState<{ revision: number; fields: AgentSettingsFields } | null>(null);
-  const [refreshed, setRefreshed] = useState(false); const [notice, setNotice] = useState("");
-  const save = useMutation({ mutationFn: (payload: { revision: number; fields: AgentSettingsFields }) =>
-    api.updateAgentSettings({ expected_revision: payload.revision, fields: payload.fields }),
-    onSuccess: (data) => { client.setQueryData(["settings", "agent"], data); setEdit(null); setRefreshed(false); setNotice("Agent 配置已保存，所有会话下一轮生效。"); },
-  });
-  const busy = save.isPending || snapshot.isFetching;
-  useEffect(() => { onGuard(edit !== null, busy); }, [edit, busy, onGuard]);
-  const data = snapshot.data;
-  if (!data) return <p role={snapshot.isError ? "alert" : "status"}>{snapshot.isError ? "Agent 配置读取失败" : "加载 Agent 配置…"}
-    <Button onClick={() => { void snapshot.refetch(); }}>重试</Button></p>;
-  const fields = edit?.fields ?? data.fields;
-  const conflict = save.error instanceof ApiError && save.error.status === 409;
-  const stale = edit !== null && edit.revision !== data.revision;
-  const change = (patch: Partial<AgentSettingsFields>) => { setEdit({ revision: edit?.revision ?? data.revision, fields: { ...fields, ...patch } }); setRefreshed(false); setNotice(""); };
-  const budgets: Array<{ key: "max_agent_rounds" | "max_tool_calls" | "context_budget_chars"; title: string; min: number; max: number }> = [
-    { key: "max_agent_rounds", title: "Agent 轮次预算", min: 1, max: 24 },
-    { key: "max_tool_calls", title: "工具调用预算", min: 1, max: 128 },
-    { key: "context_budget_chars", title: "上下文字符预算", min: 16000, max: 120000 },
-  ];
-  return <section aria-labelledby="settings-agent"><h2 id="settings-agent">Agent 与技能</h2>
-    <p className="wb-hint">全局配置，所有会话下一轮捕获；不改变已接受或正在运行的请求。会话模式与 VI 权限在输入区单独设置。</p>
-    <form onSubmit={(event) => { event.preventDefault(); if (edit && !busy && !conflict && !stale) { onGuard(true, true); save.mutate({ revision: edit.revision, fields: { ...fields, enabled_skill_ids: [...fields.enabled_skill_ids] } }); } }}>
-      <fieldset className="wb-settings-fields" disabled={busy}>
-        <label className="wb-settings-field">补充提示词<textarea value={fields.supplemental_prompt} maxLength={8192} rows={6} onChange={(event) => change({ supplemental_prompt: event.target.value })} /></label>
-        <p className="wb-hint">最多 8192 字符；有界上下文内使用。补充要求不能修改核心安全规则、批准路径或替代本轮明确的转换目标；不填写密钥。</p>
-        <h3>启用技能目录</h3><p className="wb-hint">启用只决定可选范围，不自动选择或执行。每轮默认无技能，请在输入区手动多选；技能不能扩权。</p>
-        {skills.isError && <p role="alert">技能目录加载失败。<Button onClick={() => { void skills.refetch(); }}>重试目录</Button></p>}
-        {skills.data?.skills.map((skill) => <label className="wb-settings-check" key={skill.id}><input type="checkbox" checked={fields.enabled_skill_ids.includes(skill.id)}
-          onChange={(event) => change({ enabled_skill_ids: event.target.checked ? [...fields.enabled_skill_ids, skill.id] : fields.enabled_skill_ids.filter((id) => id !== skill.id) })} />
-          <span><strong>{skill.title}</strong> · v{skill.version}<br /><span className="wb-hint">{skill.description}</span></span></label>)}
-        {budgets.map(({ key, title, min, max }) => <label className="wb-settings-field" key={key}>{title}<input type="number" required min={min} max={max} step={1} value={fields[key]}
-          onChange={(event) => change({ [key]: Number(event.target.value) })} /></label>)}
-        <p className="wb-hint">预算是全局绝对上限，而非调用保证；实际执行取配置与各阶段硬上限的较小值（普通 8 轮 / 32 调用，完整分析 16 / 64，嵌套阶段最高 24 / 128），不按配置倍数放大。字符预算是估算，不是供应商 token 或费用。</p>
-        <Button variant="primary" type="submit" disabled={!edit || conflict || stale} busy={save.isPending}>保存 Agent 配置</Button>
-      </fieldset>
-    </form>
-    {save.isError && <p role="alert">Agent 配置保存失败：{errorMessage(save.error)}</p>}
-    {(conflict || stale) && <div role="alert"><p>Agent 配置已在其他窗口更新，本地草稿已保留。刷新后明确重新应用或放弃。</p>
-      <Button disabled={busy} onClick={() => { void snapshot.refetch().then((result) => { if (!result.isError) setRefreshed(true); }); }}>刷新 Agent 配置</Button>
-      <Button disabled={busy || !refreshed} onClick={() => { if (edit) setEdit({ ...edit, revision: data.revision }); save.reset(); setRefreshed(false); }}>重新应用 Agent 草稿</Button>
-      <Button disabled={busy || !refreshed} onClick={() => { setEdit(null); save.reset(); setRefreshed(false); }}>放弃 Agent 草稿</Button>
-    </div>}
-    {notice && <p role="status">{notice}</p>}
-  </section>;
-}
-
-function ConversionStatus(): JSX.Element {
-  const snapshot = useQuery({ queryKey: ["settings", "conversion"], queryFn: ({ signal }) => api.getSettings("conversion", signal) });
-  return <section aria-labelledby="settings-conversion">
-    <h2 id="settings-conversion">转换配置状态</h2>
-    <p>转换仍读取既有 AiConfig / 环境配置，尚未接入此设置中心。本页只展示来源与能力，不提供无效的保存操作。</p>
-    {snapshot.isPending && <p role="status">加载转换配置状态…</p>}
-    {snapshot.isError && <p role="alert">读取失败：{errorMessage(snapshot.error)}</p>}
-    {snapshot.data !== undefined && <>
-      <h3>配置来源（不显示值）</h3>
-      <ul className="wb-settings-sources">{snapshot.data.provenance.map((item) => <li key={`${item.field}:${item.source}:${item.name}`}>
-        <strong>{item.field}</strong> · {item.name || item.source} · {item.set ? "已设置" : "未设置"}
-      </li>)}</ul>
-      <p className="wb-hint">密钥写入能力：{snapshot.data.capabilities["secret_write"] ? "可用（此页只读）" : "未接入"}</p>
-    </>}
   </section>;
 }

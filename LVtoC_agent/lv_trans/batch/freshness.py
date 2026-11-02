@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import stat
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from ..registry.hashing import canonical_path_key, sha256_file, sha256_text
+from ..registry.hashing import canonical_path_key, sha256_text
 
 EXTRACTION_SCHEMA_VERSION = 1
 MANIFEST_SCHEMA_VERSION = 1
@@ -50,13 +53,8 @@ class SourceIdentity:
 
     @classmethod
     def capture(cls, path: Path) -> "SourceIdentity":
-        path = Path(path)
-        before = path.stat()
-        digest = sha256_file(path)
-        after = path.stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise OSError("Source changed while hashing")
-        return cls(canonical_path_key(path), after.st_size, after.st_mtime_ns, digest)
+        _, path_key, observed, digest = _capture_file(Path(path))
+        return cls(path_key, observed.st_size, observed.st_mtime_ns, digest)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,11 +68,65 @@ class ManifestFile:
 
     @classmethod
     def capture(cls, path: Path) -> "ManifestFile":
-        identity = SourceIdentity.capture(Path(path))
-        return cls(str(Path(path).resolve()), identity.sha256, identity.size)
+        resolved, _, observed, digest = _capture_file(Path(path))
+        return cls(str(resolved), digest, observed.st_size)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+class _FileChangedError(OSError):
+    pass
+
+
+def _file_state(observed: os.stat_result) -> tuple:
+    if not observed.st_ino:
+        raise OSError("File identity unavailable")
+    return (observed.st_dev, observed.st_ino, stat.S_IFMT(observed.st_mode),
+            observed.st_size, observed.st_mtime_ns, observed.st_ctime_ns)
+
+
+def _resolve_file_path(path: Path) -> tuple[Path, str]:
+    try:
+        resolved = path.resolve()
+        return resolved, canonical_path_key(resolved)
+    except RuntimeError as exc:
+        raise OSError("Source path could not be resolved") from exc
+
+
+def _capture_file(path: Path, *, retain_bytes: bool = False) -> tuple:
+    """Observe one regular file; optionally return the same hashed bytes.
+
+    Default hashing remains streaming. Retained bytes are only a local snapshot,
+    not a source receipt, lock or production qualification.
+    """
+    resolved, path_key = _resolve_file_path(path)
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError("Source is not a regular file")
+    initial = _file_state(before)
+    digest = hashlib.sha256()
+    size = 0
+    chunks = [] if retain_bytes else None
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if _file_state(opened) != initial:
+            raise _FileChangedError("Source changed while hashing")
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+            size += len(chunk)
+            if chunks is not None:
+                chunks.append(chunk)
+        observed = os.fstat(stream.fileno())
+        if _file_state(observed) != initial or size != observed.st_size:
+            raise _FileChangedError("Source changed while hashing")
+    current, current_key = _resolve_file_path(path)
+    after = path.stat()
+    if (current != resolved or current_key != path_key
+            or _file_state(after) != initial):
+        raise _FileChangedError("Source changed while hashing")
+    result = (resolved, path_key, observed, digest.hexdigest())
+    return result if chunks is None else result + (b"".join(chunks),)
 
 
 def make_extraction_record(vi_path: Path, pseudo: str, subvi: str, *,
@@ -159,8 +211,12 @@ def validate_manifest(files: Any, target: str) -> FreshnessResult:
             path = Path(ref["path"])
             if not path.is_file():
                 reasons.append("artifact_%s_missing" % role)
-            elif sha256_file(path) != ref["sha256"] or path.stat().st_size != ref.get("size"):
-                reasons.append("artifact_hash_changed")
+            else:
+                identity = SourceIdentity.capture(path)
+                if identity.sha256 != ref["sha256"] or identity.size != ref.get("size"):
+                    reasons.append("artifact_hash_changed")
+        except _FileChangedError:
+            reasons.append("artifact_hash_changed")
         except (OSError, TypeError, ValueError):
             reasons.append("artifact_%s_missing" % role)
     return FreshnessResult(True, not reasons, tuple(dict.fromkeys(reasons)),
@@ -186,19 +242,23 @@ def resolve_source_dependencies(references, project_paths) -> tuple:
     return list(resolved.values()), unresolved
 
 
-def ai_policy_identity(runtime) -> dict:
+def ai_policy_identity(runtime, *, quality_gate=None) -> dict:
     """Only output-affecting nonsecret policy; never serialize credentials/endpoints."""
     from ..registry.hashing import stable_json_hash
     from ..pipeline.code_quality_gate import CodeQualityGateConfig
 
-    config = runtime.client.config
-    gate = CodeQualityGateConfig.from_env()
+    config = getattr(runtime.client, 'execution_config', runtime.client.config)
+    gate = quality_gate if quality_gate is not None else CodeQualityGateConfig.from_env()
     return {
+        "policy_schema": "conversion-ai-policy-v2",
+        "requested": getattr(runtime, 'requested', None),
+        "available": bool(getattr(runtime, 'available', runtime.effective)),
         "effective": bool(runtime.effective),
         "model": config.model if runtime.effective else "",
         "provider": config.provider_hint if runtime.effective else "",
         "protocol": config.api_protocol if runtime.effective else "",
         "endpoint_hash": stable_json_hash(config.base_url) if runtime.effective else "",
+        "timeout_seconds": config.timeout_seconds if runtime.effective else None,
         "quality_gate": asdict(gate),
     }
 

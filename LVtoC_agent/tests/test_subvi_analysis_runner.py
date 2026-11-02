@@ -904,3 +904,50 @@ def test_compact_truncation_keeps_critical_facts(tmp_path):
     assert outcome.critical_facts == [fact]
     assert outcome.fact_capture_complete is True
     assert any("精简摘要超过" in item for item in outcome.degradation_reasons)
+def test_host_runner_cancel_does_not_claim_blocked_worker_completion(tmp_path):
+    import threading
+    from unittest.mock import patch
+    from lv_trans.composition.agent_host import LegacyAnalysisRunner
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob, SubVIAnalysisOutcome
+    entered = threading.Event()
+    release = threading.Event()
+    stopped = threading.Event()
+    runner = SubVIAnalysisRunner(object(), tmp_path)
+    wrapper = LegacyAnalysisRunner(runner)
+    job = SubVIAnalysisJob('leaf.vi', 'value = 1')
+    def work(current_job, stop_event, cyclic):
+        entered.set()
+        assert release.wait(3)
+        return SubVIAnalysisOutcome(current_job, 'canceled')
+    result = []
+    thread = threading.Thread(target=lambda: result.extend(wrapper.analyze_many([job], stop_event=stopped)))
+    with patch.object(runner, '_run_job', side_effect=work):
+        thread.start()
+        try:
+            assert entered.wait(3)
+            stopped.set()
+            wrapper.cancel()
+            assert not wrapper.completed and thread.is_alive()
+        finally:
+            release.set()
+            thread.join(3)
+    assert not thread.is_alive() and wrapper.completed
+    assert result[0].status == 'canceled'
+
+def test_shared_plan_reaches_actual_analysis_scheduler_with_failed_sibling(tmp_path, monkeypatch):
+    from lv_trans.graph import plan as plan_module
+
+    plans = []
+    original = plan_module.plan_and_classify_dependency_graph
+
+    def observe(*args, **kwargs):
+        value, groups = original(*args, **kwargs)
+        plans.append(value)
+        return value, groups
+
+    monkeypatch.setattr(plan_module, 'plan_and_classify_dependency_graph', observe)
+    test_dependency_scheduler_isolates_parallel_clients_and_failures(tmp_path, monkeypatch)
+    assert len(plans) == 1 and len(plans[0].nodes) == len(plans[0].roots) == 3
+    assert [[Path(node.locator).name for node in layer] for layer in plans[0].layers] == [
+        ['left.vi', 'right.vi'], ['root.vi']]
+    assert not plans[0].callsite_complete

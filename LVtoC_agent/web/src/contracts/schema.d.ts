@@ -296,6 +296,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{conversation_id}/runs/{request_id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run Diagnostics */
+        get: operations["get_run_diagnostics_api_v1_conversations__conversation_id__runs__request_id__diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversation_id}/runs/{request_id}/events": {
         parameters: {
             query?: never;
@@ -341,6 +358,24 @@ export interface paths {
         put?: never;
         /** Force Challenge */
         post: operations["force_challenge_api_v1_conversations__conversation_id__runs__request_id__force_challenge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}/runs/{request_id}/stage-selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stage Choices */
+        get: operations["stage_choices_api_v1_conversations__conversation_id__runs__request_id__stage_selections_get"];
+        put?: never;
+        /** Select Stage */
+        post: operations["select_stage_api_v1_conversations__conversation_id__runs__request_id__stage_selections_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -595,6 +630,37 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /** AssessmentHistoryResponse */
+        AssessmentHistoryResponse: {
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "persisted_assessment";
+            /**
+             * Current Qualification
+             * @constant
+             */
+            current_qualification: false;
+            /** Label */
+            label: string;
+            /** Reasons */
+            reasons: string[];
+            /** Reasons Truncated */
+            reasons_truncated: boolean;
+            /** Revision */
+            revision: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "allowed" | "blocked" | "failed" | "canceled" | "not_requested";
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "python" | "c";
+        };
         /** CapabilitiesResponse */
         CapabilitiesResponse: {
             /**
@@ -734,6 +800,55 @@ export interface components {
             protocol?: string | null;
             /** Provider */
             provider?: string | null;
+        };
+        /** DependencyFrontierResponse */
+        DependencyFrontierResponse: {
+            /** Label */
+            label: string;
+            /** Node Id */
+            node_id: string;
+            /** Reason */
+            reason: string;
+        };
+        /** DiagnosticNodeResponse */
+        DiagnosticNodeResponse: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Requires */
+            requires: string[];
+            /** Root */
+            root: boolean;
+        };
+        /** DiagnosticUnitResponse */
+        DiagnosticUnitResponse: {
+            /** Dependencies Truncated */
+            dependencies_truncated: boolean;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Nodes */
+            nodes: components["schemas"]["DiagnosticNodeResponse"][];
+            /** Reasons */
+            reasons: string[];
+            /** Reasons Truncated */
+            reasons_truncated: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "published" | "blocked" | "export_failed";
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "python" | "c";
+            /** Total Edges */
+            total_edges: number;
+            /** Total Nodes */
+            total_nodes: number;
         };
         /** DraftUpdateRequest */
         DraftUpdateRequest: {
@@ -881,6 +996,49 @@ export interface components {
             /** Vi Permission Mode */
             vi_permission_mode?: ("ask" | "auto" | "full") | null;
         };
+        /** ProducerCheckResponse */
+        ProducerCheckResponse: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "syntax" | "execute" | "compile" | "equivalence";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "passed" | "failed" | "not_run" | "not_implemented";
+        };
+        /** ProducerStageResponse */
+        ProducerStageResponse: {
+            /** Attempts */
+            attempts: number;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "extract" | "semantic" | "codegen" | "optimize" | "review" | "golden";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "degraded" | "cancelled" | "not_implemented";
+        };
+        /** ProducerTargetResponse */
+        ProducerTargetResponse: {
+            /** Checks */
+            checks: components["schemas"]["ProducerCheckResponse"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "degraded" | "cancelled" | "not_implemented" | "unknown";
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "python" | "c";
+        };
         /** ProviderOption */
         ProviderOption: {
             /** Base Url */
@@ -925,6 +1083,53 @@ export interface components {
             skill_ids?: string[];
             /** Target */
             target?: string | null;
+        };
+        /** RunDiagnosticsResponse */
+        RunDiagnosticsResponse: {
+            /** Assessment History */
+            assessment_history?: components["schemas"]["AssessmentHistoryResponse"][];
+            /**
+             * Assessment History Truncated
+             * @default false
+             */
+            assessment_history_truncated: boolean;
+            /**
+             * Availability
+             * @enum {string}
+             */
+            availability: "available" | "unavailable";
+            /** Conversation Id */
+            conversation_id: string;
+            /**
+             * Dependency Basis
+             * @enum {string}
+             */
+            dependency_basis: "declared_bundle_manifest" | "unavailable";
+            /**
+             * History Source
+             * @default unavailable
+             * @enum {string}
+             */
+            history_source: "current_owner" | "externally_pinned_snapshot" | "unavailable";
+            /** Observed At */
+            observed_at: string;
+            /** Request Id */
+            request_id: string;
+            /** Run Status */
+            run_status: string;
+            runtime_conversion?: components["schemas"]["RuntimeConversionResponse"] | null;
+            runtime_dependency?: components["schemas"]["RuntimeDependencyResponse"] | null;
+            /**
+             * Total Assessments
+             * @default 0
+             */
+            total_assessments: number;
+            /** Total Units */
+            total_units: number;
+            /** Units */
+            units: components["schemas"]["DiagnosticUnitResponse"][];
+            /** Units Truncated */
+            units_truncated: boolean;
         };
         /** RunProjectionResponse */
         RunProjectionResponse: {
@@ -1056,6 +1261,74 @@ export interface components {
             /** Tool Name */
             tool_name: string;
         };
+        /** RuntimeConversionResponse */
+        RuntimeConversionResponse: {
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "observed_producer";
+            /**
+             * Current Qualification
+             * @constant
+             */
+            current_qualification: false;
+            /** Label */
+            label: string;
+            /** Scope Cancelled */
+            scope_cancelled: boolean;
+            /** Source Count */
+            source_count: number;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "single" | "list" | "directory";
+            /** Stages */
+            stages: components["schemas"]["ProducerStageResponse"][];
+            /** Stages Truncated */
+            stages_truncated: boolean;
+            /** Targets */
+            targets: components["schemas"]["ProducerTargetResponse"][];
+            /** Total Stages */
+            total_stages: number;
+        };
+        /** RuntimeDependencyResponse */
+        RuntimeDependencyResponse: {
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "observed_execution_plan";
+            /** Cyclic */
+            cyclic: boolean;
+            /** Dependencies Truncated */
+            dependencies_truncated: boolean;
+            /** Frontier */
+            frontier: components["schemas"]["DependencyFrontierResponse"][];
+            /** Frontier Truncated */
+            frontier_truncated: boolean;
+            /** Nodes */
+            nodes: components["schemas"]["DiagnosticNodeResponse"][];
+            /** Observation Count */
+            observation_count: number;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "declared" | "legacy_dependency" | "legacy_guide";
+            /** Total Edges */
+            total_edges: number;
+            /** Total Frontier */
+            total_frontier: number;
+            /** Total Nodes */
+            total_nodes: number;
+            /**
+             * Verification
+             * @constant
+             */
+            verification: "unverified";
+        };
         /** SecretWriteRequest */
         SecretWriteRequest: {
             /** Expected Revision */
@@ -1151,6 +1424,52 @@ export interface components {
             title: string;
             /** Version */
             version: string;
+        };
+        /** StageChoicesResponse */
+        StageChoicesResponse: {
+            /** Conversation Id */
+            conversation_id: string;
+            /** Items */
+            items: components["schemas"]["StageSelectionResponse"][];
+            /** Request Id */
+            request_id: string;
+            /** Wait Seconds */
+            wait_seconds: number;
+        };
+        /** StageSelectionRequest */
+        StageSelectionRequest: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Ticket */
+            ticket: string;
+        };
+        /** StageSelectionResponse */
+        StageSelectionResponse: {
+            /** Can Submit */
+            can_submit: boolean;
+            /** Effects Applied */
+            effects_applied: boolean;
+            /**
+             * Published
+             * @constant
+             */
+            published: false;
+            /** Reason */
+            reason: string;
+            /** Recipe */
+            recipe: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "semantic" | "codegen" | "review";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "queued" | "executing" | "recovered" | "rejected" | "expired" | "cancelled" | "unavailable";
+            /** Ticket */
+            ticket: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -1827,6 +2146,38 @@ export interface operations {
             };
         };
     };
+    get_run_diagnostics_api_v1_conversations__conversation_id__runs__request_id__diagnostics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunDiagnosticsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     stream_events_api_v1_conversations__conversation_id__runs__request_id__events_get: {
         parameters: {
             query?: {
@@ -1922,6 +2273,74 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stage_choices_api_v1_conversations__conversation_id__runs__request_id__stage_selections_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageChoicesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    select_stage_api_v1_conversations__conversation_id__runs__request_id__stage_selections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StageSelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageSelectionResponse"];
                 };
             };
             /** @description Validation Error */

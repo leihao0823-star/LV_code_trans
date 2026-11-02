@@ -1,77 +1,92 @@
-"""Conversion run configuration (target language python|c, output, batch options).
+"""Conversion settings, source adapters and validation before conversion starts.
 
-加载优先级：显式 path → cwd config/conversion.json → 包内 config → 环境变量默认值。
-CLI merge 在加载后覆盖同名字段，不写回磁盘。
+加载优先级：显式 path（失败不降级）→ cwd config → 包内 config → 环境默认值。
+CLI merge 在完整候选通过校验后就地覆盖，不写回磁盘。
 """
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, fields
 from pathlib import Path
 
-from .bridge.agent import TargetLanguage
+from .contracts.targets import TargetLanguage
+from .contracts.errors import ConversionBooleanError, ConversionConfigError
+from .contracts.conversion import ConversionOptions, _require_boolean, validate_conversion_options
 from .lowering.mode import ConversionMode
+
+
+def parse_conversion_integer(value: object) -> int:
+    """Adapt a JSON/CLI ASCII decimal integer without truncation or truthiness."""
+    if type(value) is int:
+        return value
+    if type(value) is str and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass
+    raise ConversionConfigError("budget must be an ASCII decimal integer")
+
+
+def _parse_enum(name: str, value: object, enum_type):
+    if not isinstance(value, str):
+        raise ConversionConfigError(f"{name} must be a supported string")
+    try:
+        return enum_type(value.strip().lower())
+    except ValueError:
+        raise ConversionConfigError(f"{name} must be a supported value") from None
+
+
+def _parse_output(value: object) -> Path:
+    if type(value) is not str or not value.strip() or "\x00" in value:
+        raise ConversionConfigError("output_dir must be a nonempty path string without NUL")
+    return Path(value)
 
 
 @dataclass
 class ConversionConfig:
-    """User-facing conversion settings."""
+    """Typed conversion settings; later direct assignment is not intercepted."""
 
     target: TargetLanguage = TargetLanguage.PYTHON
     output_dir: Path = Path("output")
     recursive: bool = True
     force: bool = False  # True 时忽略 registry，强制重转
     resume: bool = False  # 断点续跑：跳过 registry 中仍新鲜的条目
-    max_retries: int = 3
-    use_ai: bool = True  # AI 辅助修复 / 补全开关
-    run_golden: bool = False  # 是否跑 golden 对比
+    max_retries: int = 3  # 批量总尝试次数，至少一次；不是额外重试次数
+    use_ai: bool = True
+    run_golden: bool = False
     mode: ConversionMode = ConversionMode.DEV
-    deps_first: bool = False  # 依赖优先：先转被调用最多的叶子 VI
-    top_callees: int = 20  # deps_first 时取调用频次 Top-N
+    deps_first: bool = False
+    top_callees: int = 20  # 0 保留不选择优先依赖的语义
+
+    def __post_init__(self) -> None:
+        validate_conversion_options(self)
+
+    def to_options(self) -> ConversionOptions:
+        """Revalidate and freeze the actual mutable values before execution."""
+        from .configuration import ConfigurationService
+        return ConfigurationService.capture_options(self)
+
+    @classmethod
+    def _load_path(cls, path: Path) -> "ConversionConfig":
+        from .configuration import ConfigurationService
+        return ConfigurationService.load_conversion_path(cls, path)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "ConversionConfig":
-        """从 JSON 或环境变量构造配置；无文件时返回带环境覆盖的默认值。"""
-        pkg_root = Path(__file__).resolve().parents[1]
-        candidates = [
-            path,
-            Path("config/conversion.json"),
-            pkg_root / "config" / "conversion.json",
-        ]
-        for p in candidates:
-            if p and p.exists():
-                data = json.loads(p.read_text(encoding="utf-8"))
-                return cls.from_dict(data)
-        target_env = os.environ.get("LV_TRANS_TARGET", "").lower()
-        cfg = cls()
-        if target_env in ("python", "c"):
-            cfg.target = TargetLanguage(target_env)
-        if os.environ.get("LV_TRANS_OUTPUT"):
-            cfg.output_dir = Path(os.environ["LV_TRANS_OUTPUT"])
-        mode_env = os.environ.get("LV_TRANS_MODE")
-        if mode_env:
-            cfg.mode = ConversionMode.parse(mode_env)
-        return cfg
+        """Read one selected source; selected-source errors never fall back."""
+        from .configuration import ConfigurationService
+        return ConfigurationService.load_conversion(
+            cls, path, package_root=Path(__file__).resolve().parents[1] if path is None else None,
+        )
 
     @classmethod
     def from_dict(cls, data: dict) -> "ConversionConfig":
-        target_raw = str(data.get("target", "python")).lower()
-        target = TargetLanguage(target_raw if target_raw in ("python", "c") else "python")
-        return cls(
-            target=target,
-            output_dir=Path(data.get("output_dir", "output")),
-            recursive=bool(data.get("recursive", True)),
-            force=bool(data.get("force", False)),
-            resume=bool(data.get("resume", False)),
-            max_retries=int(data.get("max_retries", 3)),
-            use_ai=bool(data.get("use_ai", True)),
-            run_golden=bool(data.get("run_golden", False)),
-            mode=ConversionMode.parse(data.get("mode")),
-            deps_first=bool(data.get("deps_first", False)),
-            top_callees=int(data.get("top_callees", 20)),
-        )
+        """Adapt known JSON fields to the same typed constructor contract."""
+        from .configuration import ConfigurationService
+        return ConfigurationService.parse_conversion(cls, data)
 
     def merge_cli(
         self,
@@ -88,33 +103,17 @@ class ConversionConfig:
         deps_first: bool | None = None,
         top_callees: int | None = None,
     ) -> "ConversionConfig":
-        """就地合并 CLI 非空参数；返回 self 便于链式调用。"""
-        if target is not None:
-            self.target = TargetLanguage(target)
-        if output is not None:
-            self.output_dir = Path(output)
-        if recursive is not None:
-            self.recursive = recursive
-        if force is not None:
-            self.force = force
-        if resume is not None:
-            self.resume = resume
-        if max_retries is not None:
-            self.max_retries = max_retries
-        if use_ai is not None:
-            self.use_ai = use_ai
-        if run_golden is not None:
-            self.run_golden = run_golden
-        if mode is not None:
-            self.mode = ConversionMode.parse(mode)
-        if deps_first is not None:
-            self.deps_first = deps_first
-        if top_callees is not None:
-            self.top_callees = top_callees
-        return self
+        """Validate a complete candidate, then commit it; None means no override."""
+        from .configuration import ConfigurationService
+        return ConfigurationService.merge_conversion(
+            self, target=target, output=output, recursive=recursive, force=force,
+            resume=resume, max_retries=max_retries, use_ai=use_ai,
+            run_golden=run_golden, mode=mode, deps_first=deps_first,
+            top_callees=top_callees,
+        )
 
     def to_dict(self) -> dict:
-        """序列化为可写入 conversion.json 的字典。"""
+        """Serialize the eleven settings without writing a configuration file."""
         return {
             "target": self.target.value,
             "output_dir": str(self.output_dir),

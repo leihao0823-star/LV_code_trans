@@ -20,14 +20,21 @@ from lv_trans.pipeline.topology_convert import TopologyConverter
 from lv_trans.sdk import SDKLibrary
 
 
-def main() -> int:
+def main(argv=None, *, publication_service=None, ai_runtime=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("root", type=Path)
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--exec", action="store_true")
     ap.add_argument("--sdk-cache", type=Path, default=None)
     ap.add_argument("--resume", action="store_true", help="Skip VIs already in sdk.converted_python")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if publication_service is not None:
+        from lv_trans.delivery.publication import PublicationService
+        if type(publication_service) is not PublicationService:
+            raise TypeError('Expected a concrete publication service')
+        report = publication_service.execute_cli_safely('topology', args, ai_runtime=ai_runtime)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report['delivery_status'] == 'published' else 1
 
     out = args.output.resolve()
     ensure_guide_output_tree(out)

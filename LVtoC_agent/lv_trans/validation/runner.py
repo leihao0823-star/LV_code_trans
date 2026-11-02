@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional
 
-from .golden import GoldenCase, GoldenResult, GoldenValidator
+from .golden import GoldenCase, GoldenResult, GoldenValidator, LevelResult, _case_id
 
 
 def run_golden_for_vi(
@@ -14,42 +14,31 @@ def run_golden_for_vi(
     run_lv_fn: Optional[Callable] = None,
     run_code_fn: Optional[Callable] = None,
     generated_signature: str = "",
+    expected_terminals: list | None = None,
+    expected_entrypoint: str = "",
+    result_format: str = "flat-v0",
 ) -> GoldenResult:
-    """
-    Level 1 Interface — always if signature provided.
-    Level 2/3 Functional/State — require run_code_fn; LV compare if run_lv_fn set.
-    """
+    """Check one frozen local contract before either callback; no runner qualification."""
     validator = GoldenValidator(Path("__noop__"))
-
-    if run_code_fn is None:
-        return GoldenResult(
-            case_id=case.vi_path,
-            passed=False,
-            message="run_code_fn not configured",
-        )
-
-    result = validator.validate_all(
-        case,
-        run_code_fn,
-        generated_signature=generated_signature,
-    )
-
-    if run_lv_fn is not None:
-        try:
-            lv_out = run_lv_fn(case.inputs, case.initial_state)
-            from .golden import LevelResult
-            functional = validator.validate_functional(
-                lv_out if isinstance(lv_out, dict) else lv_out.get("outputs", {}),
-                case.expected_outputs,
-                case.tolerance,
-            )
-            if not functional.passed:
-                result.passed = False
-                result.message = "LabVIEW output mismatch"
-        except Exception as exc:
-            result.passed = False
-            result.message = f"LabVIEW run failed: {exc}"
-
+    try:
+        if not callable(run_code_fn):
+            raise ValueError("run_code_fn not configured")
+        if run_lv_fn is not None and not callable(run_lv_fn):
+            raise ValueError("run_lv_fn must be callable")
+        prepared = validator.prepare_case(case, generated_signature, expected_terminals,
+                                          expected_entrypoint=expected_entrypoint, result_format=result_format)
+    except Exception as exc:
+        return GoldenResult(_case_id(case), False, message=str(exc))
+    result = validator._run_prepared(prepared, run_code_fn)
+    if not result.passed or run_lv_fn is None:
+        return result
+    reference = validator._run_prepared(prepared, run_lv_fn, role="labview")
+    result.lv_output = reference.code_output
+    result.levels.extend(LevelResult("labview." + item.level, item.passed, item.message)
+                         for item in reference.levels)
+    if not reference.passed:
+        result.passed = False
+        result.message = "LabVIEW validation failed: " + reference.message
     return result
 
 

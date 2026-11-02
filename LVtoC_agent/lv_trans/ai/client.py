@@ -11,6 +11,42 @@ from pathlib import Path
 from typing import List, Optional
 
 
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_RESPONSE_READ_CHUNK_BYTES = 64 * 1024
+
+
+from lv_trans.llm.gateway import CompatibilityProfile, ModelGateway, ModelRequest
+from lv_trans.llm.http_session import HttpSession
+from lv_trans.llm.conversion_profile import ConversionExecution, ConversionProfile, _ResponseTooLargeError
+
+
+def _read_response_bytes(response) -> bytearray:
+    return HttpSession.read_bytes(response, limit=_MAX_RESPONSE_BYTES,
+        chunk_size=_RESPONSE_READ_CHUNK_BYTES, overflow_error=_ResponseTooLargeError)
+
+
+class _ConversionAiSourceAdapter:
+    """Legacy source operations, resolved from this module at each old stage."""
+
+    @staticmethod
+    def candidates(path):
+        pkg_root = Path(__file__).resolve().parents[2]
+        return [path, Path("ai_config.json"), Path("config/ai_config.json"),
+                pkg_root / "config" / "ai_config.json", pkg_root / "ai_config.json"]
+
+    @staticmethod
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def getenv(name, *default):
+        return os.environ.get(name, *default)
+
+    @staticmethod
+    def env(name):
+        return os.environ[name]
+
+
 @dataclass
 class AiConfig:
     """OpenAI-compatible endpoint settings; env vars override file for CI secrets."""
@@ -28,83 +64,8 @@ class AiConfig:
     def load(cls, path: Path | None = None) -> "AiConfig":
         """Resolve flat LV Agent or nested Claude-Code-style environment settings."""
 
-        pkg_root = Path(__file__).resolve().parents[2]
-        candidates = [
-            path,
-            Path("ai_config.json"),
-            Path("config/ai_config.json"),
-            pkg_root / "config" / "ai_config.json",
-            pkg_root / "ai_config.json",
-        ]
-        for candidate in candidates:
-            if not candidate or not candidate.exists():
-                continue
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("ai_config.json 顶层必须是 JSON 对象")
-            flat = {
-                key: value
-                for key, value in data.items()
-                if key in cls.__dataclass_fields__
-            }
-            cfg = cls(**flat)
-            nested = data.get("env")
-            nested_env = nested if isinstance(nested, dict) else {}
-            nested_token = str(nested_env.get("ANTHROPIC_AUTH_TOKEN") or "")
-            nested_base = str(nested_env.get("ANTHROPIC_BASE_URL") or "")
-            nested_model = str(
-                nested_env.get("ANTHROPIC_MODEL")
-                or nested_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL")
-                or ""
-            )
-            if nested_token or nested_base or nested_model:
-                cfg.api_protocol = "anthropic"
-                cfg.api_key = nested_token or cfg.api_key
-                cfg.base_url = nested_base or cfg.base_url
-                cfg.model = nested_model or cfg.model
-                cfg.provider_hint = (
-                    "glm" if cfg.model.strip().lower().startswith("glm") else "anthropic"
-                )
-                if "enabled" not in data:
-                    cfg.enabled = bool(cfg.api_key)
-
-            anthropic_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
-            anthropic_base = os.environ.get("ANTHROPIC_BASE_URL", "")
-            anthropic_model = os.environ.get("ANTHROPIC_MODEL", "")
-            if anthropic_token or anthropic_base or anthropic_model:
-                cfg.api_protocol = "anthropic"
-                cfg.api_key = anthropic_token or cfg.api_key
-                cfg.base_url = anthropic_base or cfg.base_url
-                cfg.model = anthropic_model or cfg.model
-                cfg.provider_hint = (
-                    "glm" if cfg.model.strip().lower().startswith("glm") else "anthropic"
-                )
-                cfg.enabled = bool(cfg.api_key)
-
-            if os.environ.get("LV_TRANS_AI_API_KEY"):
-                cfg.api_key = os.environ["LV_TRANS_AI_API_KEY"]
-                cfg.enabled = True
-            if os.environ.get("LV_TRANS_AI_BASE_URL"):
-                cfg.base_url = os.environ["LV_TRANS_AI_BASE_URL"]
-            if os.environ.get("LV_TRANS_AI_MODEL"):
-                cfg.model = os.environ["LV_TRANS_AI_MODEL"]
-            if os.environ.get("LV_TRANS_AI_PROTOCOL"):
-                cfg.api_protocol = os.environ["LV_TRANS_AI_PROTOCOL"].strip().lower()
-            return cfg
-
-        anthropic_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
-        if anthropic_token or os.environ.get("ANTHROPIC_BASE_URL"):
-            model = os.environ.get("ANTHROPIC_MODEL", "glm-5.2")
-            return cls(
-                enabled=bool(anthropic_token),
-                api_key=anthropic_token,
-                base_url=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
-                model=model,
-                provider_hint="glm" if model.lower().startswith("glm") else "anthropic",
-                api_protocol="anthropic",
-            )
-        api_key = os.environ.get("LV_TRANS_AI_API_KEY", "")
-        return cls(enabled=bool(api_key), api_key=api_key)
+        from ..configuration import ConfigurationService
+        return ConfigurationService.load_conversion_ai(cls, path, adapter=_ConversionAiSourceAdapter())
 
 class AiClient:
     """
@@ -118,11 +79,22 @@ class AiClient:
         self.call_count = 0
         self.success_count = 0
         self.fail_count = 0
+        self.gateway = ModelGateway()
+        self._bound_profile = None
+        self.legacy_override = type(self).chat is not AiClient.chat
+
+    @property
+    def execution_config(self):
+        """Captured execution fields for wire/cache consumers; legacy clients use config."""
+        profile = getattr(self, '_bound_profile', None)
+        return profile if profile is not None else self.config
 
     @property
     def enabled(self) -> bool:
         """True only when both flag and key are set — avoids silent empty calls."""
-        return self.config.enabled and bool(self.config.api_key)
+        profile = getattr(self, '_bound_profile', None)
+        return (profile.enabled if profile is not None else
+                self.config.enabled and bool(self.config.api_key))
 
     def chat(self, system: str, user: str, *, max_tokens: int | None = None) -> str:
         """Send one request using the configured OpenAI or Anthropic wire protocol.
@@ -131,66 +103,40 @@ class AiClient:
         （保持各 provider 默认行为）。codegen LLM 路径传 8192 以容纳完整函数。
         """
 
-        if not self.enabled:
+        from ..configuration import ConfigurationService
+        reentry = _check_ai_reentry(self)
+        profile = (reentry.execution_profile if reentry is not None else
+                   self._bound_profile if self._bound_profile is not None else
+                   ConfigurationService.capture_conversion_ai(self.config))
+        if not profile.enabled:
             raise RuntimeError("AI client not enabled — configure a model service token")
-        anthropic = self.config.api_protocol.strip().lower() == "anthropic"
-        if anthropic:
-            root = self.config.base_url.strip().rstrip("/")
-            url = root if root.endswith("/v1/messages") else (
-                root + "/messages" if root.endswith("/v1") else root + "/v1/messages"
-            )
-            payload = {
-                "model": self.config.model,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-                "max_tokens": max_tokens or 4096,
-                "temperature": 0.1,
-            }
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + self.config.api_key,
-                "anthropic-version": "2023-06-01",
-            }
-        else:
-            url = self.config.base_url.rstrip("/") + "/chat/completions"
-            payload = {
-                "model": self.config.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0.1,
-            }
-            if max_tokens:
-                payload["max_tokens"] = max_tokens
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + self.config.api_key,
-            }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        execution = ConversionExecution(profile, system, user, max_tokens,
+            limit=_MAX_RESPONSE_BYTES, chunk_size=_RESPONSE_READ_CHUNK_BYTES)
+        current_gateway = reentry.gateway if reentry is not None else self.gateway
+        turn = current_gateway.open_turn(ModelRequest(CompatibilityProfile.CONVERSION_CHAT_V1, execution))
         self.call_count += 1
         try:
-            with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            if anthropic:
-                blocks = body.get("content", []) if isinstance(body, dict) else []
-                content = "".join(
-                    str(block.get("text", ""))
-                    for block in blocks
-                    if isinstance(block, dict) and block.get("type") == "text"
-                )
-            else:
-                content = body["choices"][0]["message"]["content"]
+            for event in turn.events():
+                pass
+            content = turn.result().raw_value
+            _check_ai_reentry(self)
             self.success_count += 1
             return content
-        except (urllib.error.URLError, KeyError, json.JSONDecodeError, TimeoutError) as exc:
+        except (urllib.error.URLError, KeyError, json.JSONDecodeError, TimeoutError, _ResponseTooLargeError) as exc:
             self.fail_count += 1
             raise RuntimeError(f"AI call failed: {exc}") from exc
+        except Exception:
+            self.fail_count += 1
+            raise
+
+    def bind_runtime_profile(self, profile=None):
+        """Capture once after application policy; direct legacy calls remain mutable."""
+        from ..configuration import ConfigurationService
+        self._bound_profile = (profile if profile is not None else
+                               ConfigurationService.capture_conversion_ai(self.config))
+        gateway = getattr(self, 'gateway', None)
+        resources = gateway.owner_resources if isinstance(gateway, ModelGateway) else None
+        self.gateway = ModelGateway(owner_resources=resources)
 
     def chat_json(self, system: str, user: str, *, max_tokens: int | None = None) -> dict:
         """Like chat(), but strip markdown fences models often wrap around JSON.
@@ -209,3 +155,34 @@ class AiClient:
         except (ValueError, TypeError):
             return {}
         return result if isinstance(result, dict) else {}
+
+
+import threading as _ai_threading
+_AI_REENTRY_LOCAL = _ai_threading.local()
+
+
+def _check_ai_reentry(current_client):
+    policy = getattr(_AI_REENTRY_LOCAL, 'policy', None)
+    if policy is not None:
+        if current_client is not policy.client:
+            raise ValueError('AI reentry used another client')
+        policy.check(policy.runtime, policy.application, policy.semantic_fn)
+    return policy
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_ai_reentry
+from copyreg import _slotnames as _ai_slotnames
+_ai_slotnames(AiClient)
+_AI_REENTRY_NATIVE = _capture_ai_reentry({
+    "__name__": __name__, "AiClient": AiClient,
+    "ConversionExecution": ConversionExecution, "ConversionProfile": ConversionProfile,
+    "ModelGateway": ModelGateway, "ModelRequest": ModelRequest,
+    "CompatibilityProfile": CompatibilityProfile,
+    "_MAX_RESPONSE_BYTES": _MAX_RESPONSE_BYTES,
+    "_RESPONSE_READ_CHUNK_BYTES": _RESPONSE_READ_CHUNK_BYTES,
+    "_check_ai_reentry": _check_ai_reentry, "_AI_REENTRY_LOCAL": _AI_REENTRY_LOCAL,
+})
+_AI_REENTRY_NATIVE = (globals(),) + _AI_REENTRY_NATIVE[1:]
+_AI_REENTRY_PROPERTIES = tuple((AiClient, name, getattr(AiClient, name).fget,
+                                getattr(AiClient, name).fget.__code__)
+                               for name in ('enabled', 'execution_config'))

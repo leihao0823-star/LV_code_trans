@@ -1,0 +1,82 @@
+/* -- 输入区 ------------------------------------------------------------------------- */
+
+.wb-composer {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-panel);
+  width: min(800px, calc(100% - 32px));
+  margin: 8px auto 16px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+
+.wb-composer-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.wb-composer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.wb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border-radius: 999px;
+  background: var(--surface-inset);
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.wb-chip button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 0 var(--space-1);
+}
+
+.wb-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  padding-top: 2px;
+}
+
+.wb-composer-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.wb-composer-spacer {
+  flex: 1;
+}
+
+.wb-composer-input {
+  width: 100%;
+  min-height: 52px;
+  max-height: var(--wb-input-max-height, 240px);
+  resize: none;
+  border: none;
+  background: transparent;
+  padding: 4px;
+  line-height: 1.6;
+}
+
+.wb-spin {
+  animation: wb-spin 0.9s linear infinite;
+}

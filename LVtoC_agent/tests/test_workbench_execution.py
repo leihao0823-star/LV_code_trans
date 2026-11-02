@@ -1220,8 +1220,30 @@ def _trusted_setup(tmp_path, monkeypatch, *, name, result, target="", repeat=1, 
 
 def _proof(path, *, target="python", status="succeeded", **extra):
     return dict(target=target, generated=True, source_file=str(path), status=status,
-                contract="passed", lowering="SUCCESS", syntax="passed" if target == "python" else "not_run",
+                contract="passed", code_review="passed", lowering="SUCCESS",
+                syntax="passed" if target == "python" else "not_run",
                 compile="not_run", runtime="not_run", behavior="not_run", **extra)
+
+
+def test_conversion_code_artifacts_require_completed_review(tmp_path):
+    from lv_trans.workbench.tool_results import adapt_tool_result
+
+    source = tmp_path / "generated.py"
+    source.write_text("print(1)\n", encoding="utf-8")
+    for review in (None, "not_verified", "failed"):
+        proof = _proof(source)
+        if review is None:
+            proof.pop("code_review")
+        else:
+            proof["code_review"] = review
+        result = {"ok": True, "target": "python", "source_file": str(source),
+                  "requested_artifact": proof, "requested_target_status": "succeeded"}
+        adapted = adapt_tool_result("convert_vi", result, output_root=str(tmp_path), target="python")
+        assert all(artifact.kind != "code" for artifact in adapted.artifacts)
+    proof["code_review"] = "passed"
+    result["requested_artifact"] = proof
+    adapted = adapt_tool_result("convert_vi", result, output_root=str(tmp_path), target="python")
+    assert [artifact.backend_path for artifact in adapted.artifacts if artifact.kind == "code"]
 
 
 def test_trusted_production_inspect_artifact_before_terminal_and_replay(tmp_path, monkeypatch):
@@ -1261,7 +1283,12 @@ def test_trusted_production_inspect_artifact_before_terminal_and_replay(tmp_path
         with pytest.raises(WorkbenchError):
             harness.service.preview_artifact(other.id, record.request_id, artifact.artifact_id)
         # A real late execute still cannot publish after terminal, nor can callbacks.
-        client.registry.execute("inspect_vi", client.arguments)
+        from lv_trans.application.context import TaskEndedError
+        ledger = client.registry._execution_context.ledger
+        before_calls = ledger.observation()['tool_call']
+        with pytest.raises(TaskEndedError):
+            client.registry.execute("inspect_vi", client.arguments)
+        assert ledger.observation()['tool_call'] == before_calls
         client.on_tool("start", "inspect_vi", {})
         client.on_tool("done", "inspect_vi", result)
         assert len(harness.service.list_run_artifacts(conversation.id, record.request_id)) == 1
@@ -1584,7 +1611,8 @@ def test_result_adapter_fail_closed_missing_proof_target_and_progress(tmp_path):
     assert normalize_tool_status("read_vi_section", {"section_text": "raw"}) == "failed"
     assert normalize_tool_status("read_vi_section", {"total_chars": 2, "section_text": "raw"}) == "succeeded"
     assert proof_summary(dict(proof, error="secret", runtime="private-path", source="raw", compile="passed")) == {
-        "generated": True, "status": "succeeded", "contract": "passed", "lowering": "success",
+            "generated": True, "status": "succeeded", "contract": "passed", "code_review": "passed",
+            "lowering": "success",
         "syntax": "passed", "compile": "passed", "behavior": "not_run",
     }
     harness = _Harness(tmp_path)
@@ -1643,4 +1671,718 @@ def test_trusted_resolution_rebinding_fails_closed(tmp_path, monkeypatch, reboun
         assert harness.service.get_run(conversation.id, record.request_id).projection["tools"][0]["status"] == "failed"
     finally:
         monkeypatch.setattr(Path, "resolve", original)
+        harness.close()
+
+
+# Fixed-watermark history integration: real service/store, no provider calls.
+def _prefix_message(repository, conversation_id, content, *, memory_version=None):
+    from lv_trans.workbench.models import MessageKind, MessageRole
+    body = {"content": content}
+    if memory_version is not None:
+        body.update(memory_key="prefix-memory", memory_version=memory_version,
+                    nested={"values": [memory_version]})
+    return repository.append_message(
+        conversation_id, request_id="", role=MessageRole.user,
+        kind=MessageKind.tool_memory if memory_version is not None else MessageKind.message,
+        body=body)
+
+
+@pytest.mark.parametrize("count", [0, 400])
+def test_submit_uses_one_prefix_despite_committed_appends(tmp_path, monkeypatch, count):
+    harness = _Harness(tmp_path)
+    clients = []
+    def build():
+        client = ScriptedClient()
+        clients.append(client)
+        return client
+    harness.configure(build)
+    repository = harness.service.conversations
+    conversation = harness.new_conversation()
+    other = WorkbenchStore(tmp_path / "workbench.db")
+    writer = ConversationRepository(other)
+    try:
+        for ordinal in range(max(0, count - 1)):
+            _prefix_message(repository, conversation.id, str(ordinal))
+        if count:
+            _prefix_message(repository, conversation.id, "old memory", memory_version=1)
+        capture = repository.capture_history_ordinal
+        listing = repository.list_messages
+        captures, boundaries = [], []
+        def capture_then_append(cid):
+            upper = capture(cid)
+            captures.append(upper)
+            _prefix_message(writer, cid, "new memory", memory_version=2)
+            return upper
+        def append_between_pages(cid, **kwargs):
+            boundaries.append(kwargs["through_ordinal"])
+            rows = listing(cid, **kwargs)
+            if kwargs["after_ordinal"] == 0:
+                _prefix_message(writer, cid, "between pages")
+            return rows
+        monkeypatch.setattr(repository, "capture_history_ordinal", capture_then_append)
+        monkeypatch.setattr(repository, "list_messages", append_between_pages)
+        harness.send(conversation.id, "current")
+        harness.scheduler.run_next()
+        request = clients[0].calls[0]["messages"]
+        assert captures == [count] and boundaries == [count] * (count // 200 + 1)
+        assert [m["content"] for m in request] == ([str(i) for i in range(count - 1)] + ["old memory"] if count else []) + ["current"]
+        monkeypatch.setattr(repository, "capture_history_ordinal", capture)
+        monkeypatch.setattr(repository, "list_messages", listing)
+        harness.send(conversation.id, "next")
+        harness.scheduler.run_next()
+        latest = [m for m in clients[1].calls[0]["messages"] if m.get("memory_key") == "prefix-memory"]
+        assert len(latest) == 1 and latest[0]["memory_version"] == 2
+        latest[0]["nested"]["values"].append("client mutation")
+        persisted = [m for m in listing(conversation.id, after_ordinal=count) if m.kind == "tool_memory"]
+        assert persisted[0].payload["nested"]["values"] == [2]
+    finally:
+        other.close()
+        harness.close()
+
+
+def test_submit_crosses_page_boundary_without_inheriting_cleared_memory_paths(tmp_path):
+    from lv_trans.desktop_tools import DesktopToolRegistry
+    from lv_trans.workbench.models import MessageKind, MessageRole
+
+    harness = _Harness(tmp_path)
+    client = ScriptedClient()
+    harness.configure(lambda: client)
+    conversation = harness.new_conversation()
+    repository = harness.service.conversations
+    local_path = str(tmp_path / "main.vi")
+    try:
+        for ordinal in range(1, 199):
+            _prefix_message(repository, conversation.id, str(ordinal))
+        repository.append_message(conversation.id, request_id="", role=MessageRole.system,
+            kind=MessageKind.tool_memory, body={"content": "obsolete memory", "memory_key": "main",
+                "local_path": local_path, "subvi_paths": [str(tmp_path / "stale.vi")],
+                "obsolete": {"must_disappear": True}})
+        repository.append_message(conversation.id, request_id="", role=MessageRole.assistant,
+            kind=MessageKind.message, body={"content": "assistant at boundary"})
+        repository.append_message(conversation.id, request_id="", role=MessageRole.system,
+            kind=MessageKind.tool_memory, body={"content": "cleared memory", "memory_key": "main",
+                "local_path": local_path, "subvi_paths": []})
+        repository.append_message(conversation.id, request_id="", role=MessageRole.system,
+            kind=MessageKind.message, body={"content": "tool result content"})
+        _prefix_message(repository, conversation.id, "next user")
+        assert repository.capture_history_ordinal(conversation.id) == 203
+        harness.send(conversation.id, "current")
+        assert harness.scheduler.run_next()
+        messages = client.calls[0]["messages"]
+        assert [item["content"] for item in messages] == [str(i) for i in range(1, 199)] + [
+            "assistant at boundary", "cleared memory", "tool result content", "next user", "current"]
+        memory = [item for item in messages if item.get("memory_key") == "main"]
+        assert len(memory) == 1 and memory[0]["subvi_paths"] == []
+        assert "obsolete" not in memory[0]
+        registry = DesktopToolRegistry(output_root=tmp_path / "projection-output")
+        registry.authorize_from_messages(messages)
+        assert registry.authorized_vi_paths() == []
+        assert registry._discovered_subvi_paths == []
+        assert all(not children for children in registry._main_to_subvis.values())
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 200])
+def test_streamed_history_projection_preserves_memory_order_and_copies(page_size):
+    from copy import deepcopy
+    from lv_trans.workbench.models import MessageRecord
+    from lv_trans.workbench.service import (
+        _project_model_request_pages, project_model_request,
+    )
+
+    def row(ordinal, role, kind, payload):
+        return MessageRecord(str(ordinal), "fixture", ordinal, "", role, kind, 1, payload)
+
+    quote = {"source": {"content": "quoted", "nested": [1]}}
+    records = [
+        row(1, "user", "message", {"content": "first", "quoted_message": quote}),
+        row(8, "system", "tool_memory", {"content": "winner", "memory_key": "a", "nested": [8]}),
+        row(3, "assistant", "message", {"content": ""}),
+        row(7, "system", "tool_memory", {"content": "older", "memory_key": "a"}),
+        row(8, "system", "tool_memory", {"content": "equal ordinal loses", "memory_key": "a"}),
+        row(9, "system", "tool_memory", {"content": "unkeyed", "nested": [9]}),
+        row(10, "assistant", "message", {"content": "last"}),
+    ]
+    expected = project_model_request(records, "current", quote)
+    pages = (records[index:index + page_size] for index in range(0, len(records), page_size))
+    result = _project_model_request_pages(pages, "current", quote)
+    assert result == expected
+    assert [item["content"] for item in result] == ["first", "winner", "unkeyed", "last", "current"]
+    original = deepcopy([record.payload for record in records])
+    result[0]["quoted_message"]["source"]["nested"].append("changed")
+    result[1]["nested"].append("changed")
+    result[-1]["quoted_message"]["source"]["nested"].append("changed")
+    assert [record.payload for record in records] == original
+    assert quote["source"]["nested"] == [1]
+
+
+@pytest.mark.parametrize("count", [1000, 10000])
+def test_submit_bounds_raw_history_to_page_and_latest_memories(count):
+    import weakref
+    from types import SimpleNamespace
+    from lv_trans.workbench.models import MessageRecord
+    from lv_trans.workbench.run_application import RunApplicationService
+    from lv_trans.application.context import ExecutionContext
+
+    references, boundaries, observed_live = [], [], []
+    def listing(cid, *, after_ordinal=0, through_ordinal=None):
+        live = sum(reference() is not None for reference in references)
+        observed_live.append(live)
+        # No complete raw prefix survives into the next repository query.
+        assert live <= 200 + 16 + 1
+        boundaries.append(through_ordinal)
+        rows = []
+        for ordinal in range(after_ordinal + 1, min(after_ordinal + 200, count) + 1):
+            memory = ordinal % 10 != 0
+            payload = {"content": str(ordinal), "unused_metadata": "x" * 4096 + str(ordinal)}
+            if memory:
+                payload.update(memory_key=str(ordinal % 16), memory_version=ordinal)
+            record = MessageRecord(str(ordinal), cid, ordinal, "", "system" if memory else "user",
+                                   "tool_memory" if memory else "message", 1, payload)
+            references.append(weakref.ref(record))
+            rows.append(record)
+        observed_live.append(sum(reference() is not None for reference in references))
+        assert observed_live[-1] <= 217
+        return rows
+
+    captures = []
+    def capture(cid):
+        captures.append(cid)
+        return count
+    def consume(**kwargs):
+        history = kwargs["messages"]
+        history.bind_execution_context(ExecutionContext())
+        return list(history)
+    service = SimpleNamespace(
+        _require_visible_conversation=lambda cid: None,
+        runs=SimpleNamespace(get_run_by_idempotency_key=lambda *args: None),
+        settings=SimpleNamespace(capture_run=lambda *args: SimpleNamespace(summary=lambda: {})),
+        conversations=SimpleNamespace(capture_history_ordinal=capture, list_messages=listing),
+        engine=SimpleNamespace(submit=consume),
+    )
+    result = RunApplicationService(service).submit("fixture", "current", idempotency_key="fixture")
+    latest = {}
+    for ordinal in range(1, count + 1):
+        if ordinal % 10:
+            latest[str(ordinal % 16)] = ordinal
+    expected = [str(ordinal) for ordinal in range(1, count + 1)
+                if ordinal % 10 == 0 or latest[str(ordinal % 16)] == ordinal] + ["current"]
+    assert [item["content"] for item in result] == expected
+    assert captures == ["fixture"] and boundaries == [count] * (count // 200 + 1)
+    assert max(observed_live) <= 217
+    assert not any(reference() is not None for reference in references)
+
+
+def test_explicit_tool_pairs_and_idempotency_skip_history_capture(tmp_path, monkeypatch):
+    harness = _Harness(tmp_path)
+    client = ScriptedClient()
+    harness.configure(lambda: client)
+    conversation = harness.new_conversation()
+    def forbidden(*args, **kwargs):
+        raise AssertionError("explicit messages/idempotent replay must not read history")
+    monkeypatch.setattr(harness.service.conversations, "capture_history_ordinal", forbidden)
+    monkeypatch.setattr(harness.service.conversations, "list_messages", forbidden)
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "inspect", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "result"},
+        {"role": "user", "content": "current"},
+    ]
+    try:
+        first = harness.send(conversation.id, "current", idempotency_key="same", messages=messages)
+        harness.scheduler.run_next()
+        assert client.calls[0]["messages"] == messages
+        replay = harness.send(conversation.id, "current", idempotency_key="same")
+        assert replay.request_id == first.request_id and len(harness.scheduler._entries) == 1
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("failure", ["capture", "second_page", "soft_delete"])
+def test_history_failure_acceptance_boundary_and_consumed_grant(tmp_path, monkeypatch, failure):
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient())
+    repository = harness.service.conversations
+    conversation = harness.new_conversation()
+    for ordinal in range(201):
+        source = _prefix_message(repository, conversation.id, str(ordinal))
+    grant = harness.service.grants.issue(conversation_id=conversation.id,
+        purpose="composer-attachment", kind="folder", path=str(tmp_path))
+    capture = repository.capture_history_ordinal
+    listing = repository.list_messages
+    seen = []
+    def checked_capture(cid):
+        assert harness.service.get_conversation_state(cid).approved_vi_folders
+        seen.append("capture after grant")
+        if failure == "capture":
+            raise OSError("history capture failed")
+        return capture(cid)
+    def checked_page(cid, **kwargs):
+        if failure == "second_page" and kwargs["after_ordinal"]:
+            raise OSError("history page failed")
+        rows = listing(cid, **kwargs)
+        if failure == "soft_delete" and not kwargs["after_ordinal"]:
+            current = repository.get(cid)
+            repository.delete(cid, current.revision)
+        return rows
+    monkeypatch.setattr(repository, "capture_history_ordinal", checked_capture)
+    monkeypatch.setattr(repository, "list_messages", checked_page)
+    try:
+        expected_error = OSError if failure == "capture" else WorkbenchError
+        with pytest.raises(expected_error) as error:
+            harness.send(conversation.id, "must not persist", quote_message_id=source.id,
+                         attachment_grant_ids=[grant.grant_id], idempotency_key="history-failure")
+        if failure == "capture":
+            assert str(error.value) == "history capture failed"
+        else:
+            assert error.value.code.value == "internal"
+            assert isinstance(error.value.__cause__, OSError if failure == "second_page" else WorkbenchError)
+            if failure == "soft_delete":
+                # Acceptance makes this a refused deletion, not a deleted source.
+                assert error.value.__cause__.code.value == "active_run_exists"
+                assert repository.get(conversation.id).deleted is False
+        assert seen == ["capture after grant"] and harness.scheduler._entries == []
+        accepted = int(failure != "capture")
+        assert harness.service._store.execute(lambda connection: connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0]) == accepted
+        assert capture(conversation.id) == 201 + accepted
+        persisted = listing(conversation.id) + listing(conversation.id, after_ordinal=200)
+        assert sum(m.payload["content"].startswith("must not persist") for m in persisted) == accepted
+        if accepted:
+            record = harness.service.runs.get_run_by_idempotency_key(conversation.id, "history-failure")
+            assert record.status == "failed"
+            replay = harness.send(conversation.id, "must not persist", quote_message_id=source.id,
+                                  attachment_grant_ids=[grant.grant_id], idempotency_key="history-failure")
+            assert replay.request_id == record.request_id
+            assert all(state.active == 0 for state in harness.service.engine.resource_observation())
+        if failure != "soft_delete":
+            # Redemption is intentionally independent; the failed read cannot refund it.
+            monkeypatch.setattr(repository, "capture_history_ordinal", capture)
+            monkeypatch.setattr(repository, "list_messages", listing)
+            with pytest.raises(WorkbenchError):
+                harness.send(conversation.id, "retry", attachment_grant_ids=[grant.grant_id])
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("at", ["last_page", "projection"])
+def test_accepted_history_cancel_keeps_one_fact_without_queueing(tmp_path, monkeypatch, at):
+    import lv_trans.workbench.service as service_module
+    harness = _Harness(tmp_path)
+    client = ScriptedClient()
+    harness.configure(lambda: client)
+    cid = harness.new_conversation().id
+    repository = harness.service.conversations
+    _prefix_message(repository, cid, "before")
+    original = repository.list_messages if at == "last_page" else service_module._project_model_request_pages
+    def cancel_after(*args, **kwargs):
+        result = original(*args, **kwargs)
+        record = harness.service.runs.get_run_by_idempotency_key(cid, "cancel-prefix")
+        assert record is not None
+        harness.service.cancel_run(cid, record.request_id)
+        return result
+    if at == "last_page":
+        monkeypatch.setattr(repository, "list_messages", cancel_after)
+    else:
+        monkeypatch.setattr(service_module, "_project_model_request_pages", cancel_after)
+    try:
+        record = harness.send(cid, "current", idempotency_key="cancel-prefix")
+        assert record.status == "canceled" and not harness.scheduler.pending() and not client.calls
+        assert harness.send(cid, "current", idempotency_key="cancel-prefix").request_id == record.request_id
+        monkeypatch.undo()
+        assert [m.payload["content"] for m in repository.list_messages(cid)] == ["before", "current"]
+        assert all(state.active == 0 for state in harness.service.engine.resource_observation())
+        assert not harness.service.engine._handles
+    finally:
+        harness.close()
+
+
+def test_accepted_projection_error_is_private_and_concurrent_retry_keeps_one_fact(tmp_path, monkeypatch):
+    import lv_trans.workbench.service as service_module
+    harness = _Harness(tmp_path)
+    client = ScriptedClient()
+    harness.configure(lambda: client)
+    cid = harness.new_conversation().id
+    entered, release, retry_started = threading.Event(), threading.Event(), threading.Event()
+    outcomes, errors = [], []
+    def broken(*args, **kwargs):
+        assert harness.service.runs.get_run_by_idempotency_key(cid, "same-failure") is not None
+        entered.set()
+        assert release.wait(5)
+        raise RuntimeError("private projection diagnostic")
+    monkeypatch.setattr(service_module, "_project_model_request_pages", broken)
+    def submit(first):
+        if not first:
+            retry_started.set()
+        try:
+            outcomes.append(harness.send(cid, "current", idempotency_key="same-failure"))
+        except BaseException as error:
+            errors.append(error)
+    worker = threading.Thread(target=submit, args=(True,))
+    retry = threading.Thread(target=submit, args=(False,))
+    try:
+        worker.start()
+        assert entered.wait(5)
+        retry.start()
+        assert retry_started.wait(5)
+    finally:
+        release.set()
+        worker.join(5)
+        if retry.ident is not None:
+            retry.join(5)
+    try:
+        assert not worker.is_alive() and not retry.is_alive()
+        assert len(errors) == len(outcomes) == 1
+        assert isinstance(errors[0], WorkbenchError) and errors[0].code.value == "internal"
+        assert "private projection diagnostic" not in str(errors[0])
+        assert outcomes[0].status == "failed" and not harness.scheduler.pending()
+        assert [m.payload["content"] for m in harness.service.conversations.list_messages(cid)] == ["current"]
+        assert not client.calls and not harness.service.engine._handles
+        assert all(state.active == 0 for state in harness.service.engine.resource_observation())
+    finally:
+        harness.close()
+
+
+def test_real_cancel_completes_while_history_waits_between_pages(tmp_path, monkeypatch):
+    from lv_trans.agent.contracts import RunMemoryUpdate
+    import lv_trans.workbench.conversations as module
+    harness = _Harness(tmp_path)
+    ready, first, release, queued, canceled = (threading.Event() for _ in range(5))
+    closed = threading.Event()
+    captured = {}
+    class WaitingClient:
+        memory_updates = (RunMemoryUpdate("cancel-fact", 1, {"content": "kept"}),)
+        def agent_stream(self, messages, stop_event, tool_registry, **kwargs):
+            captured["stop"] = stop_event
+            ready.set()
+            assert stop_event.wait(10)
+            return
+            yield ""
+        def cancel(self):
+            closed.set()
+    clients = iter([WaitingClient(), ScriptedClient()])
+    harness.configure(lambda: next(clients))
+    active = harness.new_conversation("active")
+    history = harness.new_conversation("history")
+    for ordinal in range(401):
+        _prefix_message(harness.service.conversations, history.id, str(ordinal))
+    run = harness.send(active.id, "waiting")
+    worker = harness.scheduler.run_next_async()
+    assert ready.wait(5)
+    decode = module._row_to_message
+    listing = harness.service.conversations.list_messages
+    queue = harness.service._store._executor._queue
+    put = queue.put
+    decoded, errors = [], []
+    def gated_decode(row):
+        if row[1] == history.id:
+            if not decoded:
+                first.set()
+                assert release.wait(5)
+            decoded.append(row[3])
+        return decode(row)
+    def between_pages(cid, **kwargs):
+        if cid == history.id and kwargs["after_ordinal"]:
+            # Deliberately park only the caller. The executor must be free for cancel.
+            assert canceled.wait(5)
+        return listing(cid, **kwargs)
+    def observed_put(item, *args, **kwargs):
+        put(item, *args, **kwargs)
+        if threading.current_thread().name == "prefix-cancel":
+            queued.set()
+    monkeypatch.setattr(module, "_row_to_message", gated_decode)
+    monkeypatch.setattr(harness.service.conversations, "list_messages", between_pages)
+    monkeypatch.setattr(queue, "put", observed_put)
+    def submit():
+        try:
+            harness.send(history.id, "new request")
+        except BaseException as error:
+            errors.append(error)
+    def cancel():
+        try:
+            harness.service.cancel_run(active.id, run.request_id)
+            assert len(decoded) == 200 and captured["stop"].is_set()
+            canceled.set()
+        except BaseException as error:
+            errors.append(error)
+    reader = threading.Thread(target=submit)
+    canceller = threading.Thread(target=cancel, name="prefix-cancel")
+    try:
+        reader.start()
+        assert first.wait(5)
+        canceller.start()
+        assert queued.wait(5)
+        release.set()
+        for thread in (reader, canceller, worker):
+            thread.join(10)
+        assert not errors and not any(thread.is_alive() for thread in (reader, canceller, worker))
+        assert decoded == list(range(1, 402)) and canceled.is_set() and closed.is_set()
+        assert harness.service.get_run(active.id, run.request_id).status == "canceled"
+        events = _events_of(harness, active.id, run.request_id)
+        assert events.count(EventType.run_terminal) == 1 and EventType.run_force_cancel_requested not in events
+        memory = listing(active.id)
+        assert any(item.kind == "tool_memory" and item.payload["content"] == "kept" for item in memory)
+    finally:
+        release.set()
+        captured["stop"].set()
+        for thread in (reader, canceller, worker):
+            if thread.ident is not None:
+                thread.join(10)
+        monkeypatch.undo()
+        harness.close()
+    assert not harness.service._store._executor._thread.is_alive()
+
+
+# W2.5 uses the actual accepted factory/runtime/gateway/registry/adapter chain.
+def _w25_production_harness(tmp_path, monkeypatch):
+    from lv_trans.concurrency.com_broker import ComExtractionBroker
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+    from lv_trans.workbench import production
+    from lv_trans.llm.model_settings import ModelSettings
+    monkeypatch.setattr(ModelSettings, 'load', lambda *a, **k: pytest.fail('accepted task must not reload settings'))
+    clients, registries, advisor_calls, captures = [], [], [], []
+    class Secret:
+        def load(self, identity): return 'synthetic-w25'
+    class Advisor:
+        session_valid = True
+        restart_count = 0
+        last_restart_reason = ''
+        def resource_observation(self): return OwnerResourceObservation(False, False, True)
+        def connect(self): advisor_calls.append('connect'); return 'synthetic-advisor'
+        def get_subvi_info(self, path, need_pic=False):
+            assert registries[0]._execution_context.ledger.observation()['resource'] == 1
+            advisor_calls.append('info'); return 'Inputs:\n  Input (Double)\nOutputs:\n  Output (Double)\n'
+        def get_vi_content(self, path, need_pic=False):
+            assert registries[0]._execution_context.ledger.observation()['resource'] == 1
+            advisor_calls.append('pseudo')
+            return 'from viscriptpy import *\nVI=vi.VI("main.vi")\nmain_diagram=VI.diagram\nter_1=ctl_Input.t+1\nter_1.connectTo(ctl_Output.t)\n'
+        def set_cancel_event(self, event): self.event = event
+        def request_cancel(self): self.event.set()
+        def close(self): pass
+    broker = ComExtractionBroker(Advisor)
+    harness = _Harness(tmp_path)
+    harness.service.settings._secret_store = Secret()
+    capture = harness.service.settings.capture_run
+    def captured(*args, **kwargs):
+        value = capture(*args, **kwargs); captures.append(value); return value
+    monkeypatch.setattr(harness.service.settings, 'capture_run', captured)
+    factory = production.make_client_factory(settings_reader=lambda: pytest.fail('worker reread'), secret_store=Secret())
+    def build(configuration):
+        client = factory(configuration); clients.append(client); return client
+    def registry():
+        value = production.WorkbenchToolRegistry(com_broker=broker,
+            conversations=harness.service.conversations, output_root=tmp_path / 'out')
+        registries.append(value); return value
+    harness.configure(build, registry)
+    return harness, broker, clients, registries, advisor_calls, captures
+
+
+def test_actual_production_accept_tool_capture_and_terminal_share_one_task(tmp_path, monkeypatch):
+    import json
+    from lv_trans.application.context import TaskEndedError
+    from lv_trans.workbench.service import ATTACHMENT_GRANT_PURPOSE
+    harness, broker, clients, registries, advisor_calls, captures = _w25_production_harness(tmp_path, monkeypatch)
+    vi = tmp_path / 'main.vi'; vi.write_bytes(b'synthetic source')
+    requests, responses = [], []
+    class Response:
+        headers = {'Content-Type': 'application/json'}
+        def __init__(self, message):
+            self.body = json.dumps({'choices': [{'message': message, 'finish_reason': 'stop'}]}).encode(); self.offset = 0; self.closed = False
+        def read(self, size=-1):
+            end = len(self.body) if size < 0 else self.offset + size
+            data = self.body[self.offset:end]; self.offset += len(data); return data
+        def __enter__(self): return self
+        def __exit__(self, *args): self.close()
+        def close(self): self.closed = True
+    def opened(request, timeout):
+        requests.append(json.loads(request.data))
+        message = {'role': 'assistant', 'content': 'finished'}
+        if len(requests) == 1:
+            message = {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'inspect', 'type': 'function',
+                'function': {'name': 'inspect_vi', 'arguments': json.dumps({'vi_path': str(vi)})}}]}
+        response = Response(message); responses.append(response); return response
+    monkeypatch.setattr('urllib.request.urlopen', opened)
+    conversation = harness.new_conversation()
+    grant = harness.service.grants.issue(conversation_id=conversation.id, purpose=ATTACHMENT_GRANT_PURPOSE, kind='file', path=str(vi))
+    try:
+        run = harness.send(conversation.id, 'inspect', idempotency_key='w25', skill_ids=['vi-inspection'], attachment_grant_ids=[grant.grant_id])
+        root = clients[0].execution_context
+        assert root is registries[0]._execution_context
+        assert root.ledger.request_id == run.request_id and root.snapshot_status == 'captured'
+        harness.service.update_settings('chat', 0, {'provider': 'DeepSeek'})
+        replay = harness.send(conversation.id, 'inspect', idempotency_key='w25', skill_ids=['vi-inspection'], attachment_grant_ids=[grant.grant_id])
+        assert replay.request_id == run.request_id and len(clients) == len(registries) == len(captures) == 1
+        harness.scheduler.run_next()
+        record = harness.service.get_run(conversation.id, run.request_id)
+        assert record.status == 'completed'
+        assert advisor_calls == ['connect', 'info', 'pseudo']
+        assert len(requests) == 2 and all(r['model'] == captures[0].model_profile.model for r in requests)
+        assert all(r.closed for r in responses)
+        counts = root.ledger.observation()
+        # Runtime performs its initial inspection, then the model asks for a cached inspection.
+        assert counts['model_call'] == counts['http_attempt'] == counts['tool_call'] == 2 and counts['resource'] == 0
+        assert clients[0].host.executor.execution_context is root
+        assert _events_of(harness, conversation.id, run.request_id).count(EventType.run_terminal) == 1
+        with pytest.raises(TaskEndedError): registries[0].execute('inspect_vi', {'vi_path': str(vi)})
+        assert root.ledger.observation()['tool_call'] == 2
+    finally:
+        harness.close(); broker.close()
+
+
+def test_actual_production_cancel_keeps_opener_capacity_after_handle_removal(tmp_path, monkeypatch):
+    from lv_trans.llm.protocol import _RequestCanceled
+    harness, broker, clients, registries, advisor_calls, captures = _w25_production_harness(tmp_path, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    closed = threading.Event()
+    class Response:
+        headers = {'Content-Type': 'application/json'}
+        def close(self): closed.set()
+    def opened(request, timeout):
+        entered.set(); assert release.wait(5); return Response()
+    monkeypatch.setattr('urllib.request.urlopen', opened)
+    conversation = harness.new_conversation()
+    try:
+        run = harness.send(conversation.id, 'hello', idempotency_key='cancel-w25')
+        root = clients[0].execution_context
+        worker = harness.scheduler.run_next_async(); assert entered.wait(2)
+        harness.service.cancel_run(conversation.id, run.request_id); worker.join(2)
+        assert not worker.is_alive() and harness.service.get_run(conversation.id, run.request_id).status == 'canceled'
+        assert run.request_id not in harness.service.engine._handles
+        states = harness.service.engine.resource_observation()
+        assert sum(state.pending for state in states) >= 1 and root.ledger.observation()['resource'] == 1
+        assert advisor_calls == []
+        release.set(); assert closed.wait(2)
+        assert _wait_until(lambda: root.owner_resources.observation().active == 0)
+        assert root.ledger.observation()['resource'] == 0 and root.ledger.observation()['http_attempt'] == 1
+        assert _events_of(harness, conversation.id, run.request_id).count(EventType.run_terminal) == 1
+    finally:
+        release.set(); harness.close(); broker.close()
+
+
+def test_actual_production_repeated_tasks_do_not_retain_empty_http_banks(tmp_path, monkeypatch):
+    import json
+    harness, broker, clients, registries, advisor_calls, captures = _w25_production_harness(tmp_path, monkeypatch)
+    class Response:
+        headers = {'Content-Type': 'application/json'}
+        def __init__(self):
+            self.body = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': 'done'}, 'finish_reason': 'stop'}]}).encode()
+        def read(self, size=-1):
+            value = self.body if size < 0 else self.body[:size]
+            self.body = self.body[len(value):]
+            return value
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def close(self): pass
+    monkeypatch.setattr('urllib.request.urlopen', lambda *a, **k: Response())
+    conversation = harness.new_conversation()
+    try:
+        bank = broker.owner_resources
+        baseline = len(bank._related)
+        for index in range(8):
+            run = harness.send(conversation.id, 'hello', idempotency_key='bank-{}'.format(index))
+            harness.scheduler.run_next()
+            assert harness.service.get_run(conversation.id, run.request_id).status == 'completed'
+            assert bank.observation().active == 0
+            assert len(bank._related) == baseline and not bank._related_users
+        assert len(clients) == 8 and advisor_calls == []
+    finally:
+        harness.close(); broker.close()
+
+
+def test_production_default_profile_snapshot_and_child_use_the_accepted_ledger(tmp_path, monkeypatch):
+    import json
+    from lv_trans.contracts.budgets import default_finite_budget_profile
+    harness, broker, clients, registries, advisor_calls, captures = _w25_production_harness(tmp_path, monkeypatch)
+    class Response:
+        headers = {"Content-Type": "application/json"}
+        def __init__(self):
+            self.body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "done"},
+                                                 "finish_reason": "stop"}]}).encode()
+        def read(self, size=-1):
+            data = self.body if size < 0 else self.body[:size]
+            self.body = self.body[len(data):]
+            return data
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.close()
+        def close(self):
+            pass
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: Response())
+    conversation = harness.new_conversation()
+    child = None
+    try:
+        run = harness.send(conversation.id, "hello", idempotency_key="finite-default")
+        context = clients[0].execution_context
+        profile = default_finite_budget_profile()
+        assert context is registries[0]._execution_context
+        assert context.ledger.request_id == run.request_id
+        assert context.ledger.finite_profile == profile
+        assert context.snapshot.budget_policy_identity == context.ledger.budget_identity
+        child = clients[0]._new_child_client(clients[0].profile)
+        assert child.execution_context.ledger is context.ledger
+        assert child.execution_context.ledger.budget_identity == context.ledger.budget_identity
+        child.close_scope()
+        child = None
+        assert not context.scope.event.is_set()
+        harness.scheduler.run_next()
+        assert harness.service.get_run(conversation.id, run.request_id).status == "completed"
+        counts = context.ledger.observation()
+        assert counts["model_call"] == counts["http_attempt"] == 1 and counts["resource"] == 0
+        assert context.ledger.measurements()["context_chars"] > 6000
+    finally:
+        if child is not None:
+            child.close_scope()
+        harness.close()
+        broker.close()
+
+
+def test_cached_section_result_cannot_register_inspection_or_conversion_artifacts(tmp_path):
+    from lv_trans.workbench.tool_results import adapt_tool_result
+
+    report = str(tmp_path / 'report.json')
+    source = str(tmp_path / 'source.py')
+    value = {
+        'ok': True, 'total_chars': 10, 'section_text': 'cached', 'target': 'python',
+        'report_file': report, 'record_file': report, 'source_file': source,
+        'logic_tree': {'logic_tree_file': report},
+        'requested_artifact': _proof(source),
+        'requested_target_status': 'succeeded',
+        'results': [{'ok': True, 'report_file': report, 'source_file': source}],
+    }
+    result = adapt_tool_result('read_vi_section', value, output_root=str(tmp_path), target='python')
+    assert result.status == 'succeeded'
+    assert result.artifacts == ()
+
+
+@pytest.mark.parametrize("boundary", ["quote", "grant", "configuration"])
+def test_history_input_preacceptance_checks_never_enter_engine(tmp_path, monkeypatch, boundary):
+    from lv_trans.workbench import run_application
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient())
+    cid = harness.new_conversation().id
+    reached = []
+    def broken(*args, **kwargs):
+        reached.append(boundary)
+        raise OSError("preacceptance fixture")
+    def forbidden(*args, **kwargs):
+        pytest.fail("Failed preacceptance checks must not capture or accept")
+    monkeypatch.setattr(harness.service.engine, "submit", forbidden)
+    monkeypatch.setattr(harness.service.conversations, "capture_history_ordinal", forbidden)
+    kwargs = {}
+    if boundary == "quote":
+        monkeypatch.setattr(run_application, "resolve_message_quote", broken)
+        kwargs["quote_message_id"] = "synthetic"
+    elif boundary == "grant":
+        monkeypatch.setattr(harness.service, "apply_grants_to_policy", broken)
+        kwargs["attachment_grant_ids"] = ["synthetic"]
+    else:
+        monkeypatch.setattr(harness.service.settings, "capture_run", broken)
+    try:
+        with pytest.raises(OSError, match="preacceptance fixture"):
+            harness.send(cid, "current", idempotency_key="before-acceptance", **kwargs)
+        assert reached == [boundary]
+        assert harness.service.runs.get_run_by_idempotency_key(cid, "before-acceptance") is None
+        assert harness.service.conversations.list_messages(cid) == []
+        assert not harness.scheduler.pending()
+    finally:
         harness.close()

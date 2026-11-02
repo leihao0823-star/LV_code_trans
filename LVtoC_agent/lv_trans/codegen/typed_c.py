@@ -88,6 +88,10 @@ class TypedCEmitter:
             literal = value["literal"]
             if typ.kind == LvTypeKind.BOOLEAN:
                 return "true" if ast.literal_eval(literal) else "false"
+            if typ.kind == LvTypeKind.I32 and getattr(self, "_source_operation_plan", None) is not None:
+                # This profile already checked spelling/value identity. Python's
+                # octal/binary/separator spellings are not portable C literals.
+                return str(value["value"])
             # A DBL-typed integer lexeme must not trigger integer division in C.
             return "((double)({}))".format(literal) if typ.kind == LvTypeKind.DBL else literal
         operands = [self.expr(argument, depth) for argument in args]
@@ -165,6 +169,7 @@ class TypedCEmitter:
 
     def nodes(self, nodes, depth=1):
         for node in nodes:
+            before = len(self.lines)
             attrs = node.attrs
             if attrs.get("disposition", {}).get("status") == "consumed":
                 if attrs.get("role") == "branch":
@@ -199,6 +204,8 @@ class TypedCEmitter:
                 self.next_states[-1].append((self.name(attrs["register"]), temporary))
             else:
                 self.assign(attrs["target"], operand, typ, depth)
+            from ..ir.source_ledger import record_emission
+            record_emission(self, node, before, operand, "c")
 
     def loop(self, node, depth):
         attrs = node.attrs
@@ -271,6 +278,8 @@ class TypedCEmitter:
             self.assign(target, result, type_from_dict(typ), depth)
 
     def function(self, name, terminals):
+        from ..ir.source_ledger import begin_emission, record_output, record_output_staging
+        begin_emission(self, "c")
         self.lines = []
         self.declarations = {}
         self.resources = {}
@@ -305,6 +314,7 @@ class TypedCEmitter:
             value = self.module.execution_outputs[item.name]
             operand = self.expr(value)
             temporary = self.temporary(item.lv_type, "output")
+            before = len(self.lines)
             if item.lv_type.kind == LvTypeKind.ARRAY:
                 self.check("{}_copy(&{}, &{})".format(c_type(item.lv_type), operand, temporary), 1)
             elif item.lv_type.kind == LvTypeKind.WAVEFORM:
@@ -313,9 +323,12 @@ class TypedCEmitter:
                 self.check("lv_array_dbl_copy(&({}).Y, &{}.Y)".format(operand, temporary), 1)
             else:
                 self.emit("{} = {};".format(temporary, operand))
+            record_output_staging(self, item.name, temporary, operand, before)
             staged.append((item, temporary))
         for item, temporary in staged:
+            before = len(self.lines)
             self.emit("*out_{} = {};".format(terminal_py_name(item), temporary))
+            record_output(self, item.name, before, "out_" + terminal_py_name(item), temporary)
             if item.lv_type.kind in _OWNED:
                 self.emit("memset(&{}, 0, sizeof({}));".format(temporary, temporary))
         self.emit("cleanup:", 0)
@@ -367,6 +380,7 @@ class TypedCEmitter:
         return lines
 
     def generate(self):
+        from ..ir.source_ledger import SourceLedgerError, emission_receipt
         fn = vi_to_function_name(Path(self.module.vi_path), TargetLanguage.C)
         guard = fn.upper() + "_H"
         report = LoweringReport(self.module.vi_name, self.module.vi_path)
@@ -380,6 +394,8 @@ class TypedCEmitter:
             if adapter:
                 declarations.append("lv_status {}(void);".format(fn))
                 source += self.panel_wrapper(fn, terminals)
+        except SourceLedgerError:
+            raise
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             report.add(UnsupportedEntry("TypedC", detail=str(exc)))
             try:
@@ -397,4 +413,11 @@ class TypedCEmitter:
                             "/* ABI: " + ABI_VERSION + "; outputs are transactional, owned and initially zero. */", *declarations, "#endif", ""])
         dependencies = ['#include "{}.h"'.format(item.function_name) for item in self.prepared.subvis]
         text = "\n".join(['#include "{}.h"'.format(fn), *dependencies, "", *source, ""])
+        self.source_ledger_receipt = emission_receipt(self, text, header)
         return header, text, report
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

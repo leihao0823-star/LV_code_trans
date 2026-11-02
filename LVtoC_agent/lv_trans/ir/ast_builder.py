@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 from ..ast.models import OpKind, OpNode
-from ..bridge.agent import TargetLanguage
+from ..contracts.targets import TargetLanguage
 from ..graph.interface_parser import parse_interface
 from ..graph.terminal_merge import find_control_id_collisions, merge_terminals
 from ..lowering.rules.subvi import align_call_args_to_signature, split_top_level_args
@@ -148,6 +148,7 @@ def resolve_subvi_fn(callee_path: str, sdk: SDKLibrary) -> tuple[str, bool]:
 def subvis_from_sdk(
     sdk: SDKLibrary,
     callees: list[str] | None = None,
+    *, target=None, output_dir=None,
 ) -> list:
     """Build ConvertedVI list from SDK cache for codegen imports.
 
@@ -156,6 +157,9 @@ def subvis_from_sdk(
     """
     from ..registry import ConvertedVI
 
+    selected = TargetLanguage.PYTHON if target is None else target
+    if selected not in (TargetLanguage.PYTHON, TargetLanguage.C):
+        raise ValueError("Unsupported SDK target")
     entries = list(sdk.converted_functions.items())
     if callees is not None:
         entries = [(callee, sdk.get_converted_function(callee)) for callee in callees if callee]
@@ -165,19 +169,30 @@ def subvis_from_sdk(
     for key, ir in entries:
         if ir is None or ir.get("interface_status") == "failed":
             continue
+        if selected is TargetLanguage.C:
+            source_path = ir.get("c_source_file", "")
+            header_path = ir.get("c_header_file", "")
+            if (not source_path or not header_path or not Path(source_path).is_file()
+                    or not Path(header_path).is_file()):
+                continue
+            if output_dir is not None and any(
+                    Path(path).parent.resolve() != Path(output_dir).resolve()
+                    for path in (source_path, header_path)):
+                continue
         identity = str(Path(key).resolve()).lower()
         if identity in seen:
             continue
         seen.add(identity)
         fn = ir.get("function_name") if isinstance(ir, dict) else None
-        fn = fn or vi_to_function_name(Path(key), TargetLanguage.PYTHON)
+        fn = fn or vi_to_function_name(Path(key), selected)
         out.append(
             ConvertedVI(
                 vi_path=key,
                 vi_name=Path(key).stem,
                 function_name=fn,
-                target="python",
-                source_file=ir.get("source_file", "") if isinstance(ir, dict) else "",
+                target=selected.value,
+                source_file=(ir.get("c_source_file", "") if selected is TargetLanguage.C
+                             else ir.get("source_file", "")) if isinstance(ir, dict) else "",
                 header_file=ir.get("c_header_file") if isinstance(ir, dict) else None,
             )
         )
@@ -551,3 +566,8 @@ def _parse_dict_fields_balanced(inner: str) -> dict[str, str]:
             i += 1
         fields[key] = s[start:i].strip()
     return fields
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

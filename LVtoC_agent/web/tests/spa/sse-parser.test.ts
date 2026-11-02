@@ -208,3 +208,91 @@ describe("sequenceFromId", () => {
     expect(sequenceFromId("")).toBeNull();
   });
 });
+
+describe("EOF requires the complete CRLF frame boundary", () => {
+  const event = (sequence: number) => ({
+    schema_version: 1, type: "assistant.delta", conversation_id: "conv-fixture",
+    request_id: "req-fixture", sequence, timestamp: "", payload: { text: "保留原文" },
+  });
+  const bodies = [
+    { kind: "ready", watermark: 1, snapshot: {} },
+    { kind: "event", watermark: 2, event: event(2) },
+    { kind: "complete", watermark: 2 },
+    { kind: "closed", watermark: 2 },
+  ];
+  const wire = (body: { kind: string; watermark: number }) =>
+    "event: ".concat(body.kind === "closed" ? "stream.closed" : "run.".concat(body.kind),
+      "\r\nid: req-fixture:", String(body.watermark),
+      "\r\ndata: ", JSON.stringify(body), "\r\n\r\n");
+  const truncated = bodies.flatMap((body) => [1, 2, 3, 4].map((missing) => ({
+    kind: body.kind, body, missing,
+  })));
+
+  it.each(bodies)("accepts the full $kind frame as a positive control", (body) => {
+    const parser = new SseParser();
+    expect(parser.push(wire(body))).toMatchObject([{ kind: body.kind, watermark: body.watermark }]);
+    expect(parser.finish()).toEqual([]);
+  });
+
+  it.each(["complete", "closed"] as const)("retains the complete %s transport outcome", async (kind) => {
+    const handle = await openRunStream({
+      conversationId: "conv-fixture", requestId: "req-fixture", cursor: 1,
+      signal: new AbortController().signal, onFrame: () => undefined,
+      fetchImpl: vi.fn(async () => new Response(wire({ kind, watermark: 2 }))),
+    });
+    expect(await handle.wait()).toBe(kind);
+    expect(handle.done()).toBe(true);
+    expect(handle.lastSequence()).toBe(1);
+  });
+
+  it.each(truncated)("discards $kind missing $missing delimiter bytes and clears residual", ({ body, missing }) => {
+    const parser = new SseParser();
+    expect(parser.push(wire(body).slice(0, -missing))).toEqual([]);
+    expect(parser.finish()).toEqual([]);
+    expect(parser.finish()).toEqual([]);
+    // Clearing the unfinished block must not poison later complete input.
+    expect(parser.push(wire(body))).toMatchObject([{ kind: body.kind, watermark: body.watermark }]);
+    expect(parser.finish()).toEqual([]);
+  });
+
+  it.each(bodies)("keeps a partial $kind from reaching the stream consumer", async (body) => {
+    const onFrame = vi.fn(() => 99);
+    const fetchImpl = vi.fn(async () => new Response(wire(body).slice(0, -4)));
+    const handle = await openRunStream({
+      conversationId: "conv-fixture", requestId: "req-fixture", cursor: 1,
+      signal: new AbortController().signal, onFrame, fetchImpl,
+    });
+    expect(await handle.wait()).toBe("eof");
+    expect(handle.done()).toBe(false);
+    expect(handle.lastSequence()).toBe(1);
+    expect(onFrame).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { kind: "event", watermark: 3, event: event(3) },
+    { kind: "complete", watermark: 2 },
+  ])("preserves the applied prefix cursor before a partial $kind", async (body) => {
+    const onFrame = vi.fn((frame: SseFrame) => frame.kind === "event" ? frame.event.sequence : undefined);
+    const prefix = wire(bodies[1]!);
+    const handle = await openRunStream({
+      conversationId: "conv-fixture", requestId: "req-fixture", cursor: 1,
+      signal: new AbortController().signal, onFrame,
+      fetchImpl: vi.fn(async () => new Response(prefix + wire(body).slice(0, -2))),
+    });
+    expect(await handle.wait()).toBe("eof");
+    expect(handle.done()).toBe(false);
+    expect(handle.lastSequence()).toBe(2);
+    expect(onFrame).toHaveBeenCalledOnce();
+    expect(onFrame.mock.calls[0]?.[0]).toMatchObject({ kind: "event", watermark: 2 });
+    const reconnect = vi.fn(async () => new Response(""));
+    const next = await openRunStream({
+      conversationId: "conv-fixture", requestId: "req-fixture", cursor: handle.lastSequence(),
+      signal: new AbortController().signal, onFrame: () => undefined, fetchImpl: reconnect,
+    });
+    expect(await next.wait()).toBe("eof");
+    expect(reconnect).toHaveBeenCalledWith(
+      "/api/v1/conversations/conv-fixture/runs/req-fixture/events?after=2", expect.any(Object),
+    );
+  });
+});

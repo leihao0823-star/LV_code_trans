@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "protocol": "architecture-upgrade-v1",
+  "seed": 42,
+  "sample_generation_version": 1,
+  "samples": [
+    {
+      "id": "chain1200",
+      "kind": "graph",
+      "shape": "chain",
+      "nodes": 1200,
+      "batch": 1,
+      "known_errors": [
+        "RecursionError"
+      ],
+      "input_sha256": "e7888b5d4032e0ef0a130eb3b46d15aca41764b61c8a7e9a7b3438000f983809"
+    },
+    {
+      "id": "dag10000",
+      "kind": "graph",
+      "shape": "dag",
+      "nodes": 10000,
+      "batch": 1,
+      "known_errors": [
+        "RecursionError"
+      ],
+      "input_sha256": "2865012841352fb973fa17ea7c3df9dcf159d76e7332938f8abee2245d783ef2"
+    },
+    {
+      "id": "diamond110",
+      "kind": "graph",
+      "shape": "diamond",
+      "nodes": 110,
+      "batch": 10,
+      "input_sha256": "3ca46a40e14348a8149e35eae8e9f43c95b9b99f11b419de0e78a4661b820db8"
+    },
+    {
+      "id": "scc2",
+      "kind": "graph",
+      "shape": "cycle",
+      "nodes": 2,
+      "batch": 200,
+      "input_sha256": "f5729b6df9c5ec257abc32f6b111181be7c20bd81326976cb6315b0586e258bf"
+    },
+    {
+      "id": "scc10",
+      "kind": "graph",
+      "shape": "cycle",
+      "nodes": 10,
+      "batch": 100,
+      "input_sha256": "f16e4f3d90d0390a23d1d6438460c826a9f103e0580a449c469dbbc3db309106"
+    },
+    {
+      "id": "selfloop",
+      "kind": "graph",
+      "shape": "cycle",
+      "nodes": 1,
+      "batch": 300,
+      "input_sha256": "3dd8e8ba97e7e5701f36ea2e353e723c3aeb4716f6221f3a9a2451f06ce2acb4"
+    },
+    {
+      "id": "missing",
+      "kind": "graph",
+      "shape": "missing",
+      "nodes": 2,
+      "batch": 200,
+      "input_sha256": "b709aab483cf673d07591b0ecb439d575788349106f4e4be3b9cf5163986f0eb"
+    },
+    {
+      "id": "history100",
+      "kind": "history",
+      "messages": 100,
+      "batch": 10,
+      "input_sha256": "451b9a6f18dfcde35e3653777b58471b6fd13410fe37cceee22873e6ebaa9d9d"
+    },
+    {
+      "id": "history1000",
+      "kind": "history",
+      "messages": 1000,
+      "batch": 3,
+      "input_sha256": "2f49bbcc241c9dbfe9072204cd326e01881eb7a936eaf4cc31c7cc0a94ec29b6"
+    },
+    {
+      "id": "history10000",
+      "kind": "history",
+      "messages": 10000,
+      "batch": 1,
+      "input_sha256": "f464ed7832a0acd5c51a93523daabe9737b83079f263e6062096b9f46185c765"
+    },
+    {
+      "id": "codegen_python",
+      "kind": "codegen",
+      "target": "python",
+      "batch": 5,
+      "input_sha256": "8e209925e3c15e012597ef26d1f6cea10c743ea2d40d3ce5390eca9d3f2c7ed0"
+    },
+    {
+      "id": "codegen_c",
+      "kind": "codegen",
+      "target": "c",
+      "batch": 5,
+      "input_sha256": "34c83a9a2724f0121984ea59d855a4b386430b12fd97f8d352f8377fa7c82452"
+    },
+    {
+      "id": "config_typed",
+      "kind": "config",
+      "batch": 2000,
+      "input_sha256": "61d9521eef01e448e421d03e7ac79f3347c2d9363a81b5ecdcf0d0c97591b14f"
+    },
+    {
+      "id": "packaged_assets",
+      "kind": "assets",
+      "batch": 1,
+      "input_sha256": "eea049049348cdc2159cb5f3f9b7c4c2b3351600a536ab685f186b5c1062ac5f"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "replay_scenarios.json",
+      "sha256": "624eefb8b36aa35d0a66ede9a358b9fbb2b99c05eb6a10df87a88fb2fd190e77"
+    }
+  ],
+  "unmeasured": [
+    {
+      "id": "stage-cache",
+      "reason": "Unified StageExecutor/cache does not exist; cold/warm codegen both call current generator, no claimed cache hit"
+    },
+    {
+      "id": "http-durable-acceptance",
+      "reason": "History case stops at fake engine; not complete accepted HTTP transaction"
+    },
+    {
+      "id": "first-token",
+      "reason": "No real provider timing authorized; fabricated events are not performance evidence"
+    },
+    {
+      "id": "browser-input-highlight",
+      "reason": "No browser runner/profile established; jsdom not a substitute"
+    },
+    {
+      "id": "COM-VM-source-binding",
+      "reason": "Requires separate real environment qualification/authorization"
+    },
+    {
+      "id": "wheel-sdist-install",
+      "reason": "No resource/package migration performed in W0; installed packaging qualification deferred to affected slice"
+    },
+    {
+      "id": "startup-independent-process",
+      "reason": "This driver records in-process batch rounds; ten fresh process startup measurements not yet collected"
+    }
+  ]
+}

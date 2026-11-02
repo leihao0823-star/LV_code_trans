@@ -2,7 +2,7 @@
  * 端点客户端（设计 §7.2 全路由）。
  *
  * 每个方法与 lv_trans/workbench/api/routes/*.py 的路径、方法、请求/响应
- * 字段一一对应；这里不做业务校验，只搬运 wire。路径分段一律
+ * 字段一一对应；响应先解码并绑定请求身份，业务授权仍归后端。路径分段一律
  * encodeURIComponent——会话/run id 由服务端生成，但仍不假设无特殊字符。
  */
 
@@ -14,6 +14,9 @@ import type {
   ApprovalDecisionResponse,
   ApprovalsListResponse,
   ArtifactDto,
+  RunDiagnosticsDto,
+  StageChoiceDto,
+  StageChoicesDto,
   ArtifactPreviewDto,
   ArtifactRevealResponse,
   ArtifactsListResponse,
@@ -21,6 +24,7 @@ import type {
   ChatSettingsUpdateRequest,
   SettingsScope,
   ConversationCreateRequest,
+  ConversationSummaryDto,
   ConversationDeleteResponse,
   ConversationDetailDto,
   ConversationListResponse,
@@ -51,6 +55,7 @@ import type {
 } from "../contracts/api";
 import { isAgentSettings } from "../contracts/api";
 import { request } from "./http";
+import { matching, responses } from "../contracts/responses";
 
 const enc = encodeURIComponent;
 
@@ -58,7 +63,7 @@ export const api = {
   // -- session ----------------------------------------------------------------
 
   exchange(payload: ExchangeRequest, signal?: AbortSignal): Promise<ExchangeResponse> {
-    return request<ExchangeResponse>("/session/exchange", {
+    return request<ExchangeResponse>("/session/exchange", responses.exchange, {
       method: "POST",
       body: payload,
       skipAuth: true,
@@ -67,7 +72,7 @@ export const api = {
   },
 
   capabilities(signal?: AbortSignal): Promise<CapabilitiesResponse> {
-    return request<CapabilitiesResponse>("/capabilities", { signal });
+    return request<CapabilitiesResponse>("/capabilities", responses.capabilities, { signal });
   },
 
   // -- conversations ------------------------------------------------------------
@@ -84,14 +89,14 @@ export const api = {
       params.set("cursor", query.cursor);
     }
     const suffix = params.size === 0 ? "" : "?".concat(params.toString());
-    return request<ConversationListResponse>("/conversations".concat(suffix), { signal });
+    return request<ConversationListResponse>("/conversations".concat(suffix), responses.conversations, { signal });
   },
 
   createConversation(
     payload: ConversationCreateRequest,
     signal?: AbortSignal,
-  ): Promise<ConversationDetailDto> {
-    return request<ConversationDetailDto>("/conversations", {
+  ): Promise<ConversationSummaryDto> {
+    return request<ConversationSummaryDto>("/conversations", responses.summary, {
       method: "POST",
       body: payload,
       signal,
@@ -100,7 +105,7 @@ export const api = {
 
   getConversation(id: string, signal?: AbortSignal): Promise<ConversationDetailDto> {
     return request<ConversationDetailDto>(
-      "/conversations/".concat(enc(id)),
+      "/conversations/".concat(enc(id)), matching(responses.conversation, (value) => value.id === id),
       { signal },
     );
   },
@@ -109,8 +114,8 @@ export const api = {
     id: string,
     payload: ConversationRenameRequest,
     signal?: AbortSignal,
-  ): Promise<ConversationDetailDto> {
-    return request<ConversationDetailDto>("/conversations/".concat(enc(id)), {
+  ): Promise<ConversationSummaryDto> {
+    return request<ConversationSummaryDto>("/conversations/".concat(enc(id)), matching(responses.summary, (value) => value.id === id), {
       method: "PATCH",
       body: payload,
       signal,
@@ -123,7 +128,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<ConversationDeleteResponse> {
     return request<ConversationDeleteResponse>(
-      "/conversations/".concat(enc(id), "?expected_revision=", String(expectedRevision)),
+      "/conversations/".concat(enc(id), "?expected_revision=", String(expectedRevision)), responses.deleted,
       { method: "DELETE", signal },
     );
   },
@@ -144,7 +149,7 @@ export const api = {
     }
     const suffix = params.size === 0 ? "" : "?".concat(params.toString());
     return request<MessagesResponse>(
-      "/conversations/".concat(enc(conversationId), "/messages", suffix),
+      "/conversations/".concat(enc(conversationId), "/messages", suffix), matching(responses.messages, (value) => value.items.every((item) => item.conversation_id === conversationId)),
       { signal },
     );
   },
@@ -155,7 +160,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<DraftUpdateResponse> {
     return request<DraftUpdateResponse>(
-      "/conversations/".concat(enc(conversationId), "/draft"),
+      "/conversations/".concat(enc(conversationId), "/draft"), responses.draft,
       { method: "PATCH", body: payload, signal },
     );
   },
@@ -166,7 +171,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<PolicyUpdateResponse> {
     return request<PolicyUpdateResponse>(
-      "/conversations/".concat(enc(conversationId), "/policy"),
+      "/conversations/".concat(enc(conversationId), "/policy"), responses.policy,
       { method: "PATCH", body: payload, signal },
     );
   },
@@ -177,7 +182,7 @@ export const api = {
     payload: PickerRequest,
     signal?: AbortSignal,
   ): Promise<PickerResult> {
-    return request<PickerResult>("/pickers", {
+    return request<PickerResult>("/pickers", responses.picker, {
       method: "POST",
       body: payload,
       signal,
@@ -190,7 +195,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<GrantRedeemResult> {
     return request<GrantRedeemResult>(
-      "/grants/".concat(enc(grantId), "/redeem"),
+      "/grants/".concat(enc(grantId), "/redeem"), matching(responses.grant, (value) => value.grant_id === grantId),
       { method: "POST", body: payload, signal },
     );
   },
@@ -203,7 +208,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<RunSubmissionDto> {
     return request<RunSubmissionDto>(
-      "/conversations/".concat(enc(conversationId), "/runs"),
+      "/conversations/".concat(enc(conversationId), "/runs"), matching(responses.submission, (value) => value.conversation_id === conversationId && (payload.idempotency_key ? value.idempotency_key === payload.idempotency_key : value.idempotency_key.length > 0)),
       { method: "POST", body: payload, signal },
     );
   },
@@ -214,7 +219,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<RunSubmissionDto | null> {
     return request<RunSubmissionDto | null>(
-      "/conversations/".concat(enc(conversationId), "/runs/by-idempotency-key?idempotency_key=", enc(key)),
+      "/conversations/".concat(enc(conversationId), "/runs/by-idempotency-key?idempotency_key=", enc(key)), matching(responses.lookup, (value) => value === null || (value.conversation_id === conversationId && value.idempotency_key === key)),
       { signal },
     );
   },
@@ -225,7 +230,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<RunDetailDto> {
     return request<RunDetailDto>(
-      "/conversations/".concat(enc(conversationId), "/runs/", enc(requestId)),
+      "/conversations/".concat(enc(conversationId), "/runs/", enc(requestId)), matching(responses.run, (value) => value.conversation_id === conversationId && value.request_id === requestId),
       { signal },
     );
   },
@@ -241,7 +246,7 @@ export const api = {
         "/runs/",
         enc(requestId),
         "/cancel",
-      ),
+      ), responses.cancel,
       { method: "POST", signal },
     );
   },
@@ -257,7 +262,7 @@ export const api = {
         "/runs/",
         enc(requestId),
         "/force-challenge",
-      ),
+      ), responses.challenge,
       { method: "POST", signal },
     );
   },
@@ -274,7 +279,7 @@ export const api = {
         "/runs/",
         enc(requestId),
         "/force-cancel",
-      ),
+      ), responses.forceCancel,
       { method: "POST", body: payload, signal },
     );
   },
@@ -292,7 +297,7 @@ export const api = {
         "/runs/",
         enc(requestId),
         "/approvals",
-      ),
+      ), matching(responses.approvals, (value) => value.items.every((item) => item.conversation_id === conversationId && item.request_id === requestId)),
       { signal },
     );
   },
@@ -303,7 +308,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<ApprovalDecisionResponse> {
     return request<ApprovalDecisionResponse>(
-      "/approvals/".concat(enc(approvalId), "/decision"),
+      "/approvals/".concat(enc(approvalId), "/decision"), matching(responses.decision, (value) => value.approval_id === approvalId),
       { method: "POST", body: payload, signal },
     );
   },
@@ -321,8 +326,36 @@ export const api = {
         "/runs/",
         enc(requestId),
         "/artifacts",
-      ),
+      ), matching(responses.artifacts, (value) => value.items.every((item) => item.request_id === requestId)),
       { signal },
+    );
+  },
+
+  getRunDiagnostics(
+    conversationId: string,
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<RunDiagnosticsDto> {
+    return request<RunDiagnosticsDto>(
+      "/conversations/".concat(enc(conversationId), "/runs/", enc(requestId), "/diagnostics"),
+      matching(responses.diagnostics, (value) => value.conversation_id === conversationId && value.request_id === requestId),
+      { signal },
+    );
+  },
+
+  getStageChoices(conversationId: string, requestId: string, signal?: AbortSignal): Promise<StageChoicesDto> {
+    return request<StageChoicesDto>(
+      "/conversations/".concat(enc(conversationId), "/runs/", enc(requestId), "/stage-selections"),
+      matching(responses.stageChoices, (value) => value.conversation_id === conversationId && value.request_id === requestId),
+      { signal },
+    );
+  },
+
+  selectStage(conversationId: string, requestId: string, ticket: string, idempotencyKey: string): Promise<StageChoiceDto> {
+    return request<StageChoiceDto>(
+      "/conversations/".concat(enc(conversationId), "/runs/", enc(requestId), "/stage-selections"),
+      matching(responses.stageChoice, (value) => value.ticket === ticket),
+      { method: "POST", body: { ticket, idempotency_key: idempotencyKey } },
     );
   },
 
@@ -338,7 +371,7 @@ export const api = {
         enc(query.conversation_id),
         "&request_id=",
         enc(query.request_id),
-      ),
+      ), matching(responses.artifact, (value) => value.artifact_id === artifactId && value.request_id === query.request_id),
       { signal },
     );
   },
@@ -355,7 +388,7 @@ export const api = {
         enc(query.conversation_id),
         "&request_id=",
         enc(query.request_id),
-      ),
+      ), matching(responses.preview, (value) => value.artifact_id === artifactId),
       { signal },
     );
   },
@@ -372,23 +405,23 @@ export const api = {
         enc(query.conversation_id),
         "&request_id=",
         enc(query.request_id),
-      ),
+      ), matching(responses.reveal, (value) => value.artifact_id === artifactId),
       { method: "POST", signal },
     );
   },
 
   listSkills(signal?: AbortSignal): Promise<SkillsResponse> {
-    return request<SkillsResponse>("/agent/skills", { signal });
+    return request<SkillsResponse>("/agent/skills", responses.skills, { signal });
   },
 
   async getAgentSettings(signal?: AbortSignal): Promise<AgentSettingsSnapshotDto> {
-    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", { signal });
+    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", matching(responses.settings, (value) => value.scope === "agent"), { signal });
     if (!isAgentSettings(snapshot)) throw new Error("Agent 配置响应格式不符");
     return snapshot;
   },
 
   async updateAgentSettings(payload: AgentSettingsUpdateRequest): Promise<AgentSettingsSnapshotDto> {
-    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", { method: "PATCH", body: payload });
+    const snapshot = await request<SettingsSnapshotDto>("/settings/agent", matching(responses.settings, (value) => value.scope === "agent"), { method: "PATCH", body: payload });
     if (!isAgentSettings(snapshot)) throw new Error("Agent 配置响应格式不符");
     return snapshot;
   },
@@ -399,12 +432,12 @@ export const api = {
     models: NonNullable<SettingsSnapshotDto["catalog"]>["models"];
     source: "remote" | "catalog"; notice: string; revision: number;
   }> {
-    return request("/settings/chat/models?expected_revision=".concat(String(revision)), { signal });
+    return request("/settings/chat/models?expected_revision=".concat(String(revision)), matching(responses.models, (value) => value.revision === revision), { signal });
   },
 
   getSettings(scope: SettingsScope, signal?: AbortSignal): Promise<SettingsSnapshotDto> {
     return request<SettingsSnapshotDto>(
-      "/settings/".concat(enc(scope)),
+      "/settings/".concat(enc(scope)), matching(responses.settings, (value) => value.scope === scope),
       { signal },
     );
   },
@@ -414,7 +447,7 @@ export const api = {
     payload: SettingsUpdateRequest | ChatSettingsUpdateRequest,
     signal?: AbortSignal,
   ): Promise<SettingsSnapshotDto> {
-    return request<SettingsSnapshotDto>("/settings/".concat(enc(scope)), {
+    return request<SettingsSnapshotDto>("/settings/".concat(enc(scope)), matching(responses.settings, (value) => value.scope === scope), {
       method: "PATCH",
       body: payload,
       signal,
@@ -426,7 +459,7 @@ export const api = {
     payload: SecretWriteRequest,
     signal?: AbortSignal,
   ): Promise<void> {
-    return request<void>("/settings/".concat(enc(scope), "/secret"), {
+    return request<void>("/settings/".concat(enc(scope), "/secret"), responses.empty, {
       method: "PUT",
       body: payload,
       signal,
@@ -435,7 +468,7 @@ export const api = {
 
   clearSettingsSecret(scope: SettingsScope, signal?: AbortSignal, expectedRevision?: number): Promise<void> {
     const suffix = expectedRevision === undefined ? "" : "?expected_revision=".concat(String(expectedRevision));
-    return request<void>("/settings/".concat(enc(scope), "/secret", suffix), {
+    return request<void>("/settings/".concat(enc(scope), "/secret", suffix), responses.empty, {
       method: "DELETE",
       signal,
     });
@@ -447,7 +480,7 @@ export const api = {
     payload: ShutdownRequest,
     signal?: AbortSignal,
   ): Promise<ShutdownResponse> {
-    return request<ShutdownResponse>("/lifecycle/shutdown", {
+    return request<ShutdownResponse>("/lifecycle/shutdown", responses.shutdown, {
       method: "POST",
       body: payload,
       signal,

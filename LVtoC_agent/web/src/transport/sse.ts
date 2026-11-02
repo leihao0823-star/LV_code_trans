@@ -50,15 +50,10 @@ export class SseParser {
     return frames;
   }
 
-  /** 流结束后残余块：解析不了就丢弃，由上层按游标重连。 */
+  /** EOF 未终止残帧丢弃，由上层按最后实际应用的游标重连。 */
   finish(): SseFrame[] {
-    if (this.buffer.trim() === "") {
-      this.buffer = "";
-      return [];
-    }
-    const frame = parseBlock(this.buffer);
     this.buffer = "";
-    return frame === null ? [] : [frame];
+    return [];
   }
 }
 

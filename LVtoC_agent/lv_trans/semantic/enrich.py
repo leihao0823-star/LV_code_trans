@@ -221,3 +221,8 @@ class SemanticAnalyzer:
             return "_".join(n for n in names if n and not n.startswith("ctl_"))[:48] or "expr"
         return "expr"
 
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

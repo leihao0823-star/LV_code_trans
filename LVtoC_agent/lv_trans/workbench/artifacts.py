@@ -15,7 +15,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .errors import WorkbenchError, WorkbenchErrorCode
 from .models import (
@@ -33,9 +33,12 @@ ARTIFACT_TARGETS = frozenset({"", "python", "c"})
 MAX_KIND_LENGTH = 32
 
 
-def _sha256_file(path: Path) -> str:
+def _read_artifact(path: Path, *, preview_bytes: int = 0) -> Tuple[str, bytes, int]:
+    """Hash the full stream and retain only the bounded preview prefix."""
+
     digest = hashlib.sha256()
     read = 0
+    prefix = bytearray()
     with path.open("rb") as handle:
         while True:
             chunk = handle.read(1024 * 1024)
@@ -49,7 +52,13 @@ def _sha256_file(path: Path) -> str:
                     details={"size": read},
                 )
             digest.update(chunk)
-    return digest.hexdigest()
+            if len(prefix) < preview_bytes:
+                prefix.extend(chunk[:preview_bytes - len(prefix)])
+    return digest.hexdigest(), bytes(prefix), read
+
+
+def _sha256_file(path: Path) -> str:
+    return _read_artifact(path)[0]
 
 
 def _is_within(candidate: Path, root: Path) -> bool:
@@ -145,8 +154,58 @@ class ArtifactPreview:
 class ArtifactService:
     """注册 + 重验的产物服务；存储走 D1 artifacts 表（schema v1）。"""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, *, publication_requests=None, diagnostic_history=()) -> None:
+        from ..delivery.diagnostic_history import DiagnosticHistoryBinding
+        if (type(diagnostic_history) is not tuple or
+                any(type(item) is not DiagnosticHistoryBinding for item in diagnostic_history)):
+            raise TypeError('Explicit diagnostic history bindings required')
         self._store = store
+        self.publication_requests = publication_requests
+        self._diagnostic_history = {(item.conversation_id, item.request_id): item
+                                    for item in diagnostic_history}
+        if len(self._diagnostic_history) != len(diagnostic_history):
+            raise ValueError('Duplicate diagnostic history binding')
+        self._event_owned_requests = set()
+
+    def bind_publication(self, service):
+        from ..delivery.publication import PublicationService
+        if self.publication_requests is None or type(service) is not PublicationService:
+            raise TypeError('Explicit root publication registry required')
+        key = service.context.ledger.request_id
+        previous = self.publication_requests.get(key)
+        if previous is not None and previous is not service:
+            raise ValueError('Publication request already bound')
+        self.publication_requests[key] = service
+
+    @staticmethod
+    def _published_record(item):
+        return ArtifactRecord(
+            artifact_id=item['artifact_id'], request_id=item['request_id'],
+            target=item['target'], kind='code' if Path(item['member']).suffix in {'.py', '.c', '.h'} else 'data',
+            canonical_path=item['member'], manifest={'publication_ref': item['publication_ref']},
+            evidence={'sha256': item['sha256']}, revision=item['revision'],
+            created_at=item['published_at'], updated_at=item['published_at'])
+
+    def _publication_for_artifact(self, artifact_id, request_id=None):
+        if self.publication_requests is None:
+            return None
+        services = ((self.publication_requests.get(request_id),) if request_id is not None
+                    else tuple(self.publication_requests.values()))
+        for service in services:
+            if service is None:
+                continue
+            try:
+                service.artifact(artifact_id)
+            except Exception as error:
+                # An unrelated retired/fenced request cannot break this one.
+                # With an explicit request binding, failure remains a refusal.
+                if request_id is not None:
+                    raise WorkbenchError(WorkbenchErrorCode.artifact_changed,
+                                         '产物未通过当前发布检查') from error
+                continue
+            return service
+        raise WorkbenchError(WorkbenchErrorCode.artifact_not_found, '产物未通过当前发布检查')
+
 
     # -- 注册 ------------------------------------------------------------------
 
@@ -162,6 +221,8 @@ class ArtifactService:
     ) -> ArtifactRecord:
         """注册本次 run 的真实产物；output root 进 manifest 形成绑定。"""
 
+        if self.publication_requests is not None:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden, '发布模式不接受路径或 proof 登记')
         if kind not in ARTIFACT_KINDS:
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument,
@@ -252,7 +313,10 @@ class ArtifactService:
 
     # -- 查询 ------------------------------------------------------------------
 
-    def get(self, artifact_id: str) -> ArtifactRecord:
+    def get(self, artifact_id: str, *, request_id=None) -> ArtifactRecord:
+        service = self._publication_for_artifact(artifact_id, request_id)
+        if service is not None:
+            return self._published_record(service.artifact(artifact_id))
         row = self._store.execute(
             lambda connection: connection.execute(
                 "SELECT id, request_id, target, kind, backend_path,"
@@ -270,6 +334,10 @@ class ArtifactService:
         return self._row_to_record(row)
 
     def list_for_run(self, request_id: str) -> List[ArtifactRecord]:
+        if self.publication_requests is not None:
+            service = self.publication_requests.get(request_id)
+            return [] if service is None else [self._published_record(item)
+                                               for item in service.list_artifacts()]
         rows = self._store.execute(
             lambda connection: connection.execute(
                 "SELECT id, request_id, target, kind, backend_path,"
@@ -280,15 +348,56 @@ class ArtifactService:
         )
         return [self._row_to_record(row) for row in rows]
 
+    def run_diagnostics(self, request_id: str, *, conversation_id=None) -> Dict[str, Any]:
+        """Only the bound concrete publication owner can provide observations."""
+        from ..delivery.publication import PublicationService, PublicationError
+        from ..delivery.runtime_store import RuntimeAuthorityError
+        service = (self.publication_requests or {}).get(request_id)
+        unavailable = dict(availability='unavailable', observed_at='', run_status='unknown',
+            dependency_basis='unavailable', units=[], total_units=0, units_truncated=False,
+            history_source='unavailable')
+        if type(service) is PublicationService and service.context.ledger.request_id == request_id:
+            try:
+                return dict(service.diagnostic_snapshot(), history_source='current_owner')
+            except (PublicationError, RuntimeAuthorityError, OSError):
+                pass
+        binding = self._diagnostic_history.get((conversation_id, request_id))
+        if binding is not None:
+            from ..delivery.diagnostic_history import read_diagnostic_history
+            try:
+                unavailable.update(read_diagnostic_history(binding, conversation_id, request_id))
+            except (RuntimeAuthorityError, OSError, ValueError, KeyError, TypeError, RecursionError):
+                # Historical failure never becomes current success or discloses paths.
+                pass
+        return unavailable
+
     # -- preview / reveal --------------------------------------------------------
 
     def preview(
-        self, artifact_id: str, *, max_bytes: int = MAX_ARTIFACT_PREVIEW_BYTES
+        self, artifact_id: str, *, max_bytes: int = MAX_ARTIFACT_PREVIEW_BYTES, request_id=None
     ) -> ArtifactPreview:
-        """有界文本预览；每次重验 containment/reparse/替换/扩展名。"""
+        """Return a bounded prefix from the same bytes checked by the full hash."""
 
+        service = self._publication_for_artifact(artifact_id, request_id)
+        if service is not None:
+            item, data = service.read_artifact(artifact_id)
+            limit = min(int(max_bytes), MAX_ARTIFACT_PREVIEW_BYTES)
+            if limit < 0:
+                raise WorkbenchError(WorkbenchErrorCode.invalid_argument, '预览字节上限不能为负数')
+            if Path(item['member']).suffix.lower() not in ARTIFACT_PREVIEW_EXTENSIONS:
+                raise WorkbenchError(WorkbenchErrorCode.forbidden, '不支持该产物的文本预览')
+            return ArtifactPreview(artifact_id, PurePath(item['member']).name,
+                data[:limit].decode('utf-8', errors='replace'), len(data) > limit,
+                len(data), item['sha256'], item['revision'])
         record = self.get(artifact_id)
-        resolved = self._revalidate(record)
+        resolved = self._resolve_record_path(record)
+        limit = min(int(max_bytes), MAX_ARTIFACT_PREVIEW_BYTES)
+        if limit < 0:
+            raise WorkbenchError(
+                WorkbenchErrorCode.invalid_argument, "预览字节上限不能为负数"
+            )
+        fingerprint, blob, size = _read_artifact(resolved, preview_bytes=limit)
+        self._check_fingerprint(record, fingerprint)
         if resolved.suffix.lower() not in ARTIFACT_PREVIEW_EXTENSIONS:
             raise WorkbenchError(
                 WorkbenchErrorCode.forbidden,
@@ -296,12 +405,8 @@ class ArtifactService:
                     sorted(ARTIFACT_PREVIEW_EXTENSIONS)
                 ),
             )
-        size = resolved.stat().st_size
-        limit = min(int(max_bytes), MAX_ARTIFACT_PREVIEW_BYTES)
-        with resolved.open("rb") as handle:
-            blob = handle.read(limit + 1)
-        truncated = len(blob) > limit
-        text = blob[:limit].decode("utf-8", errors="replace")
+        truncated = size > limit
+        text = blob.decode("utf-8", errors="replace")
         return ArtifactPreview(
             artifact_id=record.artifact_id,
             display_name=PurePath(record.canonical_path).name,
@@ -312,13 +417,16 @@ class ArtifactService:
             revision=record.revision,
         )
 
-    def reveal(self, artifact_id: str, adapter: Callable[[str], None]) -> str:
+    def reveal(self, artifact_id: str, adapter: Callable[[str], None], *, request_id=None) -> str:
         """打开所在目录：只指向已重验产物的父目录，经固定 adapter 调用。
 
         adapter 由装配方注入（D5 native 实现）；本服务不构造 shell 命令
         字符串，也不回传 file:// URL。
         """
 
+        service = self._publication_for_artifact(artifact_id, request_id)
+        if service is not None:
+            return service.reveal_artifact(artifact_id, adapter)
         record = self.get(artifact_id)
         resolved = self._revalidate(record)
         directory = str(resolved.parent)
@@ -328,8 +436,13 @@ class ArtifactService:
     # -- 内部 --------------------------------------------------------------------
 
     def _revalidate(self, record: ArtifactRecord) -> Path:
-        """§8：preview/reveal 前的完整重验；替换/漂移一律报 changed。"""
+        """§8：reveal 前的完整重验；替换/漂移一律报 changed。"""
 
+        resolved = self._resolve_record_path(record)
+        self._check_fingerprint(record, _sha256_file(resolved))
+        return resolved
+
+    def _resolve_record_path(self, record: ArtifactRecord) -> Path:
         root_text = str(record.manifest.get("output_root", ""))
         if not root_text:
             raise WorkbenchError(
@@ -351,14 +464,16 @@ class ArtifactService:
                 "产物路径解析结果与注册时不一致（疑似 reparse/替换）",
                 details={"artifact_id": record.artifact_id},
             )
-        fingerprint = _sha256_file(resolved)
+        return resolved
+
+    @staticmethod
+    def _check_fingerprint(record: ArtifactRecord, fingerprint: str) -> None:
         if fingerprint != str(record.evidence.get("sha256", "")):
             raise WorkbenchError(
                 WorkbenchErrorCode.artifact_changed,
                 "产物文件内容已变化，需重新生成后查看",
                 details={"artifact_id": record.artifact_id},
             )
-        return resolved
 
     @staticmethod
     def _row_to_record(row: Sequence[Any]) -> ArtifactRecord:

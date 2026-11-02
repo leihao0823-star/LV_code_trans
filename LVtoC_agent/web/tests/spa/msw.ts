@@ -6,6 +6,7 @@
 
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
+import { initialProjection } from "../../src/stores/runs";
 import type { AgentSettingsSnapshotDto, ChatSettingsSnapshotDto, SkillsResponse, SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
 
 export const API = "/api/v1";
@@ -214,25 +215,34 @@ export const handlers = [
     HttpResponse.json({ revision: 4, saved: true }),
   ),
 
-  http.post("".concat(API, "/conversations/:id/runs"), () =>
-    HttpResponse.json(
+  http.post("".concat(API, "/conversations/:id/runs"), async ({ request }) => {
+    const body = await request.json() as { idempotency_key?: string };
+    return HttpResponse.json(
       {
         request_id: "run-1",
         conversation_id: "conv-1",
         status: "preparing",
         phase: "",
-        idempotency_key: null,
+        idempotency_key: body.idempotency_key ?? "",
         request_digest: "digest",
         config_summary: {},
         last_sequence: 1,
-        projection: {},
+        projection: { ...initialProjection(), last_sequence: 1 },
         created_at: "2026-09-24T08:00:00+00:00",
         updated_at: "2026-09-24T08:00:00+00:00",
         terminal_at: null,
       },
       { status: 201 },
-    ),
-  ),
+    );
+  }),
 ];
 
-export const server = setupServer(...handlers);
+export const server = setupServer(...handlers,
+  http.get(`${API}/conversations/:id/runs/:requestId/stage-selections`, ({ params }) => HttpResponse.json({
+    conversation_id: params.id, request_id: params.requestId, items: [], wait_seconds: 60,
+  })),
+  http.get(`${API}/conversations/:id/runs/:requestId/diagnostics`, ({ params }) => HttpResponse.json({
+    conversation_id: params.id, request_id: params.requestId, availability: "unavailable", observed_at: "", run_status: "unknown",
+    dependency_basis: "unavailable", units: [], total_units: 0, units_truncated: false,
+  })),
+);

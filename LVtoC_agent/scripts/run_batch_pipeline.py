@@ -17,7 +17,7 @@ from lv_trans.sdk import SDKLibrary
 from lv_trans.artifacts import artifact_accepted, reduce_artifact
 
 
-def main() -> int:
+def main(argv=None, *, publication_service=None, ai_runtime=None) -> int:
     ap = argparse.ArgumentParser(description="M2 batch pipeline")
     ap.add_argument("root", type=Path, help="LabVIEW project root with .vi files")
     ap.add_argument("-o", "--output", type=Path, default=ROOT / "output" / "m2_batch")
@@ -30,7 +30,14 @@ def main() -> int:
         help="Shared cross-project SDK dir: loaded before run, merged back after (M3)",
     )
     ap.add_argument("--exec", action="store_true", help="Run generated modules (section 2.8)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if publication_service is not None:
+        from lv_trans.delivery.publication import PublicationService
+        if type(publication_service) is not PublicationService:
+            raise TypeError('Expected a concrete publication service')
+        report = publication_service.execute_cli_safely('combined', args, ai_runtime=ai_runtime)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report['delivery_status'] == 'published' else 1
 
     sdk = SDKLibrary()
     if args.sdk_cache and args.sdk_cache.is_dir():

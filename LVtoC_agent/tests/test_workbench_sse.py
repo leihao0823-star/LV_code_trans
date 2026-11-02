@@ -155,6 +155,77 @@ def test_cursor_ahead_of_high_water_rejected(stack):
     assert exc_info.value.code.value == "cursor_invalid"
 
 
+def test_stream_close_removes_subscription_without_canceling_run(stack):
+    conversation_id, record = stack.new_run()
+    for _ in range(20):
+        session = stack.streams.open(conversation_id, record.request_id)
+        assert len(stack.hub._subscriptions) == 1
+        session.close()
+        session.close()
+        assert stack.hub._subscriptions == []
+    assert stack.runs.get_run(record.request_id).status == record.status
+
+
+def test_stream_snapshot_failure_releases_subscription(stack, monkeypatch):
+    conversation_id, record = stack.new_run()
+    original = stack.runs.get_run
+    calls = []
+    def fail_second_read(request_id):
+        calls.append(request_id)
+        if len(calls) == 2:
+            raise OSError("store read failed")
+        return original(request_id)
+    monkeypatch.setattr(stack.runs, "get_run", fail_second_read)
+    with pytest.raises(OSError, match="store read failed"):
+        stack.streams.open(conversation_id, record.request_id)
+    assert stack.hub._subscriptions == []
+
+
+def test_http_stream_open_failure_does_not_exhaust_limit():
+    pytest.importorskip("fastapi")
+    from types import SimpleNamespace
+    from lv_trans.workbench.api.app import StreamLimiter
+    from lv_trans.workbench.api.routes import runs
+    limiter = StreamLimiter(limit=2)
+    def fail_open(*args, **kwargs):
+        raise OSError("stream unavailable")
+    service = SimpleNamespace(get_conversation=lambda key: object(), open_run_stream=fail_open)
+    router = runs.build(SimpleNamespace(service=service, stream_limiter=limiter))
+    endpoint = next(route.endpoint for route in router.routes if route.path.endswith("/events"))
+    for _ in range(8):
+        with pytest.raises(OSError, match="stream unavailable"):
+            endpoint("conversation", "run", after=None, last_event_id=None)
+        assert limiter._active == 0
+    limiter.acquire()
+    limiter.release()
+
+
+@pytest.mark.parametrize("failure", [None, "disconnect", "close"])
+def test_http_response_releases_unconsumed_stream(monkeypatch, failure):
+    pytest.importorskip("fastapi")
+    from types import SimpleNamespace
+    from lv_trans.workbench.api.app import StreamLimiter
+    from lv_trans.workbench.api.routes import runs
+    limiter = StreamLimiter(limit=1)
+    limiter.acquire()
+    closed = []
+    async def send_without_consuming(self, scope, receive, send):
+        if failure == "disconnect":
+            raise OSError("client disconnected")
+    def close():
+        closed.append(True)
+        if failure == "close":
+            raise RuntimeError("close failed")
+    monkeypatch.setattr(runs.StreamingResponse, "__call__", send_without_consuming)
+    response = runs._RunStreamingResponse(iter(()), session=SimpleNamespace(close=close), limiter=limiter)
+    call = response({}, None, None)
+    # The stub above has no suspension: no event loop/network is needed here.
+    expected = StopIteration if failure is None else (OSError if failure == "disconnect" else RuntimeError)
+    with pytest.raises(expected):
+        call.send(None)
+    assert closed == [True] and limiter._active == 0
+
+
 def test_cross_conversation_rejected(stack):
     conversation_id, record = stack.new_run()
     other_conversation, other_record = stack.new_run()
@@ -177,6 +248,15 @@ def test_queue_overflow_emits_closed_frame(stack):
     frame = session.next_frame(timeout=0.5)
     assert frame is not None and frame.kind == FRAME_CLOSED
     assert session.next_frame(timeout=0.05) is None
+    assert stack.hub._subscriptions == []
+
+
+def test_hub_close_all_releases_all_subscription_references(stack):
+    conversation_id, record = stack.new_run()
+    sessions = [stack.streams.open(conversation_id, record.request_id) for _ in range(3)]
+    stack.hub.close_all()
+    assert stack.hub._subscriptions == []
+    assert all(session.next_frame(timeout=0).kind == FRAME_CLOSED for session in sessions)
 
 
 def test_other_run_events_filtered(stack):

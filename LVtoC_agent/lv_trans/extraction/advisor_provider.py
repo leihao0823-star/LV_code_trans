@@ -160,6 +160,11 @@ class AdvisorExtractionProvider:
                 )
                 pseudo_code = ""
 
+        if getattr(self.client, "cancel_requested", False):
+            if not any(item.get("code") == "CANCELED" for item in errors):
+                errors.append(_issue("CANCELED", "用户已停止 VI 解析", stage="content"))
+            pseudo_code = ""
+
         fatal_errors = [item for item in errors if item.get("fatal", True)]
         artifact = ExtractionArtifact.advisor(
             vi_path,

@@ -5,13 +5,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import uuid
+import tempfile
 
 import pytest
 
 from lv_trans.codegen.c_runtime import c_type, runtime_header
 from lv_trans.ir.type_codec import array_type
 from lv_trans.ir.types import LvType, LvTypeKind
+
+
+_COMPILE_OUTPUT_ROOT = Path(__file__).resolve().parents[1] / "output"
 
 
 def compile_and_run(source, extra_files=None):
@@ -21,21 +24,22 @@ def compile_and_run(source, extra_files=None):
         compiler = str(installed) if installed.is_file() else None
     if compiler is None:
         pytest.skip("Clang unavailable; C compilation and execution are not verified")
-    output = Path(__file__).resolve().parents[1] / "output" / ("c-runtime-test-" + uuid.uuid4().hex)
-    output.mkdir(parents=True)
-    (output / "lv_runtime.h").write_text(runtime_header(), encoding="utf-8")
-    (output / "test.c").write_text(source, encoding="utf-8")
-    for name, contents in (extra_files or {}).items():
-        (output / name).write_text(contents, encoding="utf-8")
-    executable = output / ("test.exe" if os.name == "nt" else "test")
-    sources = ["test.c"] + [name for name in (extra_files or {}) if name.endswith(".c")]
-    command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sources, "-o", str(executable)]
-    if os.name != "nt":
-        command.append("-lm")
-    compiled = subprocess.run(command, cwd=str(output), text=True, capture_output=True, timeout=30)
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    result = subprocess.run([str(executable)], cwd=str(output), text=True, capture_output=True, timeout=10)
-    assert result.returncode == 0, result.stdout + result.stderr + "\nexit=" + str(result.returncode)
+    _COMPILE_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="c-runtime-test-", dir=str(_COMPILE_OUTPUT_ROOT)) as directory:
+        output = Path(directory)
+        (output / "lv_runtime.h").write_text(runtime_header(), encoding="utf-8")
+        (output / "test.c").write_text(source, encoding="utf-8")
+        for name, contents in (extra_files or {}).items():
+            (output / name).write_text(contents, encoding="utf-8")
+        executable = output / ("test.exe" if os.name == "nt" else "test")
+        sources = ["test.c"] + [name for name in (extra_files or {}) if name.endswith(".c")]
+        command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sources, "-o", str(executable)]
+        if os.name != "nt":
+            command.append("-lm")
+        compiled = subprocess.run(command, cwd=str(output), text=True, capture_output=True, timeout=30)
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        result = subprocess.run([str(executable)], cwd=str(output), text=True, capture_output=True, timeout=10)
+        assert result.returncode == 0, result.stdout + result.stderr + "\nexit=" + str(result.returncode)
 
 
 def test_c_runtime_array_build_shape_padding_and_ownership():

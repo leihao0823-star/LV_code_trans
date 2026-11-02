@@ -6,7 +6,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from ..bridge.agent import TargetLanguage
+from ..contracts.targets import TargetLanguage
 
 
 def normalize_key(name: str) -> str:
@@ -56,3 +56,8 @@ def normalize_filename(vi_name: str) -> str:
     name = vi_name.replace(".vi", "").replace(" ", "_").replace("(", "").replace(")", "")
     name = re.sub(r"[^\w]", "_", name)
     return bounded_path_component(name.lower(), 64, hash_source=vi_name) + ".py"
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

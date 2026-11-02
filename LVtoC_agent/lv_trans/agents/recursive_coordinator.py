@@ -131,6 +131,8 @@ class RecursiveParseCoordinator:
         extraction_diagnostics_by_path = {}
         task_count = 0
         progress_count = 0
+        previous_snapshot = None
+        strategy_by_path: dict[str, str] = {}
 
         while queue:
             if _stopped(stop_event):
@@ -144,7 +146,21 @@ class RecursiveParseCoordinator:
 
             parse_requests: list[SubVIParseRequest] = []
             pending_by_task: dict[str, tuple[_PendingNode, ViCallNode, str]] = {}
-            scc_groups = self._scc_groups(index, pseudo_by_path, subvi_by_path)
+            # Resolution still observes the name index and current file state.
+            graph = build_dependency_graph_from_subvi(index, subvi_by_path)
+            snapshot = self._scc_snapshot(graph, index, pseudo_by_path)
+            if snapshot is None or snapshot != previous_snapshot:
+                plan, scc_groups = self._plan_scc_groups(graph, index, pseudo_by_path)
+                if plan is not None:
+                    strategies = {}
+                    for group in scc_groups:
+                        for path in group.vi_paths:
+                            strategies.setdefault(str(path).lower(), group.strategy.value)
+                    strategy_by_path = {
+                        node.locator: strategies.get(node.locator, "none")
+                        for node in plan.nodes
+                    }
+                previous_snapshot = snapshot if plan is not None else None
 
             for pending in frontier:
                 path_key = _path_key(pending.path)
@@ -194,7 +210,8 @@ class RecursiveParseCoordinator:
                     bounded_path_component(pending.path.stem, 32, hash_source=str(pending.path)),
                     task_count,
                 )
-                strategy = scc_strategy_for_vi(path_key, scc_groups)
+                strategy = (scc_strategy_for_vi(path_key, scc_groups) if plan is None
+                            else strategy_by_path.get(path_key, "none"))
                 node = ViCallNode(
                     vi_path=str(pending.path),
                     vi_name=pending.path.stem,
@@ -305,14 +322,18 @@ class RecursiveParseCoordinator:
         exact_index = ViIndex(root=main_path.parent)
         exact_index.by_path = {str(n.vi_path).lower(): Path(n.vi_path) for n in tree.nodes_by_path.values()}
         exact_graph = DependencyGraph({key: [p.lower() for p in children] for key, children in tree.edges.items()})
-        groups = find_scc_groups(exact_graph, exact_index, pseudo_by_path)
+        # The exact visited tree has its own partition, independent of the frontier.
+        _plan, groups = self._plan_scc_groups(exact_graph, exact_index, pseudo_by_path)
+        group_by_path = {}
+        for group in groups:
+            for path in group.vi_paths:
+                group_by_path.setdefault(path, group)
         for node in tree.nodes_by_path.values():
             node.parse_status = node.status
-            for group in groups:
-                if Path(node.vi_path) in group.vi_paths:
-                    node.scc_group_id = group.group_id
-                    node.scc_strategy = group.strategy.value
-                    break
+            group = group_by_path.get(Path(node.vi_path))
+            if group is not None:
+                node.scc_group_id = group.group_id
+                node.scc_strategy = group.strategy.value
         self._finalize_tree(tree, parsed_results)
         self._persist(tree, main_path)
         return tree
@@ -398,6 +419,47 @@ class RecursiveParseCoordinator:
             index.by_name_key.setdefault(hit.stem.lower(), hit)
             resolved[key] = hit
         return list(resolved.values())
+
+    @staticmethod
+    def _scc_snapshot(graph, index, pseudo_by_path):
+        """Cache only ordinary immutable graph materials, after live resolution."""
+        if (type(index) is not ViIndex or type(index.by_path) is not dict
+                or type(index.root) is not type(Path())
+                or type(graph) is not DependencyGraph or type(graph.edges) is not dict
+                or type(pseudo_by_path) is not dict):
+            return None
+        if (any(type(key) is not str or type(path) is not type(Path())
+                or key != str(path).lower() for key, path in index.by_path.items())
+                or any(type(key) is not str or type(text) is not str
+                       for key, text in pseudo_by_path.items())
+                or any(type(key) is not str or type(children) not in (list, tuple)
+                       or any(type(child) is not str for child in children)
+                       for key, children in graph.edges.items())):
+            return None
+        return (
+            str(index.root),
+            tuple((key, str(path)) for key, path in index.by_path.items()),
+            tuple((key, tuple(children)) for key, children in graph.edges.items()),
+            tuple(pseudo_by_path.items()),
+        )
+
+    @staticmethod
+    def _plan_scc_groups(graph, index, pseudo_by_path):
+        from ..graph.plan import NodeKey, PlanInputError, plan_and_classify_dependency_graph
+
+        # Keep legacy non-canonical and non-UTF-8 path inputs outside plan validation.
+        if RecursiveParseCoordinator._scc_snapshot(graph, index, pseudo_by_path) is None:
+            return None, find_scc_groups(graph, index, pseudo_by_path)
+        try:
+            context = "recursive-parse:" + str(index.root).lower()
+            node_keys = {key: NodeKey(key, context) for key in index.by_path}
+        except PlanInputError as error:
+            if error.code != "invalid_text":
+                raise
+            return None, find_scc_groups(graph, index, pseudo_by_path)
+        return plan_and_classify_dependency_graph(
+            graph, index, node_keys, roots=list(node_keys.values()),
+            pseudo_by_path=pseudo_by_path)
 
     @staticmethod
     def _scc_groups(

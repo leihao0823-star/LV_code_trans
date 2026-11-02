@@ -1,8 +1,4 @@
-pywin32>=306
-openpyxl>=3.1,<4
-
-# 工作台 HTTP runtime 与 API 测试依赖（设计 §10.1）：fastapi/uvicorn/httpx
-# 已在 32 位 Python 3.10 环境安装验证；pin 与 pyproject desktop-web extra 一致。
-fastapi>=0.115,<0.116
-uvicorn>=0.33,<0.34
-httpx>=0.27,<0.28
+# Compatibility install entry; run from the application root.
+# Dependency versions are declared only in pyproject.toml.
+# Installs this package, the Workbench runtime, and offline test dependencies.
+.[desktop-web,test]

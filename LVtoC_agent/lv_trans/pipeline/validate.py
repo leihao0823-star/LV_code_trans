@@ -114,8 +114,7 @@ def validate_conversion_result(
 ) -> dict[str, Any]:
     """Guide §4.2 step 1.11 — rule-based result checklist (AI hook optional)."""
     checks: list[dict[str, Any]] = []
-    ter_left = bool(re.search(r"\bter_[0-9A-Fa-f]+\b", source))
-    ctl_left = bool(re.search(r"\bctl_\w+\.t\b", source))
+    ter_left, ctl_left, honest_stub, none_index = _source_rule_facts(source)
     checks.append({"item": "no_ter_residual", "ok": not ter_left})
     checks.append({"item": "no_ctl_terminal_residual", "ok": not ctl_left})
 
@@ -123,13 +122,9 @@ def validate_conversion_result(
     checks.append({"item": "subvi_signatures", "ok": len(unresolved) == 0, "pending": len(unresolved)})
 
     # Whole-body honest stub (state_machine / heavy unlowered) must not look like success.
-    honest_stub = bool(
-        re.search(r"""raise\s+NotImplementedError\(\s*['\"]UNLOWERED:""", source)
-    )
     checks.append({"item": "no_honest_stub", "ok": not honest_stub})
 
     # ``None[i]`` from unavailable subscript substitution — invalid at runtime.
-    none_index = bool(re.search(r"\bNone\s*\[", source))
     checks.append({"item": "no_none_subscript", "ok": not none_index})
 
     if run_result is not None:
@@ -143,3 +138,34 @@ def validate_conversion_result(
         "input_controls": input_control_count,
         "output_controls": output_control_count,
     }
+
+
+def _compute_source_rules(source):
+    return tuple(bool(re.search(pattern, source)) for pattern in (
+        r"\bter_[0-9A-Fa-f]+\b", r"\bctl_\w+\.t\b",
+        r"""raise\s+NotImplementedError\(\s*['\"]UNLOWERED:""", r"\bNone\s*\[",
+    ))
+
+
+def _source_rule_facts(source):
+    from ..application.materials import _PRODUCER_ROOT
+    root = getattr(_PRODUCER_ROOT, 'current', None)
+    if root is None or root[1] is None or type(source) is not str:
+        return _compute_source_rules(source)
+    pool, session = root
+    def native():
+        return (_compute_source_rules is _RULE_COMPUTE and _RULE_COMPUTE.__code__ is _RULE_CODE
+                and all(getattr(re, name) is value and getattr(value, '__code__', None) is code
+                        and getattr(value, '__defaults__', None) is defaults
+                        and tuple((getattr(value, '__kwdefaults__', None) or {}).items()) == keywords
+                        for name, value, code, defaults, keywords in _REGEX_BINDINGS))
+    return pool._get(session.context, 'validation-static-source-rules-v1', source,
+        lambda: _compute_source_rules(source), native=native, shared=True)
+
+
+_RULE_COMPUTE = _compute_source_rules
+_RULE_CODE = _RULE_COMPUTE.__code__
+_REGEX_BINDINGS = tuple((name, getattr(re, name), getattr(getattr(re, name), '__code__', None),
+                        getattr(getattr(re, name), '__defaults__', None),
+                        tuple((getattr(getattr(re, name), '__kwdefaults__', None) or {}).items()))
+                        for name in ('search', '_compile'))

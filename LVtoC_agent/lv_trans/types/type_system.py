@@ -136,3 +136,8 @@ def sanitize_py_identifier(name: str) -> str:
 
 def _sanitize_name(name: str) -> str:
     return sanitize_py_identifier(name)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

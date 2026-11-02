@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -15,6 +16,10 @@ from ..bridge.client import ViAdvisorClient
 from ..extraction import AdvisorExtractionProvider, ExtractionRequest
 from ..pipeline.single_vi import SingleVIPipeline, SingleVIResult
 from ..sdk import SDKLibrary
+from ..ai.service import AiRuntime
+from ..application.ports import ConversionApplicationConsumer
+from ..composition.conversion import compose_conversion
+from ..contracts.targets import TargetLanguage
 from .behavior import run_behavior_cases
 
 DEFAULT_EXAMPLES_ROOT = Path(
@@ -245,12 +250,14 @@ class NiAdvisorValidationRunner:
         self.sdk = sdk or SDKLibrary()
         self.client_factory = client_factory
         self.provider_factory = provider_factory
+        self._application = None
         self.pipeline_factory = pipeline_factory or (
             lambda sample_dir, agent, sdk=None: SingleVIPipeline(
                 output_dir=sample_dir,
                 sdk=sdk or self.sdk,
                 agent=agent,
                 use_ai=False,
+                ai_runtime=self._application.model_runtime,
             )
         )
 
@@ -263,6 +270,32 @@ class NiAdvisorValidationRunner:
         run_exec: bool = False,
         emit_c: bool = False,
     ) -> dict[str, Any]:
+        """Resume metadata only for comparisons; explicit force revalidates them.
+
+        A cached behavior pass is not bound to the current source/configuration.
+        Its old result file stays unchanged; no host call is implied by resume.
+        """
+        self._application = compose_conversion(ai_runtime=AiRuntime(False, False, False, None))
+        targets = ((TargetLanguage.PYTHON, TargetLanguage.C) if emit_c else (TargetLanguage.PYTHON,))
+        try:
+            return self._application.run('directory', (self.examples_root,), targets,
+                {'output_dir': self.output_dir, 'use_ai': False, 'resume': resume, 'force': force},
+                lambda accepted: self._run_legacy(samples, resume=resume, force=force,
+                                                  run_exec=run_exec, emit_c=emit_c),
+                projector=self._project_summary_result)
+        finally:
+            self._application.context.ledger.seal()
+
+    @staticmethod
+    def _project_summary_result(request, value, stage_results, descendants=()):
+        from ..composition.conversion import project_validation_summary_outcome
+        from ..contracts.errors import InternalContractError
+
+        if not isinstance(value, dict):
+            raise InternalContractError('Expected validation summary mapping')
+        return project_validation_summary_outcome(request, value, stage_results, descendants)
+
+    def _run_legacy(self, samples, *, resume=False, force=False, run_exec=False, emit_c=False):
         self.output_dir.mkdir(parents=True, exist_ok=True)
         samples_dir = self.output_dir / "samples"
         summary_path = self.output_dir / "summary.json"
@@ -273,6 +306,7 @@ class NiAdvisorValidationRunner:
 
         try:
             for sample in samples:
+                self._application.context.scope.epoch()
                 result = self._run_sample(
                     sample,
                     samples_dir=samples_dir,
@@ -292,6 +326,7 @@ class NiAdvisorValidationRunner:
             client.close()
 
         sdk_dir = self.output_dir / "sdk"
+        self._application.context.scope.epoch()
         self.sdk.save(sdk_dir)
         self.sdk.write_bundle_files(sdk_dir)
         summary = self._summary(results, None, self.sdk)
@@ -299,6 +334,19 @@ class NiAdvisorValidationRunner:
         summary["last_restart_reason"] = last_restart_reason
         _write_json(summary_path, summary)
         return summary
+
+    def _create_pipeline(self, sample_dir, agent):
+        factory = self.pipeline_factory
+        try:
+            signature = inspect.signature(factory)
+        except (TypeError, ValueError):
+            return factory(sample_dir, agent, self.sdk)
+        try:
+            signature.bind(sample_dir, agent, self.sdk)
+        except TypeError:
+            signature.bind(sample_dir, agent)
+            return factory(sample_dir, agent)
+        return factory(sample_dir, agent, self.sdk)
 
     def _run_sample(
         self,
@@ -320,6 +368,18 @@ class NiAdvisorValidationRunner:
         if resume and not force and result_path.is_file():
             cached = json.loads(result_path.read_text(encoding="utf-8"))
             cached["resumed"] = True
+            comparison_requested = ("behavior" in sample
+                                    or sample.get("expected_capability") == "convert_and_compare")
+            if comparison_requested:
+                historical = cached.get("behavior")
+                cached["cached_behavior_status"] = (
+                    historical.get("status", "unknown") if type(historical) is dict else "unknown")
+                cached["behavior_eligible"] = False
+                cached["behavior"] = {"status": "skipped",
+                                      "reason": "cached_behavior_requires_revalidation"}
+                if cached.get("status") != "failed":
+                    cached["status"] = "degraded"
+                cached["expected_capability"] = str(sample.get("expected_capability", "convert"))
             cached["expectation"] = _expectation(cached)
             return cached
 
@@ -352,7 +412,8 @@ class NiAdvisorValidationRunner:
             return _finalize_result(result_path, result)
 
         try:
-            artifact = provider.extract(ExtractionRequest(vi_path=vi_path, need_pic=False))
+            artifact = self._application.attempt('extract', lambda: self._application.owner_call(
+                client, lambda: provider.extract(ExtractionRequest(vi_path=vi_path, need_pic=False))))
         except Exception as exc:
             result = {
                 **base,
@@ -391,10 +452,20 @@ class NiAdvisorValidationRunner:
             return _finalize_result(result_path, result)
 
         try:
-            try:
-                pipeline = self.pipeline_factory(sample_dir, agent, self.sdk)
-            except TypeError:
-                pipeline = self.pipeline_factory(sample_dir, agent)
+            pipeline = self._create_pipeline(sample_dir, agent)
+            if isinstance(pipeline, SingleVIPipeline):
+                # Explicit legacy factories retain their already captured model.
+                # Reuse that producer view; never reload or reconstruct the client.
+                application = pipeline._application
+                application.bind_context(self._application.context)
+                application.stage_results = self._application.stage_results
+                application.stage_attempts = self._application.stage_attempts
+                application.dependency_attempts = self._application.dependency_attempts
+                application.facts_pool = self._application.facts_pool
+                application.generated_materials = self._application.generated_materials
+                application.outcomes = self._application.outcomes
+            elif isinstance(pipeline, ConversionApplicationConsumer):
+                pipeline.bind_conversion_application(self._application.child())
             converted = pipeline.run(
                 vi_path,
                 use_fixture=True,
@@ -436,17 +507,18 @@ class NiAdvisorValidationRunner:
             }
         elif behavior_eligible and isinstance(behavior_config, dict):
             try:
-                behavior = run_behavior_cases(
+                behavior = self._application.attempt('golden', lambda: self._application.owner_call(
+                    client, lambda: run_behavior_cases(
                     client=client,
                     vi_path=vi_path,
                     python_module=Path(converted.source_file),
-                    function_name=str(behavior_config["function"]),
-                    output_names=[str(name) for name in behavior_config.get("outputs") or []],
-                    cases=[dict(case) for case in behavior_config.get("cases") or [{}]],
+                    function_name=behavior_config["function"],
+                    output_names=behavior_config.get("outputs", []),
+                    cases=behavior_config.get("cases", [{}]),
                     timeout_seconds=behavior_config.get("timeout_seconds"),
-                    rel_tol=float(behavior_config.get("rel_tol", 1e-9)),
-                    abs_tol=float(behavior_config.get("abs_tol", 1e-12)),
-                )
+                    rel_tol=behavior_config.get("rel_tol", 1e-9),
+                    abs_tol=behavior_config.get("abs_tol", 1e-12),
+                )))
             except Exception as exc:
                 behavior = {
                     "status": "infrastructure_error",

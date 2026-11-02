@@ -343,3 +343,14 @@ def _split_terminal_payload(payload: str) -> tuple[str, str]:
     if typed:
         return typed.group(1).strip(), typed.group(2).strip().lower()
     return text, "unknown"
+
+
+_PURE_PARSE_INTERFACE = parse_interface
+
+_PURE_INTERFACE_HELPERS = tuple((name, value) for name, value in list(globals().items())
+                                if callable(value) or isinstance(value, type(re.compile(''))))
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

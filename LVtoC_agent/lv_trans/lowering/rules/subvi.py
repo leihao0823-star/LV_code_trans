@@ -131,3 +131,11 @@ def try_lower_subvi_call(line: str, callee_map: dict[str, str]) -> list[str] | N
     if len(targets) == 1:
         return [f"{targets[0]} = {call}"]
     return [f"{', '.join(targets)} = {call}"]
+
+
+_PURE_SPLIT_TOP_LEVEL_ARGS = split_top_level_args
+
+
+from ...common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

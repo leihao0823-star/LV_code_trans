@@ -245,3 +245,9 @@ def parameter_declarations(terminals):
     return (["{}{} {}".format("const " if item.lv_type.kind in composite else "", c_type(item.lv_type)
                              + (" *" if item.lv_type.kind in composite else ""), terminal_py_name(item)) for item in inputs]
             + ["{} *out_{}".format(c_type(item.lv_type), terminal_py_name(item)) for item in outputs])
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

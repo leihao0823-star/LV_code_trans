@@ -226,7 +226,12 @@ def prepare_codegen(module, subvis, sdk=None):
 
     if module.interface_status == "failed":
         raise ValueError("invalid connector interface: " + "; ".join(module.interface_diagnostics))
+    from ..ir.source_ledger import validate_module
+    source_ledger = validate_module(module)
+    if source_ledger is not None and subvis:
+        raise ValueError('source text profile does not support external generated dependencies')
     prepared = optimize(module)
+    validate_module(prepared, required=source_ledger is not None)
     plan = NamePlan()
     vi_identity = str(Path(module.vi_path)).replace("\\", "/").casefold()
     locked = {terminal_py_name(t) for t in module.terminals}
@@ -570,3 +575,9 @@ def readability_penalty(source, target):
     report = measure_readability(source, target)
     return (report["naming"]["generated_identifier_references"],
             report["structure"]["overlong_lines"], report["structure"]["max_line_length"])
+
+
+# Definition-time observations for optional native typed-emission reuse.
+from ..common.native_snapshot import capture_native_namespace as _capture_emission_namespace
+
+_EMISSION_NATIVE = _capture_emission_namespace(globals())

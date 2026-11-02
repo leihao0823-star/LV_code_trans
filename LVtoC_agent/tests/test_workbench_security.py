@@ -66,7 +66,23 @@ def test_anonymous_spa_loads_before_single_use_exchange(cold_harness):
     for url in urls:
         response = harness.client.get(url)
         assert response.status_code == 200, (url, response.text)
-        assert "default-src 'self'" in response.headers["content-security-policy"]
+        policy = {}
+        for directive in response.headers["content-security-policy"].split(";"):
+            parts = directive.split()
+            if parts:
+                assert parts[0] not in policy
+                policy[parts[0]] = set(parts[1:])
+        assert set(policy) == {
+            "default-src", "script-src", "connect-src", "style-src",
+            "style-src-attr", "object-src", "base-uri", "frame-ancestors",
+        }
+        assert policy["style-src"] == {"'self'"}
+        assert policy["style-src-attr"] == {"'unsafe-inline'"}
+        assert policy["default-src"] == {"'self'"}
+        assert policy["script-src"] == {"'self'", "'wasm-unsafe-eval'"}
+        assert policy["connect-src"] == {"'self'"}
+        for directive in ("object-src", "base-uri", "frame-ancestors"):
+            assert policy[directive] == {"'none'"}
         for key, value in SECURITY_HEADERS.items():
             assert response.headers[key] == value
         assert harness.nonce not in response.text + str(response.headers)

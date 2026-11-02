@@ -14,10 +14,11 @@ import type { JSX } from "react";
 
 interface MarkdownMessageProps {
   text: string;
+  readCodeCopyText?: (code: string) => Promise<string>;
 }
 
 export const MarkdownMessage = memo(function MarkdownMessage({
-  text,
+  text, readCodeCopyText,
 }: MarkdownMessageProps): JSX.Element {
   return (
     <div className="wb-markdown">
@@ -39,12 +40,12 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           pre({ node, children }) {
             // A block is identified by its pre parent, not by language-* (which a plain fence lacks).
             const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
-            if (code?.type !== "element") return <CodeBlock code={childrenToText(children)} language="text" />;
+            if (code?.type !== "element") return <CodeBlock code={childrenToText(children)} language="text" {...(readCodeCopyText ? { readCopyText: () => readCodeCopyText(childrenToText(children)) } : {})} />;
             const classes = code.properties.className;
             const languageClass = Array.isArray(classes) ? classes.find((value) => typeof value === "string" && value.startsWith("language-")) : undefined;
             const language = typeof languageClass === "string" ? languageClass.slice("language-".length) : "text";
             const raw = code.children.map((child) => "value" in child ? child.value : "").join("");
-            return <CodeBlock code={raw} language={language} />;
+            return <CodeBlock code={raw} language={language} {...(readCodeCopyText ? { readCopyText: () => readCodeCopyText(raw) } : {})} />;
           },
         }}
       >

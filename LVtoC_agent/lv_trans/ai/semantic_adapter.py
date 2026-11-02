@@ -16,7 +16,7 @@ never replace a rounded/calibration value with an exact mathematical constant.""
 
 
 def make_ai_semantic_fn(client: AiClient | None = None):
-    client = client or AiClient()
+    client = client if client is not None else AiClient()
 
     def _fn(internal: InternalFormat) -> SemanticContribution:
         if not client.enabled:
@@ -53,3 +53,7 @@ def make_ai_semantic_fn(client: AiClient | None = None):
             return SemanticContribution(outcome="failed")
 
     return _fn
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_ai_reentry
+_AI_REENTRY_NATIVE = _capture_ai_reentry(globals())

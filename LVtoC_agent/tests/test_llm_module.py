@@ -206,3 +206,299 @@ def test_explicit_secret_store_does_not_read_global_legacy(tmp_path, monkeypatch
          patch('lv_trans.llm.secrets.protect_secret', side_effect=lambda x: 'enc-' + x):
         store = SecretStore(secrets_path=tmp_path / 'secrets.json')
         assert store.get_api_key('GLM', 'https://example.test') == 'isolated'
+
+
+@pytest.fixture
+def _single_call_lifecycle(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    import lv_trans.llm.compatible_client as facade
+
+    class Response:
+        headers = {'Content-Type': 'text/event-stream'}
+
+        def __init__(self):
+            self.fail_close = False
+            self.close_error = RuntimeError('synthetic close failure')
+            self.close_calls = 0
+            self.closed = False
+            self.iter_error = None
+            self.reasoning = False
+            self.tool_call = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+        def close(self):
+            self.close_calls += 1
+            if self.fail_close:
+                raise self.close_error
+            self.closed = True
+
+        def __iter__(self):
+            delta = {'content': 'first'}
+            if self.reasoning:
+                delta['reasoning_content'] = 'thought'
+            if self.tool_call:
+                delta['tool_calls'] = [{'index': 0, 'id': 'fixture-call',
+                                       'type': 'function',
+                                       'function': {'name': 'fixture_tool',
+                                                    'arguments': '{}'}}]
+            yield ('data: ' + json.dumps({'choices': [{'delta': delta}]})).encode()
+            if self.iter_error is not None:
+                raise self.iter_error
+            yield b'data: {"choices":[{"delta":{"content":"second"}}]}'
+            yield b'data: [DONE]'
+
+    class Store:
+        def get_api_key(self, *args, **kwargs):
+            raise AssertionError('No secret lookup permitted')
+
+    class Sink:
+        def __init__(self):
+            self.records = []
+            self.error = None
+
+        def record(self, **kwargs):
+            if self.error is not None:
+                raise self.error
+            self.records.append(kwargs)
+
+    response, sink, opens = Response(), Sink(), []
+    client = CompatibleChatClient(
+        profile=LLMProfile(provider='GLM', base_url='https://provider.example/v1'),
+        secret_store=Store(),
+    )
+    request = LLMRequest(role=ModelRole.MAIN_AGENT, model='fixture-model',
+                         messages=[{'role': 'user', 'content': 'fixture'}],
+                         api_key='synthetic-fixture-only')
+
+    def opener(request, timeout):
+        assert request.full_url == 'https://provider.example/v1/chat/completions'
+        opens.append(request)
+        return response
+
+    monkeypatch.setattr('urllib.request.urlopen', opener)
+    monkeypatch.setattr(facade, 'get_usage_tracker', lambda: sink)
+    state = SimpleNamespace(client=client, response=response, request=request,
+                            sink=sink, opens=opens, event=threading.Event())
+    yield state
+    response.fail_close = False
+    client.cancel()
+    if client._transport is not None:
+        _single_call_resource_state(client)
+
+
+def _single_call_resource_state(client):
+    session = client._transport.gateway.session
+    with session._lock:
+        workers = [thread for entries in session._openers.values()
+                   for _, thread in entries if thread is not None]
+    for worker in workers:
+        worker.join(2)
+        assert not worker.is_alive()
+    turn = client._transport._last_turn
+    observation = turn.resource_observation() if turn is not None else None
+    return observation, client._owner_resources.observation()
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt, SystemExit, GeneratorExit])
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_single_call_callback_error_closes_with_retained_traceback(
+    _single_call_lifecycle, error_type, close_fails,
+):
+    state = _single_call_lifecycle
+    state.response.fail_close = close_fails
+    marker = error_type('synthetic callback failure')
+
+    def callback(piece):
+        raise marker
+
+    with pytest.raises(error_type) as retained:
+        state.client.stream_chat(state.request, on_chunk=callback)
+    assert retained.value is marker and retained.value.__traceback__ is not None
+    assert len(state.opens) == 1 and not state.sink.records
+    observation, bank = _single_call_resource_state(state.client)
+    assert observation.request_completed and observation.pending_openers == 0
+    assert len(observation.response_ids) == int(close_fails)
+    assert bank.active == bank.pending == int(close_fails)
+    assert state.response.closed is not close_fails
+    frame = retained.value.__traceback__
+    wrapper = None
+    while frame is not None:
+        if frame.tb_frame.f_code is CompatibleChatClient.stream_chat.__code__:
+            wrapper = frame.tb_frame.f_locals['turn']
+        frame = frame.tb_next
+    assert wrapper is not None
+    close_calls = state.response.close_calls
+    wrapper.close()
+    wrapper.close()
+    assert state.response.close_calls == close_calls
+    if close_fails:
+        state.client.cancel()
+        assert _single_call_resource_state(state.client)[1].pending == 1
+        state.response.fail_close = False
+        state.client.cancel()
+    else:
+        state.client.cancel()
+        state.client.cancel()
+        assert state.response.close_calls == close_calls
+    assert _single_call_resource_state(state.client)[1].active == 0
+
+
+@pytest.mark.parametrize('value', [None, {'content': 'callback result', 'finish_reason': 'length'}])
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_single_call_callback_stopiteration_keeps_projection_and_releases_or_retains(
+    _single_call_lifecycle, value, close_fails,
+):
+    state = _single_call_lifecycle
+    state.response.fail_close = close_fails
+    chunks = []
+
+    def callback(piece):
+        chunks.append(piece)
+        raise StopIteration(value)
+
+    result = state.client.stream_chat(state.request, on_chunk=callback)
+    assert chunks == ['first'] and len(state.opens) == 1
+    assert result.content == ('first' if value is None else 'callback result')
+    assert result.finish_reason == ('stop' if value is None else 'length')
+    assert result.usage.estimated and len(state.sink.records) == 1
+    observation, bank = _single_call_resource_state(state.client)
+    assert observation.request_completed and observation.pending_openers == 0
+    assert len(observation.response_ids) == int(close_fails)
+    assert bank.active == bank.pending == int(close_fails)
+    assert state.response.closed is not close_fails
+
+
+@pytest.mark.parametrize('signal', ['client', 'event'])
+@pytest.mark.parametrize('callback_fails', [False, True])
+@pytest.mark.parametrize('close_fails', [False, True])
+def test_single_call_callback_cancel_keeps_error_and_physical_owner(
+    _single_call_lifecycle, signal, callback_fails, close_fails,
+):
+    state = _single_call_lifecycle
+    state.response.fail_close = close_fails
+    marker = RuntimeError('synthetic canceled callback')
+    chunks, retained, result = [], None, None
+
+    def callback(piece):
+        chunks.append(piece)
+        if signal == 'client':
+            state.client.cancel()
+        else:
+            state.event.set()
+        if callback_fails:
+            raise marker
+
+    try:
+        result = state.client.stream_chat(state.request, on_chunk=callback,
+                                          cancel_event=state.event)
+    except BaseException as error:
+        retained = error
+    assert chunks == ['first'] and len(state.opens) == 1
+    if callback_fails:
+        assert retained is marker and retained.__traceback__ is not None
+    elif close_fails:
+        assert retained is state.response.close_error
+    else:
+        assert retained is None and result.finish_reason == 'canceled'
+    observation, bank = _single_call_resource_state(state.client)
+    assert observation.request_completed and observation.pending_openers == 0
+    assert len(observation.response_ids) == int(close_fails)
+    assert bank.active == bank.pending == int(close_fails)
+    if not close_fails:
+        count = state.response.close_calls
+        state.client.cancel()
+        state.client.cancel()
+        assert state.response.close_calls == count
+
+
+@pytest.mark.parametrize('where', ['none', 'thinking', 'tool', 'usage'])
+def test_single_call_other_callbacks_and_exhaustion_keep_closed_response(
+    _single_call_lifecycle, where,
+):
+    state = _single_call_lifecycle
+    marker = RuntimeError('synthetic late callback')
+    state.response.reasoning = where == 'thinking'
+    state.response.tool_call = where == 'tool'
+    if where == 'usage':
+        state.sink.error = marker
+
+    def fail(value):
+        raise marker
+
+    if where == 'none':
+        result = state.client.stream_chat(state.request)
+        assert result.content == 'firstsecond' and len(state.sink.records) == 1
+    else:
+        with pytest.raises(RuntimeError) as retained:
+            state.client.stream_chat(state.request,
+                                     on_thinking=fail if where == 'thinking' else None,
+                                     on_tool=fail if where == 'tool' else None)
+        assert retained.value is marker
+    observation, bank = _single_call_resource_state(state.client)
+    assert observation.request_completed and not observation.pending_openers
+    assert not observation.response_ids and bank.active == bank.pending == 0
+    assert state.response.close_calls == 1
+    state.client.cancel()
+    state.client.cancel()
+    assert state.response.close_calls == 1
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt])
+def test_single_call_stream_failure_keeps_original_error_and_closes(
+    _single_call_lifecycle, error_type,
+):
+    state = _single_call_lifecycle
+    marker = error_type('synthetic stream read failure')
+    state.response.iter_error = marker
+    with pytest.raises(error_type) as retained:
+        state.client.stream_chat(state.request)
+    assert retained.value is marker and retained.value.__traceback__ is not None
+    observation, bank = _single_call_resource_state(state.client)
+    assert observation.request_completed and not observation.response_ids
+    assert bank.active == bank.pending == 0 and state.response.close_calls == 1
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt])
+def test_single_call_natural_exhaustion_does_not_hide_new_close_failure(
+    _single_call_lifecycle, monkeypatch, error_type,
+):
+    state = _single_call_lifecycle
+    marker = error_type('synthetic replacement iterator close failure')
+
+    class Iterator:
+        close_calls = 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise StopIteration({'content': 'complete'})
+
+        def close(self):
+            self.close_calls += 1
+            raise marker
+
+    stream = Iterator()
+    monkeypatch.setattr('lv_trans.llm.compatible_client.ProviderTransport._stream_turn',
+                        lambda *args, **kwargs: stream)
+    with pytest.raises(error_type) as retained:
+        state.client.stream_chat(state.request)
+    assert retained.value is marker and stream.close_calls == 1
+    assert not state.opens and not state.sink.records
+
+
+def test_single_call_replacement_iterator_without_close_remains_compatible(
+    _single_call_lifecycle, monkeypatch,
+):
+    state = _single_call_lifecycle
+    monkeypatch.setattr('lv_trans.llm.compatible_client.ProviderTransport._stream_turn',
+                        lambda *args, **kwargs: iter(['legacy']))
+    result = state.client.stream_chat(state.request)
+    assert result.content == 'legacy' and result.finish_reason == 'stop'
+    assert not state.opens and len(state.sink.records) == 1

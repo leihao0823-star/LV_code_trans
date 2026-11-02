@@ -55,3 +55,8 @@ class Terminal:
     lv_type: LvType
     required: bool = True
     default: str | None = None
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

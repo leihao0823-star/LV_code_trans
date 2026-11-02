@@ -44,3 +44,8 @@ def detect_vi_mode(vi_path: Path, pseudo: str, subvi_info: str) -> ViMode:
     if "case" in blob and re.search(r"\b(init|read|write|close|stop)\b", blob):
         return ViMode.STATE_MACHINE
     return ViMode.FUNCTION
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_lowering_native
+
+_LOWERING_NATIVE = _capture_lowering_native(globals())

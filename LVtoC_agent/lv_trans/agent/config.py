@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Mapping, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from .contracts import freeze, thaw
+from ..contracts.model import CredentialLease, FrozenModelProfile, credential_identity
+from ..llm.defaults import MODEL_EXECUTION_FIELDS
 from .skills import BUILTIN_SKILL_IDS, PHASES, ResolvedSkill
 
-PROMPT_CONTRACT_VERSION = "1"
+PROMPT_CONTRACT_VERSION = "2"
 TOOL_CONTRACT_VERSION = "1"
 AGENT_DEFAULTS = {
     "supplemental_prompt": "",
@@ -64,6 +66,8 @@ class EffectiveRunConfig:
     policy_revision: int = 0
     phase: str = "main"
     api_key: str = field(default="", repr=False, compare=False)
+    model_profile: Optional[FrozenModelProfile] = field(default=None, init=False, repr=False)
+    credential_lease: Optional[CredentialLease] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.agent_mode not in ("manual", "edit", "plan", "auto"):
@@ -108,7 +112,8 @@ class EffectiveRunConfig:
                     "skills": [(skill.id, skill.version, skill.digest) for skill in self.skills],
                     "revisions": [self.chat_revision, self.agent_revision, self.policy_revision],
                     "phase": self.phase, "prompt": PROMPT_CONTRACT_VERSION,
-                    "tools": TOOL_CONTRACT_VERSION}
+                    "tools": TOOL_CONTRACT_VERSION,
+                    "model_profile": self.model_profile.to_dict() if self.model_profile is not None else None}
         encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -127,4 +132,25 @@ class EffectiveRunConfig:
     def derive_phase(self, phase: str) -> "EffectiveRunConfig":
         if phase not in PHASES:
             raise ValueError("Unknown agent phase")
-        return replace(self, phase=phase, skills=tuple(skill for skill in self.skills if phase in skill.phases))
+        derived = replace(self, phase=phase, skills=tuple(skill for skill in self.skills if phase in skill.phases))
+        # A phase-only child shares the captured credential lifetime and values.
+        object.__setattr__(derived, "model_profile", self.model_profile)
+        object.__setattr__(derived, "credential_lease", self.credential_lease)
+        return derived
+
+
+@dataclass(frozen=True)
+class _CapturedRunConfig(EffectiveRunConfig):
+    """Internal canonical capture; public legacy input stays unparsed."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        required = {"provider", "model", "base_url", "protocol", "reasoning_effort",
+                    "thinking_enabled"} | set(MODEL_EXECUTION_FIELDS)
+        if not required.issubset(self.chat_fields):
+            raise ValueError("Incomplete captured model fields")
+        profile = FrozenModelProfile.from_chat_fields(self.chat_fields, self.agent_mode)
+        lease = CredentialLease(self.api_key, domain="chat", provider=profile.provider,
+                                service_identity=credential_identity(profile.provider, profile.base_url))
+        object.__setattr__(self, "model_profile", profile)
+        object.__setattr__(self, "credential_lease", lease)

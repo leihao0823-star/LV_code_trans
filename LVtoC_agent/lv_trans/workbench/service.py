@@ -15,7 +15,7 @@ import logging
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .approvals import ApprovalDecision, ApprovalService, ApprovalSnapshot
 from .artifacts import ArtifactPreview, ArtifactRecord, ArtifactService
@@ -102,6 +102,27 @@ def _merge_unique(existing: Tuple[str, ...], extra: List[str]) -> List[str]:
     return merged
 
 
+def _project_model_message(record: MessageRecord) -> Optional[Dict[str, Any]]:
+    payload = record.payload if isinstance(record.payload, dict) else {}
+    if record.kind == MessageKind.tool_memory.value:
+        entry: Dict[str, Any] = {
+            "role": record.role or MessageRole.system.value,
+            "content": str(payload.get("content") or ""),
+            "kind": MessageKind.tool_memory.value,
+        }
+        for key, value in payload.items():
+            if key not in ("role", "kind"):
+                entry[key] = deepcopy(value)
+        return entry
+    content = str(payload.get("content") or "")
+    if record.role == MessageRole.assistant.value and not content:
+        return None
+    entry = {"role": record.role, "content": content}
+    if payload.get("quoted_message") is not None:
+        entry["quoted_message"] = deepcopy(payload["quoted_message"])
+    return entry
+
+
 def project_model_request(
     records: List[MessageRecord], user_text: str, quoted_message: Optional[Dict[str, Any]] = None
 ) -> List[Dict[str, Any]]:
@@ -125,34 +146,56 @@ def project_model_request(
             if previous is None or record.ordinal > previous.ordinal:
                 latest_memory[key] = record
     for record in records:
-        payload = record.payload if isinstance(record.payload, dict) else {}
         if record.kind == MessageKind.tool_memory.value:
+            payload = record.payload if isinstance(record.payload, dict) else {}
             key = str(payload.get("memory_key") or "")
             if key and latest_memory.get(key) is not record:
                 continue
-            entry: Dict[str, Any] = {
-                "role": record.role or MessageRole.system.value,
-                "content": str(payload.get("content") or ""),
-                "kind": MessageKind.tool_memory.value,
-            }
-            for key, value in payload.items():
-                if key in ("role", "kind"):
-                    continue
-                entry[key] = deepcopy(value)
+        entry = _project_model_message(record)
+        if entry is not None:
             projected.append(entry)
-            continue
-        content = str(payload.get("content") or "")
-        if record.role == MessageRole.assistant.value and not content:
-            continue
-        entry = {"role": record.role, "content": content}
-        if payload.get("quoted_message") is not None:
-            entry["quoted_message"] = deepcopy(payload["quoted_message"])
-        projected.append(entry)
     current = {"role": MessageRole.user.value, "content": str(user_text)}
     if quoted_message is not None:
         current["quoted_message"] = deepcopy(quoted_message)
     projected.append(current)
     return projected
+
+
+def _project_model_request_pages(
+    pages: Iterable[List[MessageRecord]], user_text: str,
+    quoted_message: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Consume repository pages once, retaining only winning keyed raw memories.
+
+    Repository ordinals are unique. Output remains complete and may be O(N);
+    raw history is bounded by one page plus one record per memory key.
+    """
+    projected: Dict[int, Optional[Dict[str, Any]]] = {}
+    latest: Dict[str, Tuple[int, MessageRecord]] = {}
+    position = 0
+    for page in pages:
+        for record in page:
+            key = (str(record.payload.get("memory_key") or "")
+                   if record.kind == MessageKind.tool_memory.value else "")
+            if key:
+                previous = latest.get(key)
+                if previous is None or record.ordinal > previous[1].ordinal:
+                    if previous is not None:
+                        del projected[previous[0]]
+                    latest[key] = (position, record)
+                    projected[position] = None
+            else:
+                entry = _project_model_message(record)
+                if entry is not None:
+                    projected[position] = entry
+            position += 1
+        # Release loop-local aliases before the repository allocates its next page.
+        record = previous = None
+        del page
+    # Updating existing placeholders preserves the winners' original order.
+    for index, record in latest.values():
+        projected[index] = _project_model_message(record)
+    return list(projected.values()) + project_model_request([], user_text, quoted_message)
 
 
 class WorkbenchService:
@@ -210,6 +253,8 @@ class WorkbenchService:
         validator: Optional[PathValidator] = None,
         secret_store: Optional[Any] = None,
         conversion_env: Optional[Dict[str, str]] = None,
+        publication_factory: Optional[Callable[[ToolExecutionContext], Any]] = None,
+        diagnostic_history: tuple = (),
     ) -> "WorkbenchService":
         from ..desktop.controller import DesktopRequestScheduler
 
@@ -256,7 +301,8 @@ class WorkbenchService:
             )()
             if scheduler_factory is None:
                 register_cleanup(scheduler.close, wait=True)
-            artifacts = ArtifactService(store)
+            artifacts = ArtifactService(store, publication_requests={} if publication_factory is not None else None,
+                                        diagnostic_history=diagnostic_history)
             engine = ExecutionEngine(
                 run_committer=committer,
                 run_repository=runs,
@@ -267,6 +313,7 @@ class WorkbenchService:
                 registry_factory=registry_factory or _missing_registry_factory,
                 hooks_factory=hooks_factory,
                 artifacts=artifacts,
+                publication_factory=publication_factory,
             )
             # 尚未发布的 engine 没有 run/worker；不能调用 shutdown，因为它
             # 会 close 注入的 scheduler。picker/审批/store 与自建 scheduler
@@ -347,7 +394,12 @@ class WorkbenchService:
         self.conversations.delete(conversation_id, expected_revision)
 
     def get_conversation_state(self, conversation_id: str) -> Optional[ConversationState]:
-        return self.conversations.get_state(conversation_id)
+        state = self.conversations.get_state(conversation_id)
+        if state is not None and getattr(self.artifacts, 'publication_requests', None) is not None:
+            from dataclasses import replace
+            state = replace(state, draft_quote=self._project_publication_quote(
+                conversation_id, state.draft_quote))
+        return state
 
     def save_conversation_state(
         self, conversation_id: str, expected_revision: int, state: ConversationState
@@ -363,17 +415,62 @@ class WorkbenchService:
         latest: bool = False,
         limit: int = 200,
     ) -> Tuple[List[MessageRecord], Optional[int], Optional[int]]:
-        return self.conversations.list_message_page(
+        records, next_after, next_before = self.conversations.list_message_page(
             conversation_id, after_ordinal=after_ordinal,
             before_ordinal=before_ordinal, latest=latest, limit=limit,
         )
+        return self._project_publication_messages(records), next_after, next_before
 
     def list_messages(
         self, conversation_id: str, *, after_ordinal: int = 0, limit: int = 200
     ) -> List[MessageRecord]:
-        return self.conversations.list_messages(
+        records = self.conversations.list_messages(
             conversation_id, after_ordinal=after_ordinal, limit=limit
         )
+        return self._project_publication_messages(records)
+
+    def get_message(self, conversation_id, message_id):
+        record = self.conversations.get_message(conversation_id, message_id)
+        return None if record is None else self._project_publication_messages([record])[0]
+
+    def _project_publication_quote(self, conversation_id, quote):
+        if getattr(self.artifacts, 'publication_requests', None) is None or quote is None:
+            return quote
+        from ..common.message_quotes import bounded_message_quote
+        if not isinstance(quote, dict):
+            return None
+        source = self.conversations.get_message(conversation_id, quote.get('source_message_id'))
+        if source is None or source.kind != MessageKind.message.value:
+            return None
+        if source.role == MessageRole.user.value:
+            text = str(source.payload.get('content') or '')
+        else:
+            publication = getattr(self.artifacts, 'publication_requests', None).get(source.request_id)
+            text, unused = self._publication_display(publication)
+        return bounded_message_quote(source.id, source.role, text)
+
+    def _project_publication_messages(self, records):
+        publications = getattr(self.artifacts, 'publication_requests', None)
+        if publications is None:
+            return records
+        from dataclasses import replace
+        projected = []
+        for record in records:
+            if record.role == MessageRole.user.value:
+                body = dict(record.payload)
+                if 'quoted_message' in body:
+                    body['quoted_message'] = self._project_publication_quote(
+                        record.conversation_id, body['quoted_message'])
+                projected.append(replace(record, payload=body))
+                continue
+            publication = publications.get(record.request_id)
+            text, unused = self._publication_display(publication)
+            status = record.payload.get('status', '')
+            if status not in ('', 'completed', 'failed', 'canceled', 'interrupted'):
+                status = 'not_verified'
+            projected.append(replace(record, payload={'content': text,
+                'status': status, 'delivery_view': True}))
+        return projected
 
     # -- run --------------------------------------------------------------------
 
@@ -390,14 +487,18 @@ class WorkbenchService:
         target_grant_id: Optional[str] = None,
         quote_message_id: Optional[str] = None,
     ) -> RunRecord:
-        return self.run_application.submit(
+        record = self.run_application.submit(
             conversation_id, text, idempotency_key=idempotency_key,
             config_summary=config_summary, messages=messages, skill_ids=skill_ids,
             attachment_grant_ids=attachment_grant_ids, target_grant_id=target_grant_id,
             quote_message_id=quote_message_id,
         )
+        return self._project_publication_run(record)
 
     def get_run(self, conversation_id: str, request_id: str) -> RunRecord:
+        return self._project_publication_run(self._run_for_conversation(conversation_id, request_id))
+
+    def _run_for_conversation(self, conversation_id: str, request_id: str) -> RunRecord:
         self._require_visible_conversation(conversation_id)
         record = self.runs.get_run(request_id)
         if record is None or record.conversation_id != conversation_id:
@@ -408,12 +509,70 @@ class WorkbenchService:
             )
         return record
 
+    def get_run_diagnostics(self, conversation_id: str, request_id: str) -> Dict[str, Any]:
+        self._run_for_conversation(conversation_id, request_id)
+        return dict(self.artifacts.run_diagnostics(request_id, conversation_id=conversation_id),
+                    conversation_id=conversation_id, request_id=request_id)
+
+    def stage_choices(self, conversation_id: str, request_id: str) -> Dict[str, Any]:
+        self._run_for_conversation(conversation_id, request_id)
+        selection = self.engine.stage_selection(request_id)
+        return dict(conversation_id=conversation_id, request_id=request_id,
+                    items=selection.snapshot() if selection is not None else [],
+                    wait_seconds=self.engine._stage_selection_policy.wait_seconds)
+
+    def select_stage(self, conversation_id: str, request_id: str, ticket: str, key: str) -> Dict[str, Any]:
+        from ..application.stage_selection import StageSelectionError
+        self._run_for_conversation(conversation_id, request_id)
+        selection = self.engine.stage_selection(request_id)
+        if selection is None:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_transition, 'stage_material_not_available')
+        try:
+            return selection.submit(ticket, key)
+        except StageSelectionError as error:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_transition, str(error)) from error
+
+    @staticmethod
+    def _publication_display(publication):
+        if publication is None:
+            return 'Legacy run requires publication verification.', []
+        try:
+            return publication.summary_text(), [item['artifact_id'] for item in publication.list_artifacts()]
+        except Exception:
+            return 'Delivery: blocked. Current publication check unavailable.', []
+
+    def _project_publication_run(self, record):
+        publications = getattr(self.artifacts, 'publication_requests', None)
+        if publications is not None and record is not None:
+            if record.request_id in getattr(self.artifacts, '_event_owned_requests', set()):
+                # Already safe, canonical event history. Do not inject current
+                # qualification into an unchanged UI watermark.
+                return record
+            from dataclasses import replace
+            from .models import RunPhase, RunStatus, TERMINAL_RUN_STATUSES
+            # Even during factory initialization, a same-H snapshot cannot
+            # depend on a changing root registry or current qualifications.
+            text, artifacts = self._publication_display(None)
+            projection = dict(
+                status=record.status if record.status in {item.value for item in RunStatus} else 'interrupted',
+                phase=record.phase if record.phase in {item.value for item in RunPhase} else '',
+                error='Execution requires current publication verification.' if record.projection.get('error') else '',
+                text=text if record.projection.get('text') else '', reasoning='',
+                tools=[], attachments=[], pending_approval=None,
+                artifact_ids=artifacts, last_sequence=record.last_sequence,
+                cancel_requested=record.status in ('canceling', 'canceled'),
+                force_cancel_requested=False,
+                terminal=record.status in {item.value for item in TERMINAL_RUN_STATUSES})
+            record = replace(record, projection=projection)
+        return record
+
     def get_run_user_message(
         self, conversation_id: str, request_id: str
     ) -> Optional[MessageRecord]:
         self._require_visible_conversation(conversation_id)
         self.get_run(conversation_id, request_id)
-        return self.conversations.get_user_message(conversation_id, request_id)
+        record = self.conversations.get_user_message(conversation_id, request_id)
+        return None if record is None else self._project_publication_messages([record])[0]
 
     def get_run_by_idempotency_key(
         self, conversation_id: str, idempotency_key: str
@@ -423,15 +582,21 @@ class WorkbenchService:
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument, "幂等键不可为空或超过 128 字符"
             )
-        return self.runs.get_run_by_idempotency_key(conversation_id, idempotency_key)
+        return self._project_publication_run(
+            self.runs.get_run_by_idempotency_key(conversation_id, idempotency_key))
 
     def list_active_runs(self, conversation_id: str) -> List[RunRecord]:
-        return self.runs.list_active_runs(conversation_id)
+        return [self._project_publication_run(record)
+                for record in self.runs.list_active_runs(conversation_id)]
 
     def get_run_events(
         self, conversation_id: str, request_id: str, *, after_sequence: int = 0
     ) -> List[EventEnvelope]:
         self.get_run(conversation_id, request_id)
+        publications = getattr(self.artifacts, 'publication_requests', None)
+        if publications is not None and request_id not in getattr(self.artifacts, '_event_owned_requests', set()):
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 '历史运行缺少当前发布保管绑定')
         return self.runs.load_events(request_id, after_sequence=after_sequence)
 
     def cancel_run(self, conversation_id: str, request_id: str) -> str:
@@ -625,6 +790,10 @@ class WorkbenchService:
     ) -> RunStreamSession:
         """打开 §7.4 一致性流；断线只撤销订阅，绝不触发取消。"""
 
+        publications = getattr(self.artifacts, 'publication_requests', None)
+        if publications is not None and request_id not in getattr(self.artifacts, '_event_owned_requests', set()):
+            raise WorkbenchError(WorkbenchErrorCode.forbidden,
+                                 '历史运行缺少当前发布保管绑定')
         return self.streams.open(
             conversation_id, request_id, cursor=cursor
         )
@@ -638,7 +807,8 @@ class WorkbenchService:
         self, conversation_id: str, request_id: str, artifact_id: str
     ) -> ArtifactRecord:
         self.get_run(conversation_id, request_id)
-        record = self.artifacts.get(artifact_id)
+        record = (self.artifacts.get(artifact_id, request_id=request_id)
+                  if getattr(self.artifacts, 'publication_requests', None) is not None else self.artifacts.get(artifact_id))
         if record.request_id != request_id:
             raise WorkbenchError(
                 WorkbenchErrorCode.artifact_not_found,
@@ -665,7 +835,8 @@ class WorkbenchService:
         self, conversation_id: str, request_id: str, artifact_id: str
     ) -> ArtifactPreview:
         self._artifact_for(conversation_id, request_id, artifact_id)
-        return self.artifacts.preview(artifact_id)
+        return (self.artifacts.preview(artifact_id, request_id=request_id)
+                if getattr(self.artifacts, 'publication_requests', None) is not None else self.artifacts.preview(artifact_id))
 
     def reveal_artifact(
         self,
@@ -676,7 +847,8 @@ class WorkbenchService:
         adapter: Callable[[str], None],
     ) -> str:
         self._artifact_for(conversation_id, request_id, artifact_id)
-        return self.artifacts.reveal(artifact_id, adapter)
+        return (self.artifacts.reveal(artifact_id, adapter, request_id=request_id)
+                if getattr(self.artifacts, 'publication_requests', None) is not None else self.artifacts.reveal(artifact_id, adapter))
 
     def get_settings(self, scope: str) -> SettingsSnapshot:
         return self.settings.get(scope)

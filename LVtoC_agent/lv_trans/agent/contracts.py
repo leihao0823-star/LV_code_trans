@@ -6,7 +6,26 @@ from dataclasses import dataclass, field
 from enum import Enum
 import math
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
+
+
+class AgentMode(str, Enum):
+    MANUAL = "manual"
+    EDIT = "edit"
+    PLAN = "plan"
+    AUTO = "auto"
+
+    @classmethod
+    def parse(
+        cls,
+        value: Optional[str],
+        default: "AgentMode" = AUTO,
+    ) -> "AgentMode":
+        cleaned = str(value or "").strip().lower()
+        for mode in cls:
+            if mode.value == cleaned:
+                return mode
+        return default
 
 
 def freeze(value: Any) -> Any:

@@ -117,7 +117,7 @@ def build(state: Any) -> APIRouter:
         fields_set = getattr(payload, "model_fields_set", None)
         if fields_set is None:  # Pydantic v1 compatibility.
             fields_set = payload.__fields_set__
-        quote = (resolve_message_quote(service.conversations, conversation_id, payload.quote_message_id)
+        quote = (resolve_message_quote(service, conversation_id, payload.quote_message_id)
                  if "quote_message_id" in fields_set else current.draft_quote)
         updated = ConversationState(
             **{**current.__dict__, "draft_text": payload.text, "draft_quote": quote}

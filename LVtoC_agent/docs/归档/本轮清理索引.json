@@ -1,0 +1,875 @@
+{
+  "schema": 2,
+  "purpose": "唯一恢复目录；完整旧清单外置，当前状态见现状计划而非历史计数",
+  "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611",
+  "full_previous_index": {
+    "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\before\\docs\\归档\\本轮清理索引.json",
+    "size": 1703506,
+    "sha256": "0bedaff9f506b99758a4ffa88fc3dea25cc41312ee76409f02e140a9c1ca2048"
+  },
+  "historical_rounds": [
+    {
+      "name": "全项目生成物与48MD",
+      "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611",
+      "manifest": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\final-project-index.json",
+        "size": 1058012,
+        "sha256": "1e40092d27bee9b1765595267ea6c453807d288a39275679e049dde87f494b13"
+      },
+      "result": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\final-result.json",
+        "size": 2724,
+        "sha256": "f2ec849dc8344ee96702d8558129242d86139df0253e10221245ad61b5525946"
+      }
+    },
+    {
+      "name": "docs218到52",
+      "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-consolidation-02",
+      "manifest": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-consolidation-02\\deletion-manifest.json",
+        "size": 216109,
+        "sha256": "8ee7a43fc03d8007a01443929ccaab8152f2466aa839dcabed9eccab47764ff4"
+      },
+      "result": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-consolidation-02\\final-result.json",
+        "size": 1286,
+        "sha256": "063d60796983345bb93364dd510f112eabb8dd03b5ff5abad8e31d99d3f915db"
+      }
+    },
+    {
+      "name": "output384文件",
+      "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z",
+      "manifest": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z\\manifest.json",
+        "size": 290866,
+        "sha256": "b63006d8516884951f02fc1cca65a85670d415d0155ff5b2821b4ce89cd0cb63"
+      },
+      "result": {
+        "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z\\final-result.json",
+        "size": 1448,
+        "sha256": "c0ee689dae3903628f550c7cccef94e8312c84108702fedee08396064ba9330b"
+      }
+    }
+  ],
+  "current_docs_review": {
+    "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z",
+    "review": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\review.json",
+      "size": 62098,
+      "sha256": "cc0782498a3098a25ac54f765fbf05dc94554a135a085776f9e18e1a818be1b2"
+    },
+    "before_files": 52,
+    "phase": "removed-and-recovery-verified",
+    "removed": [
+      {
+        "path": "docs/COM批量非阻塞与VI错误处理优化方案.md",
+        "size": 17530,
+        "sha256": "665297119327861f3fe1b4b2ae0560d1c14b89826ad72beebe7bcd2101457d7c",
+        "backup_member": "before/docs/COM批量非阻塞与VI错误处理优化方案.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/C后端结构降低设计.md",
+        "size": 4525,
+        "sha256": "77be0a5d49aea1df4bebcdba317cee37935591760bb799d1eac6138008f02ba1",
+        "backup_member": "before/docs/C后端结构降低设计.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/LLM直接生成代码路径设计.md",
+        "size": 15990,
+        "sha256": "55c3b9e7100731457a00de4caad010038a56d7e55571cee1a8c37d03b19315d8",
+        "backup_member": "before/docs/LLM直接生成代码路径设计.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/历史验收/2026-09/更新记录-01.md",
+        "size": 112912,
+        "sha256": "6dbf26499f96858b8a0f0d9b9d0382da1a62fd9dc3fbed33dbdb0c6e81db2000",
+        "backup_member": "before/docs/历史验收/2026-09/更新记录-01.md",
+        "migration_target": "docs/项目更新文档.md#history；原字节合并至docs/历史验收/2026-10/更新记录-01.md（README除外）"
+      },
+      {
+        "path": "docs/历史验收/2026-10/更新记录-02.md",
+        "size": 180485,
+        "sha256": "a16eb1cc829e0c3caff0162f85b390325959ef596a450f0ac7439b09166d4458",
+        "backup_member": "before/docs/历史验收/2026-10/更新记录-02.md",
+        "migration_target": "docs/项目更新文档.md#history；原字节合并至docs/历史验收/2026-10/更新记录-01.md（README除外）"
+      },
+      {
+        "path": "docs/历史验收/README.md",
+        "size": 1088,
+        "sha256": "1e185784d3d84d7dd265fa41fc7ab538205d0542dc1f6a4ef1e7a71554e25245",
+        "backup_member": "before/docs/历史验收/README.md",
+        "migration_target": "docs/项目更新文档.md#history；原字节合并至docs/历史验收/2026-10/更新记录-01.md（README除外）"
+      },
+      {
+        "path": "docs/历史验收/未确认/更新记录-01.md",
+        "size": 1628,
+        "sha256": "87e8edc1a44c76e140a5fcaeb43cfe74a2fe2f71b75978ed464abdb1d082976e",
+        "backup_member": "before/docs/历史验收/未确认/更新记录-01.md",
+        "migration_target": "docs/项目更新文档.md#history；原字节合并至docs/历史验收/2026-10/更新记录-01.md（README除外）"
+      },
+      {
+        "path": "docs/历史验收/未确认/更新记录-02.md",
+        "size": 542,
+        "sha256": "84dc7d7ad2390ee9408d0193a5935ee077f64235218ce196823688e0804d9e26",
+        "backup_member": "before/docs/历史验收/未确认/更新记录-02.md",
+        "migration_target": "docs/项目更新文档.md#history；原字节合并至docs/历史验收/2026-10/更新记录-01.md（README除外）"
+      },
+      {
+        "path": "docs/归档/项目架构级优化/20261011T0315116591112Z/.gitattributes",
+        "size": 67,
+        "sha256": "b15ee0011adac6356186a2fad30dccaf69ef400ebb97676dbef79aba4660f84a",
+        "backup_member": "before/docs/归档/项目架构级优化/20261011T0315116591112Z/.gitattributes",
+        "migration_target": "两份冻结目标已外部归档；归档SHA清单替代该目录原位保护声明"
+      },
+      {
+        "path": "docs/归档/项目架构级优化/20261011T0315116591112Z/Astra原始完整方案.md",
+        "size": 45450,
+        "sha256": "2f6105cf0327c5589ef4dfe54eb42f5f77b2ef00cf00d19c26420458fb51dc43",
+        "backup_member": "before/docs/归档/项目架构级优化/20261011T0315116591112Z/Astra原始完整方案.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/归档/项目架构级优化/20261011T0315116591112Z/依赖门禁设计原版.md",
+        "size": 85841,
+        "sha256": "6c8af37d87f5b63095431a23901477a8cfb53c46e9814c7dd0a61c2357fd7af5",
+        "backup_member": "before/docs/归档/项目架构级优化/20261011T0315116591112Z/依赖门禁设计原版.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/文档治理/evidence/README.md",
+        "size": 4427,
+        "sha256": "cdf58ffd1ed1a4ffa597e720496213d85e97985a4e1fd3c44de81ea8806abd41",
+        "backup_member": "before/docs/文档治理/evidence/README.md",
+        "migration_target": "docs/文档治理/运行与开发.md#文档与离线证据维护"
+      },
+      {
+        "path": "docs/文档治理/evidence/历史引用.md",
+        "size": 32156,
+        "sha256": "293e6be86ae5ada391047bd30325ce5c4da317c2a7ef18554ba46bd46ac1fa69",
+        "backup_member": "before/docs/文档治理/evidence/历史引用.md",
+        "migration_target": "docs/文档治理/运行与开发.md#文档与离线证据维护"
+      },
+      {
+        "path": "docs/文档治理/文档目录.md",
+        "size": 12972,
+        "sha256": "e21885a9d4b2da99f7ad5256340f4ebf6b1ff6d7dedc9ee844c0881fdad77548",
+        "backup_member": "before/docs/文档治理/文档目录.md",
+        "migration_target": "docs/README.md"
+      },
+      {
+        "path": "docs/架构-v3-Planner.md",
+        "size": 24874,
+        "sha256": "180c0633acf3f7de9253ca9de9b54b52c6a421283351aa0846b7547175a25674",
+        "backup_member": "before/docs/架构-v3-Planner.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/架构文档/AI工具调用完整指导文档.md",
+        "size": 43270,
+        "sha256": "078ec19f69017a14933664fbbb26a64585653b1c9ace0b0b3592e97547e86183",
+        "backup_member": "before/docs/架构文档/AI工具调用完整指导文档.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/架构文档/VI代码转换架构.md",
+        "size": 8915,
+        "sha256": "163315f3e3fe70871a2eca0044ddc39c77269ec00a051126b114a3975fc09938",
+        "backup_member": "before/docs/架构文档/VI代码转换架构.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/架构文档/VI转Python_完整实现指南_终版.md",
+        "size": 98391,
+        "sha256": "e52e18e8e7e589365624dd3ea251aee4617b40f419d0802def763673d4e625b1",
+        "backup_member": "before/docs/架构文档/VI转Python_完整实现指南_终版.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/移位寄存器状态建模设计.md",
+        "size": 5965,
+        "sha256": "000192fc50a7c4e1668b891a8b57bf0903949d8c0832b419f9a342656473a449",
+        "backup_member": "before/docs/移位寄存器状态建模设计.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/转换框架说明.md",
+        "size": 46175,
+        "sha256": "d97adda44acaf470ac20288ce5ff42da1a46d6098fbb575ac539f3618cd0c0fb",
+        "backup_member": "before/docs/转换框架说明.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/项目架构文档/P0-P2框架优化实施方案.md",
+        "size": 32848,
+        "sha256": "28b9805b719f65a7b74eb6b9d33998fa73be8fe2eb1866ce47fe7715a7e6ddfe",
+        "backup_member": "before/docs/项目架构文档/P0-P2框架优化实施方案.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/项目架构文档/VIRobotics解析与激活逆向.html",
+        "size": 26058,
+        "sha256": "db958e0564ac3c648e9ec1df159f12dbdbefb8629fd8f9bcba018c841df741e5",
+        "backup_member": "before/docs/项目架构文档/VIRobotics解析与激活逆向.html",
+        "migration_target": "docs/项目架构文档/VIRobotics解析与激活逆向.md（保留文本研究）；HTML原版外部备份"
+      },
+      {
+        "path": "docs/项目架构文档/架构优化性能基线与验收.md",
+        "size": 19420,
+        "sha256": "3a12d57d407acdb293ace7cbccba182c94e2e6880a139a4e2cf720a479eda279",
+        "backup_member": "before/docs/项目架构文档/架构优化性能基线与验收.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      },
+      {
+        "path": "docs/项目架构文档/框架优化方案.md",
+        "size": 13540,
+        "sha256": "5d3cd7e3f795dece98cce94efc71ba965d5d1f095514c9edd2aa9b3b2f8ba858",
+        "backup_member": "before/docs/项目架构文档/框架优化方案.md",
+        "migration_target": "docs/项目架构文档/项目架构级审计与升级方案.md#18-旧专项设计合并后的持续约束；既有门禁/W2/工作台合同；docs/项目更新文档.md#history"
+      }
+    ],
+    "retained": [
+      {
+        "path": "docs/README.md",
+        "reason": "维护者阅读入口及唯一逐文件用途目录。"
+      },
+      {
+        "path": "docs/历史验收/2026-10/更新记录-01.md",
+        "reason": "文档检查器使用的完整历史字节重建夹具；混合原日期，非现行changelog。"
+      },
+      {
+        "path": "docs/可重入审计工具设计说明.html",
+        "reason": "独立审计工具的操作/设计可视化说明，无等价Markdown，供该工具维护者使用。"
+      },
+      {
+        "path": "docs/归档/本轮清理索引.json",
+        "reason": "唯一恢复目录：原路径、SHA、外部原件与逐轮移除结果。"
+      },
+      {
+        "path": "docs/文档治理/documents.json",
+        "reason": "检查器读取的Markdown角色、版本、历史基址和冻结字节登记。"
+      },
+      {
+        "path": "docs/文档治理/evidence/manifest.json",
+        "reason": "限定11项离线分析材料/源码/夹具的精确SHA，防止替换历史证据。"
+      },
+      {
+        "path": "docs/文档治理/evidence/provenance.json",
+        "reason": "三组分析的来源、原路径与缺席raw边界，避免把重放当实机验收。"
+      },
+      {
+        "path": "docs/文档治理/evidence/readiness-noise-retest01-v2-analysis.json",
+        "reason": "噪声复测不合格输入的离线分析夹具，保留失败而非挑选成功。"
+      },
+      {
+        "path": "docs/文档治理/evidence/readiness01-v2-analysis.json",
+        "reason": "CV超过门槛的readiness分析夹具，供阈值重放验证。"
+      },
+      {
+        "path": "docs/文档治理/evidence/run_architecture_benchmark-f1e68b6c12.py.txt",
+        "reason": "冻结旧分析算法数据，用于还原历史判据；非可启动性能协议。"
+      },
+      {
+        "path": "docs/文档治理/evidence/smoke06-v2-analysis.json",
+        "reason": "smoke功能统计与performance=false区分的分析夹具。"
+      },
+      {
+        "path": "docs/文档治理/generated-inventory.json",
+        "reason": "检查器对照实际源码的命令、路由、DTO、配置与依赖声明清单。"
+      },
+      {
+        "path": "docs/文档治理/historical-references.json",
+        "reason": "冻结原字节中失效链接的逐项解释和当前替代入口；不改写历史。"
+      },
+      {
+        "path": "docs/文档治理/history-slices.json",
+        "reason": "历史完整字节的边界和SHA合同，供静态检查及正式回归使用。"
+      },
+      {
+        "path": "docs/文档治理/history-views.json",
+        "reason": "现有检查器的空派生视图登记，明确不再生成重复历史阅读页。"
+      },
+      {
+        "path": "docs/文档治理/skills/prepare-project-commit/SKILL.md",
+        "reason": "便携提交准备规则，要求读更新记录、核对diff及暂存范围，不授予提交。"
+      },
+      {
+        "path": "docs/文档治理/skills/project-architecture-workflow/SKILL.md",
+        "reason": "便携架构工作流规则，约束先读导读、定向验证和文档同步。"
+      },
+      {
+        "path": "docs/文档治理/运行与开发.md",
+        "reason": "环境、API、故障、分层执行、发行迁移和证据维护的日常手册。"
+      },
+      {
+        "path": "docs/项目更新文档.md",
+        "reason": "唯一当前changelog：实际变更、重要决定、更正、验证限制和恢复导航。"
+      },
+      {
+        "path": "docs/项目架构文档/VIRobotics解析与激活逆向.md",
+        "reason": "独立用户研究的实际观察、推断和未知边界，非运行授权或实现承诺。"
+      },
+      {
+        "path": "docs/项目架构文档/VIRobotics逆向可行性评估.md",
+        "reason": "比较离线/黑盒/Advisor路线的成本与前置条件，与观察原件用途不同。"
+      },
+      {
+        "path": "docs/项目架构文档/代码生成与测试交付门禁设计.md",
+        "reason": "可信源证明、独立oracle、隔离runner和唯一发布屏障的规范合同。"
+      },
+      {
+        "path": "docs/项目架构文档/前后端工作台开发设计.md",
+        "reason": "工作台生命周期、SQLite、HTTP/SSE、安全和UI的规范合同。"
+      },
+      {
+        "path": "docs/项目架构文档/当前项目代码流程.md",
+        "reason": "实际入口与调用链、阶段恢复、提交及失败处理的代码导航。"
+      },
+      {
+        "path": "docs/项目架构文档/当前项目代码说明.md",
+        "reason": "实际模块职责、配置和数据合同、测试层次的代码导航。"
+      },
+      {
+        "path": "docs/项目架构文档/架构优化W2可执行详细设计.md",
+        "reason": "跨层DTO、宿主端口、配置捕获、资源所有权的具体接口合同。"
+      },
+      {
+        "path": "docs/项目架构文档/架构优化阶段总结与剩余工作.md",
+        "reason": "唯一当前实现/未实现/待验证矩阵和P1–P3材料、动作、完成标准。"
+      },
+      {
+        "path": "docs/项目架构文档/项目架构级审计与升级方案.md",
+        "reason": "A01–A19/W0–W8原需求与迁移、性能、兼容退出条件，含旧专项有效约束。"
+      }
+    ],
+    "after_files": 28,
+    "removed_files": 24,
+    "removed_markdown": 22,
+    "removed_empty_directories": 5,
+    "removed_logical_bytes": 835069,
+    "backup_manifest": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\backup-manifest.json",
+      "size": 14644,
+      "sha256": "fe429e6743102bb3dc6018890d67d4b1f98747effc80f7cd433423502292221c"
+    },
+    "deletion_manifest": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\deletion-manifest.json",
+      "size": 10136,
+      "sha256": "35722b20e0c08b8831e8d4161923cbc5091a7a04987079f9a80996dfbf05e97d"
+    },
+    "removal_receipt": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\removed-files.jsonl",
+      "size": 9512,
+      "sha256": "1af3a489883fde1b6f3431deb691f44d105d5c97f2776a277e5c522b177103cc"
+    },
+    "directory_receipt": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\removed-directories.jsonl",
+      "size": 374,
+      "sha256": "f1d6e69722d209e20d397618e8f058b3d379d75f2f4b6a03f892b3d79bae9518"
+    },
+    "restoration": "before/<original_path>，57份原件（52docs+4活动入口+1逆向研究README）；52doc初始SHA及24删除源在移除前核对，全部备份可读。",
+    "completed_at": "2026-10-30T20:54:34.36194+08:00",
+    "directory_counts": [
+      {
+        "directory": "docs",
+        "before": 9,
+        "after": 3
+      },
+      {
+        "directory": "docs/历史验收",
+        "before": 1,
+        "after": 0
+      },
+      {
+        "directory": "docs/历史验收/2026-09",
+        "before": 1,
+        "after": 0
+      },
+      {
+        "directory": "docs/历史验收/2026-10",
+        "before": 2,
+        "after": 1
+      },
+      {
+        "directory": "docs/历史验收/未确认",
+        "before": 2,
+        "after": 0
+      },
+      {
+        "directory": "docs/归档",
+        "before": 1,
+        "after": 1
+      },
+      {
+        "directory": "docs/归档/项目架构级优化/20261011T0315116591112Z",
+        "before": 3,
+        "after": 0
+      },
+      {
+        "directory": "docs/文档治理",
+        "before": 7,
+        "after": 6
+      },
+      {
+        "directory": "docs/文档治理/evidence",
+        "before": 8,
+        "after": 6
+      },
+      {
+        "directory": "docs/文档治理/skills/prepare-project-commit",
+        "before": 1,
+        "after": 1
+      },
+      {
+        "directory": "docs/文档治理/skills/project-architecture-workflow",
+        "before": 1,
+        "after": 1
+      },
+      {
+        "directory": "docs/架构文档",
+        "before": 3,
+        "after": 0
+      },
+      {
+        "directory": "docs/项目架构文档",
+        "before": 13,
+        "after": 9
+      }
+    ],
+    "static_check": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\static-check-final.json",
+      "size": 540,
+      "sha256": "0e3496bd68dc7af423870987524877035c86f1cfd9b5fd787c3c41515bd7d9bd"
+    },
+    "static_result": {
+      "inventory_matches": true,
+      "links": {
+        "documents": 19,
+        "references": 634,
+        "explicit_resolutions": 94,
+        "errors": []
+      },
+      "evidence": {
+        "files": 11,
+        "errors": []
+      },
+      "history": {
+        "slices": 1,
+        "views": 0,
+        "errors": []
+      },
+      "passed": true,
+      "supplemental_links": {
+        "references": 16,
+        "errors": [],
+        "scope": "3 other project Markdown and retained HTML; mock README local source link exists, not treated as portable evidence"
+      },
+      "verified_at": "2026-10-30T20:54:34.36194+08:00"
+    },
+    "final_result": {
+      "path": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\docs-final-consolidation-20261030T123925Z\\final-result.json",
+      "sha256": "82d781c99914b2e525cd35ad6c1f676c7cca1f971db93331256634b3a2b391c9"
+    },
+    "modified_files": [
+      "README.md",
+      "docs/README.md",
+      "docs/可重入审计工具设计说明.html",
+      "docs/项目更新文档.md",
+      "docs/历史验收/2026-10/更新记录-01.md",
+      "docs/归档/本轮清理索引.json",
+      "docs/文档治理/documents.json",
+      "docs/文档治理/historical-references.json",
+      "docs/文档治理/history-slices.json",
+      "docs/文档治理/运行与开发.md",
+      "docs/项目架构文档/VIRobotics解析与激活逆向.md",
+      "docs/项目架构文档/前后端工作台开发设计.md",
+      "docs/项目架构文档/当前项目代码流程.md",
+      "docs/项目架构文档/当前项目代码说明.md",
+      "docs/项目架构文档/架构优化W2可执行详细设计.md",
+      "docs/项目架构文档/架构优化阶段总结与剩余工作.md",
+      "docs/项目架构文档/项目架构级审计与升级方案.md",
+      "reverse-engineering/virobotics/README.md",
+      "web/README.md"
+    ]
+  },
+  "recovery_instructions": [
+    "原路径以应用根为基址；当前before/为完整读回校验原件。",
+    "先比对manifest的SHA256，在项目外新目录恢复并核对；不要覆盖用户后续修改。",
+    "旧输出ZIP对应JSONL/manifest记录成员原路径/hash；引用其所属轮次而非拼接其他轮次。",
+    "Temp归档已核验但不保证永久保留，长期保存需维护者转存并再次校验。"
+  ],
+  "remaining_limits": "真实适配、锁安装、部署/运行资格与稳定性能按现状计划未完成；本次只改文档。",
+  "output_state": {
+    "files": 0,
+    "subdirectories": 0,
+    "verified_at": "2026-10-30T20:54:34.36194+08:00"
+  },
+  "protected_boundaries": [
+    ".agents",
+    ".codex",
+    ".venv",
+    "web/node_modules"
+  ],
+  "actual_disk_space_freed": "not measured; byte counts are logical file lengths",
+  "prior_archive_locations": [
+    "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-doc-cleanup-a5a90be552a4495fa982d8c4a337f699",
+    "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-changelog-cleanup-70c084f939af418f84fdd501b4225be5"
+  ],
+  "large_count_audit": {
+    "scope": "read-only existing manifests, ZIP central directories, removal journals; no new whole31GB extraction",
+    "output_roots": 847,
+    "overlapping_roots": 0,
+    "duplicate_file_paths": 0,
+    "duplicate_directory_paths": 0,
+    "repeated_content_occurrences": 467732,
+    "empty_leaf_directories": 184924,
+    "nested_output_file_paths": 26876,
+    "max_output_segments": 3,
+    "max_file_path_depth": 16,
+    "logical_removed_bytes_previous_round": 31411866030,
+    "actual_disk_space_freed": "not_measured",
+    "zip_stored_bytes": 7762070294,
+    "manifest_hashes_checked": 847,
+    "all_archive_pairs_exist": true,
+    "junction_evidence": "Original archival script rejects reparse root/children and uses followlinks=False; successful receipts. Deleted paths were not rescanned.",
+    "top_five_logical_sources": [
+      {
+        "root": "a17-demand-history-01",
+        "bytes": 9173591205
+      },
+      {
+        "root": "a04a-abba-02",
+        "bytes": 2449081111
+      },
+      {
+        "root": "a16-acceptance-01",
+        "bytes": 1326533154
+      },
+      {
+        "root": "w2-measurement-01",
+        "bytes": 1201690870
+      },
+      {
+        "root": "w2-attribution-01",
+        "bytes": 797099676
+      }
+    ],
+    "architecture_count_explanation": "60→13 =47 architecture Markdown; previous total48 includes docs/下一步计划.md."
+  },
+  "output_archive": {
+    "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z",
+    "zip": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z\\output-residuals.zip",
+    "archive_sha256": "2a6e24675da8202ffc63d669e52b0136d3d700e16c618176cd545695591e5e2b",
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z\\manifest.json",
+    "manifest_sha256": "b63006d8516884951f02fc1cca65a85670d415d0155ff5b2821b4ce89cd0cb63",
+    "recovery": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611\\output-residuals-20261030T110446Z\\RESTORE.txt",
+    "before": {
+      "files": 384,
+      "directories_including_output_root": 442,
+      "logical_bytes": 41855526
+    },
+    "removed": {
+      "files": 384,
+      "subdirectories": 441,
+      "logical_bytes": 41855526
+    },
+    "after": {
+      "files": 0,
+      "subdirectories": 0,
+      "retained_root": "output",
+      "retained_root_purpose": "Existing ignored generation destination; empty, no historical artifacts retained"
+    },
+    "backup_readback": {
+      "files": 384,
+      "directories": 442,
+      "all_member_size_sha256_match": true,
+      "source_rechecked_before_delete": true
+    },
+    "runtime_effect": "Optional legacy desktop SDK cache and historical logic-tree fallback are no longer prepopulated; later authorized requests may re-extract. No source VI/user DB/runtime installation moved."
+  },
+  "final_scope": {
+    "files": 744,
+    "directories_including_root": 113,
+    "protected_boundaries": [
+      ".agents",
+      ".codex",
+      ".venv",
+      "web/node_modules"
+    ],
+    "reparse_found": 0,
+    "scratch_cache_found": 0,
+    "product_tests_build_install_network_executed": false,
+    "active_commands_started_by_this_round": 0,
+    "uncertain_removals": 0
+  },
+  "dependency_lock_task_20261030": {
+    "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-lock-contract-20261030T144351Z",
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-lock-contract-20261030T144351Z\\manifest.json",
+    "manifest_sha256": "c4cd81c3b57e1dddcb5a42bcd36402967178ef86822e90e02a17359f7905a94b",
+    "archived_files": 90,
+    "archived_directories": 197,
+    "removal_status": "removed_after_verified_backup",
+    "receipt_archive": {
+      "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-lock-contract-20261030T144351Z\\receipts\\manifest.json",
+      "manifest_sha256": "2eb2d807b1a94df913877a45cc808eb9cfbd12b64ee77b9d1e91efdca4dd4a22",
+      "files": 4,
+      "removal_status": "removed_after_verified_backup"
+    },
+    "original_evidence_directory": "output/architecture-lock-contract-01",
+    "output_state": "empty_root",
+    "authorized_denial_diagnostic": {
+      "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-lock-contract-20261030T144351Z\\denial-diagnostic-01\\manifest.json",
+      "manifest_sha256": "6cbd952e961a8a821bb6b3783aff82bdf4ef69f5df413e030ba5ac57226fd0be",
+      "files": 93,
+      "directories": 198,
+      "removal_status": "removed_after_verified_backup",
+      "strict_exit_code": 1,
+      "pytest_passed": 25,
+      "popen_denials": 3,
+      "command_text": "redacted_not_captured",
+      "caller": "finalize -> default_environment -> machine -> uname -> win32_ver -> _syscmd_ver -> Popen"
+    },
+    "withdrawn_finalize": {
+      "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-lock-contract-20261030T144351Z\\withdrawn-finalize\\manifest.json",
+      "manifest_sha256": "20407a0e9276aae724c184614ce76a5ca8abb6edd903515e2aacc7da55b3ce19",
+      "scope": "New finalize implementation and dedicated tests; retained for history, not active capability"
+    }
+  },
+  "advisor_cancel_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-cancel-20261030T153900Z\\manifest.json",
+    "manifest_sha256": "f15ec9a93c8542c318c1ff23fba54bb8778055cca533fdc72b2a8a3d6a980187",
+    "files": 32,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "final_test_result": {
+      "module": "tests/test_extraction_providers.py",
+      "passed": 16,
+      "pytest_exit_code": 0,
+      "strict_exit_code": 0,
+      "guard_violations": 0,
+      "real_provider_qualification": "not_verified"
+    }
+  },
+  "advisor_real_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-real-20261030T154900Z\\manifest.json",
+    "manifest_sha256": "6d2b7d7bed1c09cac35113f3a46483e1d6b57767c2cd71d3cfbf5857d7df8433",
+    "files": 4,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "requested_bits": 64,
+    "phase": "com_activation",
+    "hresult": -2147024891,
+    "hresult_hex": "0x80070005",
+    "extraction_started": false,
+    "identity_check_started": false,
+    "fallback_32_attempted": false,
+    "source_disk_unchanged": true,
+    "server_start_outcome": "not_observed"
+  },
+  "advisor_com_stages_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-com-stages-20261030T160500Z\\manifest.json",
+    "manifest_sha256": "f3fffb5385734e375ed091672aaa8e2f8c322daf83ac08d55eb00b9bcd7d5ab4",
+    "files": 2,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "initialize_sta": "completed",
+    "resolve_clsid": "completed",
+    "create_instance": "E_ACCESSDENIED",
+    "hresult_hex": "0x80070005",
+    "wrap_dispatch": "not_started",
+    "identity_check_started": false,
+    "extraction_started": false,
+    "uninitialize_sta": "completed",
+    "server_creation_observed": false,
+    "root_cause": "unknown",
+    "authorized_attempts": 1
+  },
+  "advisor_python38_main_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-python38-main-20261030T161000Z\\manifest.json",
+    "manifest_sha256": "81d5160145184fd5b86729d7730a95a42b2882e078f41dae1c2ceaca4ef8be10",
+    "files": 2,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "interpreter": "C:\\Users\\17193\\AppData\\Local\\Programs\\Python\\Python38\\python.exe",
+    "thread": "main",
+    "failed_stage": "Dispatch -> _GetGoodDispatch -> CoCreateInstance",
+    "hresult_hex": "0x80070005",
+    "initialize": "completed",
+    "uninitialize": "completed",
+    "version_read": false,
+    "get_vi_reference_called": false,
+    "advisor_called": false,
+    "identity_check_started": false,
+    "source_disk_unchanged": true,
+    "authorized_attempts": 1,
+    "root_cause": "unknown"
+  },
+  "com_original_identity_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-com-original-identity-20261030T161700Z\\manifest.json",
+    "manifest_sha256": "0300cf3ea780fd34606a57562918f431f88f4badb18097f9ffb1b79576e689ed",
+    "files": 8,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "privacy": "Full identity output remains in local archive only; no uploaded or duplicated user/SID/group/privilege data",
+    "original_script": {
+      "attempts": 1,
+      "exit_code": 0,
+      "com_success": false,
+      "stdout_result": "COM Error: com_error(-2147024891, access denied)",
+      "stderr_empty": true
+    },
+    "identity_script": {
+      "attempts": 1,
+      "exit_code": 0,
+      "com_success": false,
+      "stdout_result": "FAILED: com_error(-2147024891, access denied)",
+      "stderr_result": "Unable to get user claims information",
+      "whoami_exit_code": "not_recorded_by_user_script"
+    },
+    "root_cause": "not_established",
+    "parallel_com_runs": false
+  },
+  "com_approved_original_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-com-approved-original-20261030T163000Z\\manifest.json",
+    "manifest_sha256": "d3ae839f33f087192b553e8351b09049680a7a1f80544035ed7334b12c8e71f3",
+    "files": 6,
+    "attempts": 1,
+    "requested_sandbox_permissions": "require_escalated",
+    "approval_outcome": "execution_permitted_through_formal_tool",
+    "exit_code": 0,
+    "com_success": true,
+    "labview_version": "20.0.1f1",
+    "vi_reference_read": true,
+    "vi_path_name_read": true,
+    "stderr_empty": true,
+    "actual_integrity": "not_measured",
+    "advisor_extraction": "not_run",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "advisor_approved_20261030": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-approved-20261030T163515Z\\manifest.json",
+    "manifest_sha256": "2794d725817b46c4fe46ef8fe8b39097b5bb180c698a1a281b02aa2d830cd8e8",
+    "files": 8,
+    "attempts": 1,
+    "approval_outcome": "execution_permitted_through_formal_tool",
+    "python_exit_code": 2,
+    "com_bootstrap": "succeeded",
+    "project_error": "COM_ATTACH_UNAVAILABLE",
+    "stage": "active_object",
+    "hresult": "0x800401E3",
+    "readonly_prebinding_observation": "passed_inferred_from_sequential_call_chain",
+    "complete_binding": "not_completed",
+    "advisor_tools_invoked": false,
+    "target_bytes_unchanged": true,
+    "worker_alive_after_close": false,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "advisor_explicit_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-advisor-explicit-20261031T015457Z\\manifest.json",
+    "manifest_sha256": "a1cb649f6492454b373dfeac8c05b351633c80624ffc1784050b15bd3c061da1",
+    "files": 213,
+    "synthetic_tests": {
+      "binding": 68,
+      "strict_exit_code": 0,
+      "guard_violations": 0,
+      "readiness": 47
+    },
+    "real": {
+      "target_bytes_unchanged": true,
+      "python_exit_code": 0,
+      "tools": [
+        "get_subvi_info",
+        "get_labview_vi_content"
+      ],
+      "attempts": 1,
+      "worker_alive_after_close": false,
+      "return_types": [
+        "str",
+        "str"
+      ],
+      "target": "Arrays/Array to Cluster.vi",
+      "advisor_success": true,
+      "proof": "not_established"
+    },
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "history_candidate_repair_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-history-candidate-repair-20261031T022513Z\\manifest.json",
+    "manifest_sha256": "e7679ecaa32ad77cf39ac240dea9d1a2ea84a9d220c62751142c48b724ba5b6c",
+    "files": 463,
+    "first_round": "126 passed, 1 failed; guard 0",
+    "final_round": "127 passed; pytest 0; strict 0; guard 0",
+    "scope": "owned candidate v4 migration and source watermark repair; no production activation",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "source_and_composition_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-source-and-composition-20261031T023508Z\\manifest.json",
+    "manifest_sha256": "a02e10b0ae223e0bc2b96f2aed45d3b255c333d5ee77b68c8e9969c6289af28c",
+    "files": 1407,
+    "source_probe": "final 56 passed; strict 0; guard 0; earlier 55 passed retained",
+    "publication": "first 96 passed/3 failed; final 99 passed; strict 0; guard 0; existing Pydantic warning",
+    "scope": "synthetic property reads and owned publication composition; no real COM or production activation",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "local_desktop_exe_20261031": {
+    "files": 40,
+    "removal_status": "removed_after_verified_backup",
+    "scope": "offline exe preparation, frozen entry and owned migration-open failure; no actual build/install/COM",
+    "manifest_sha256": "6123a381d39ebb837ef005d6b2cbe18821e17b9644b86fdec6cb32d08507502f",
+    "verification": "first 7 passed; final 9 passed; pytest/strict 0, guard 0; rejected node selection preserved",
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-local-desktop-20261031T025300Z\\manifest.json",
+    "output_state": "empty_root"
+  },
+  "x64_target_20261031": {
+    "files": 64,
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-x64-target-20261031T030600Z\\manifest.json",
+    "scope": "x64 independent contracts and owned SQLite, no HTTP launch, COM, installation or exe build",
+    "verification": "Python 3.8.0 AMD64: distribution 9, extraction 16, local runs 37 passed; strict 0/guard 0; initial uvicorn skip pytest/strict 5 retained",
+    "manifest_sha256": "9dbcab56aa430901b79b85ba8c2d3d2defca722d3e789ed6998e7fdcf35154df",
+    "output_state": "empty_root",
+    "removal_status": "removed_after_verified_backup"
+  },
+  "http_x64_runtime_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-http-x64-runtime-20261031T060900Z\\manifest.json",
+    "manifest_sha256": "bd4aad3bd4939a4eb09dfb97243f13071efa9c4b597a183b6edf4979055e3a88",
+    "files": 71,
+    "scope": "x64 17 runtime dependencies; actual loopback/8 resources/auth/shutdown; no native UI/COM/model/exe",
+    "verification": "First HTTP failed despite exit0: worker Proactor close exception. Final33 checks/3.375s exit0 stderr empty. Offline13 passed/0.55s pytest0/effective0/guard0.",
+    "runtime_environment": "D:\\code\\Agent\\LV_code_trans\\LVtoC_agent\\.venv-http-x64-20261031",
+    "runtime_lock_sha256": "14a33dfb04d63c2912e681eb0229f64a49891ad5c5edd4eaac6eaaa1919aac50",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "sse_http_restart_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-sse-http-restart-20261031T070600Z\\manifest.json",
+    "manifest_sha256": "34942bfa2f9bcfbc0fc7a27599b8c50b920ab1149187b720bbb30c467f7adc6e",
+    "files": 53,
+    "verification": "SSE16 integration + events16 contract passed; wrong unit selection exit5 preserved; actual HTTP29 + restart14 passed; no external model/COM/UI execution; UI approval timeout and listener-table access denial retained",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "temporary_caller_removed": true
+  },
+  "explicit_launcher_20261031": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-explicit-launcher-20261031T071000Z\\manifest.json",
+    "manifest_sha256": "822e22d371c755f48340ed73db33702132839ae8fa6d361828fc80d7815f5a08",
+    "files": 12,
+    "verification": "Actual BAT selected known x64 interpreter; mismatch/missing/unset rejected, no fallback; no HTTP/browser/COM/data creation",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  },
+  "ui_blocked_20261031_02": {
+    "manifest": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-ui-blocked-20261031-02\\manifest.json",
+    "manifest_sha256": "70f3c5f3b56629ef18e1a91a90dfcb467578b3b173f3168acd9776cac25ff7e4",
+    "files": 2,
+    "status": "launch_rejected_not_executed; UI still unverified",
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root"
+  }
+}

@@ -20,6 +20,7 @@ from ..artifacts import artifact_accepted, reduce_artifact
 from ..batch.freshness import build_manifest, component_identity, load_extraction_record, member_facts
 from ..graph.dependency import DependencyGraph, find_scc_groups, topological_layers
 from ..graph.discovery import ViIndex
+from ..graph.plan import NodeKey, plan_and_classify_dependency_graph
 from ..registry import ConversionRegistry
 from ..registry.hashing import canonical_path_key, sha256_text
 from ..sdk import MergeReport, SDKLibrary
@@ -96,15 +97,23 @@ def register_topology_results(
              for key, item in items.items()}
     graph = DependencyGraph({graph_keys[key]: [graph_keys[dep] for dep in deps if dep in items]
                              for key, deps in edges.items()})
-    groups = find_scc_groups(graph, index)
+    node_keys = {key: NodeKey(key, 'topology:' + canonical_path_key(index.root))
+                 for key in index.by_path}
+    dependency_plan, groups = plan_and_classify_dependency_graph(
+        graph, index, node_keys, roots=list(node_keys.values()))
+    group_by_id = {group.group_id: group for group in groups}
+    group_by_path = {str(path).lower(): group.group_id
+                     for group in groups for path in group.vi_paths}
     by_member = {canonical_path_key(path): group for group in groups for path in group.vi_paths}
     visited = set()
     exports: dict[str, str] = {}
     entries: dict[str, str] = {}
     required = ("source_identity", "ir_file", "ir_hash", "interface_hash", "semantic_hash",
                 "semantic_state", "extraction_file", "member_facts", "ai_identity")
-    for layer in topological_layers(graph, index, groups):
-        for path in layer:
+    for layer in dependency_plan.layers:
+        group_ids = sorted({group_by_path[node.locator] for node in layer})
+        for path in (path for group_id in group_ids
+                     for path in group_by_id[group_id].vi_paths):
             group = by_member[canonical_path_key(path)]
             if group.group_id in visited:
                 continue
@@ -252,6 +261,9 @@ def seed_sdk_from_shared(sdk: SDKLibrary, shared_dir: Path) -> "MergeReport | No
     项目本地SDK优先（existing wins），共享库只做补充。
     目录不存在返回 None（首次运行属正常情况）。
     """
+    if sdk.publication_owner() is not None:
+        from ..delivery.publication import PublicationError
+        raise PublicationError("unqualified_shared_sdk_input")
     if not shared_dir.is_dir():
         return None
     with shared_sdk_lock(shared_dir):
@@ -267,6 +279,10 @@ def merge_sdk_into_shared(sdk: SDKLibrary, shared_dir: Path) -> "MergeReport":
     整个读-改-写过程持锁，防止并发回灌互相覆盖；
     同时刷新共享目录下可 import 的 bundle 文件（enums.py 等）。
     """
+    owner = sdk.publication_owner()
+    if owner is not None:
+        # No read or write of the requested legacy/user directory in this mode.
+        return owner.export_sdk()
     with shared_sdk_lock(shared_dir):
         shared = SDKLibrary.load(shared_dir)
         report = shared.merge(sdk)
@@ -278,9 +294,9 @@ def merge_sdk_into_shared(sdk: SDKLibrary, shared_dir: Path) -> "MergeReport":
 def sync_sdk_from_registry(sdk: SDKLibrary, registry: ConversionRegistry) -> None:
     """Pull registry entries into SDK so later VIs resolve CALL targets.
 
-    SDK 里已有的键跳过——拓扑阶段存入的 IR（含 ops）和真实代码
-    比 registry 的 3 字段摘要更完整，不能被覆盖。
-    新增条目尽量从 source_file 读回生成代码，保证共享SDK回灌时代码非空。
+    Revalidate manifest-bound bytes. Retire prior bridge-owned projections before
+    refresh; independently replaced topology/COM values are not revoked by it.
+    Registry freshness remains local reuse evidence, not delivery qualification.
     """
     from ..registry.sdk_bridge import sync_sdk_from_registry as sync_qualified
     sync_qualified(sdk, registry)

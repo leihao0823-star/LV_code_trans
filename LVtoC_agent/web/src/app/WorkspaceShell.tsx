@@ -4,7 +4,7 @@ import { Button } from "../components/Button";
 import { Drawer } from "../components/Drawer";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PaneSeparator } from "../components/PaneSeparator";
-import { SettingsPage } from "../features/settings/SettingsPage";
+import { SettingsRoute } from "./SettingsRoute";
 import { Sidebar, SidebarFooter } from "../features/sidebar/Sidebar";
 import { useRunsStore } from "../stores/runs";
 import { useUiStore } from "../stores/ui";
@@ -73,7 +73,7 @@ export function WorkspaceShell(): JSX.Element {
       }}><PanelLeft size={18} aria-hidden /></Button>
       <SidebarFooter compact />
     </aside>}
-    {page === "settings" ? <SettingsPage /> : <div className="wb-workspace">
+    {page === "settings" ? <SettingsRoute /> : <div className="wb-workspace">
       {conversationId ? <ConversationView key={conversationId} conversationId={conversationId} /> : <main className="wb-main wb-main-empty">
         <header className="wb-main-header"><h1 className="wb-main-title">LV Agent 工作台</h1></header>
         <div className="wb-empty-state"><h2>从一个 VI 或一个问题开始</h2><p>点击“新对话”，再选择附件或输入你的需求。</p><p className="wb-hint">例如：解析这个 VI 的数据流，或将算法转换为 Python。</p></div>

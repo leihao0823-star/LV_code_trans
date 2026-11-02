@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "seed": 42,
+  "scope": "synthetic event/oracle fixtures, not live runtime qualification",
+  "scenarios": [
+    {
+      "id": "single-root",
+      "events": [
+        "accepted",
+        "candidate",
+        "blocked"
+      ],
+      "public_source": false
+    },
+    {
+      "id": "shared-multi-root",
+      "roots": [
+        "a",
+        "b"
+      ],
+      "shared": [
+        "leaf"
+      ],
+      "expected_unique_nodes": 3
+    },
+    {
+      "id": "scc-blocked",
+      "members": [
+        "a",
+        "b"
+      ],
+      "status": "blocked",
+      "public_source": false
+    },
+    {
+      "id": "cancel-first",
+      "events": [
+        "accepted",
+        "cancel_committed",
+        "candidate_late"
+      ],
+      "status": "canceled",
+      "public_source": false
+    },
+    {
+      "id": "sse-resume",
+      "sequences": [
+        1,
+        2,
+        2,
+        4
+      ],
+      "gap": 3,
+      "required_action": "reload_authoritative_snapshot"
+    }
+  ]
+}

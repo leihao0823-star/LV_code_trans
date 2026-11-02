@@ -1,6 +1,8 @@
 """Isolated SubVI collection and parent fan-in."""
 from __future__ import annotations
 
+from lv_trans.application.context import AdmissionRejected
+
 import json
 import os
 import re
@@ -13,10 +15,11 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from lv_trans.desktop_subvi_analysis import ChildAnalysisSummary, SubVIAnalysisJob, SubVIAnalysisRunner
+from lv_trans.agent.subtask_contracts import ChildAnalysisSummary, SubVIAnalysisJob
+from lv_trans.agent.host_ports import AgentHostPorts
+from lv_trans.agent.contracts import freeze, thaw
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
-from lv_trans.llm.model_settings import ModelSettings
 from lv_trans.agent.tools import ToolBudgetExceeded
 from lv_trans.llm.message_context import (
     _DIGEST_INTERNAL_ID_RE,
@@ -73,13 +76,9 @@ def _latest_logic_tree_file(messages: Iterable[Dict[str, object]]) -> str:
     return ""
 
 
-def _logic_tree_child_nodes(tree_file: str) -> List[Dict[str, Any]]:
+def _logic_tree_child_nodes(data: Dict) -> List[Dict[str, Any]]:
     """树 JSON 里 depth>0 且解析成功的子节点（主 VI 仍由主上下文自己读）。"""
 
-    try:
-        data = json.loads(Path(tree_file).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
     nodes = data.get("nodes_by_path") if isinstance(data, dict) else None
     if not isinstance(nodes, dict):
         return []
@@ -115,13 +114,9 @@ def _subvi_analyzed_keys(messages: Iterable[Dict[str, object]]) -> set:
     return keys
 
 
-def _logic_tree_root_node(tree_file: str) -> Dict[str, Any]:
+def _logic_tree_root_node(data: Dict) -> Dict[str, Any]:
     """树 JSON 里 depth==0 的根节点（主 VI）；无树/无根返回空 dict。"""
 
-    try:
-        data = json.loads(Path(tree_file).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
     nodes = data.get("nodes_by_path") if isinstance(data, dict) else None
     if not isinstance(nodes, dict):
         return {}
@@ -161,66 +156,15 @@ class SubtaskCoordinator:
 
     def _subvi_analysis_materials(
         self,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         vi_path: str,
     ) -> tuple[str, str, List[str]]:
         """Return cached pseudo-code, interface text, and a label-only outline."""
 
-        path = Path(vi_path)
-        key = os.path.normcase(os.path.normpath(vi_path))
-        pseudo = ""
-        subvi_info = ""
-        outline: List[str] = []
+        material = tool_registry.materials.read(vi_path)
+        return material.pseudo, material.subvi_info, list(material.outline)
 
-        tree_pseudo = getattr(tool_registry, "_logic_tree_pseudo_by_path", None)
-        if isinstance(tree_pseudo, dict):
-            pseudo = str(tree_pseudo.get(key) or "")
-
-        cache_key = None
-        cache_key_reader = getattr(tool_registry, "_inspection_cache_key", None)
-        if callable(cache_key_reader):
-            try:
-                cache_key = cache_key_reader(path)
-            except (OSError, TypeError, ValueError):
-                cache_key = None
-        if cache_key is not None:
-            info_cache = getattr(tool_registry, "_subvi_info_cache", None)
-            if isinstance(info_cache, dict):
-                subvi_info = str(info_cache.get(cache_key) or "")
-            inspect_cache = getattr(tool_registry, "_inspect_cache", None)
-            if isinstance(inspect_cache, dict):
-                payload = inspect_cache.get(cache_key)
-                if isinstance(payload, dict):
-                    outline = self._normalized_pseudo_outline(
-                        payload.get("pseudo_outline")
-                    )
-                    if not subvi_info:
-                        subvi_info = str(payload.get("subvi_info") or "")
-
-        if not pseudo.strip():
-            reader = getattr(tool_registry, "_full_pseudo_for", None)
-            if callable(reader):
-                try:
-                    pseudo = str(reader(path) or "")
-                except Exception:  # noqa: BLE001 - cache miss falls through
-                    pseudo = ""
-
-        records = getattr(tool_registry, "_logic_tree_record_by_path", None)
-        if isinstance(records, dict):
-            record_file = str(records.get(key) or "")
-            if record_file:
-                record = self._read_record_payload(record_file)
-                if not pseudo.strip():
-                    pseudo = str(record.get("pseudo_code") or "")
-                if not subvi_info:
-                    subvi_info = str(record.get("subvi_info") or "")
-                if not outline:
-                    outline = self._normalized_pseudo_outline(
-                        record.get("pseudo_outline")
-                    )
-        return pseudo, subvi_info, outline
-
-    def _subvi_pseudo_text(self, tool_registry: Any, vi_path: str) -> str:
+    def _subvi_pseudo_text(self, tool_registry: AgentHostPorts, vi_path: str) -> str:
         """Backward-compatible pseudo-code accessor for existing callers."""
 
         return self._subvi_analysis_materials(tool_registry, vi_path)[0]
@@ -289,7 +233,7 @@ class SubtaskCoordinator:
 
     def _collect_subvi_analysis_jobs(
         self,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         work: List[Dict[str, object]],
         stop_event: threading.Event,
         on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
@@ -299,14 +243,14 @@ class SubtaskCoordinator:
 
         jobs: List[SubVIAnalysisJob] = []
 
-        from lv_trans.agent.runtime import pending_subvi_reads
+        from lv_trans.agent.runtime import _core_pending_subvi_reads as pending_subvi_reads
 
         tree_file = _latest_logic_tree_file(work)
         extract_paths: List[str] = []
         # 冷缓存节点在批量提取后仍要还原树里的深度/直接子节点/接口，
         # 否则中间父节点会被当成无子叶子，摘要传播链在重启后断裂。
         extract_nodes: Dict[str, Dict[str, Any]] = {}
-        tree_children = _logic_tree_child_nodes(tree_file) if tree_file else []
+        tree_children = _logic_tree_child_nodes(thaw(tool_registry.materials.read_tree(tree_file))) if tree_file else []
         if tree_children:
             for node in tree_children:
                 vi_path = str(node["vi_path"])
@@ -349,7 +293,7 @@ class SubtaskCoordinator:
 
         # 主 VI 材料先解析：冷根节点并入同一批量提取，而不是被静默跳过，
         # 否则最终综合只剩子 VI 清单、缺少主 VI 自身的流程与输出装配。
-        root = _logic_tree_root_node(tree_file) if tree_file else {}
+        root = _logic_tree_root_node(thaw(tool_registry.materials.read_tree(tree_file))) if tree_file else {}
         if root:
             main_path = str(root.get("vi_path") or "")
             main_name = str(root.get("vi_name") or "")
@@ -491,7 +435,7 @@ class SubtaskCoordinator:
 
     def _run_subvi_analysis_phase(
         self,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         work: List[Dict[str, object]],
         stop_event: threading.Event,
         on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
@@ -508,15 +452,14 @@ class SubtaskCoordinator:
         返回有界 digest（空串表示本阶段未产出）。
         """
 
-        from lv_trans.agent.runtime import agent_may_analyze_discovered_subvis, TOOL_SYSTEM_INSTRUCTION
+        from lv_trans.agent.runtime import _core_agent_may_analyze_discovered_subvis as agent_may_analyze_discovered_subvis, TOOL_SYSTEM_INSTRUCTION
         from lv_trans.agent.prompts import PromptCompiler
 
         if stop_event.is_set() or not complete_analysis_requested:
             return ""
-        restore = getattr(tool_registry, "restore_logic_tree", None)
         tree_file = _latest_logic_tree_file(work)
-        if tree_file and callable(restore):
-            restore(tree_file)
+        if tree_file:
+            tool_registry.analysis_state.restore(tree_file)
         if not agent_may_analyze_discovered_subvis(tool_registry):
             return ""
         try:
@@ -535,7 +478,9 @@ class SubtaskCoordinator:
             return ""
 
         digest_entries: List[tuple[int, str, str]] = []
+        jobs = [job for job in jobs if tool_registry.analysis_state.accepts(job.vi_path)]
         if jobs:
+            tool_registry.analysis_state.begin(tuple(job.vi_path for job in jobs))
             def on_progress(stage: str, payload: Dict[str, Any]) -> None:
                 if stage == "page":
                     self._notify_tool(
@@ -550,11 +495,11 @@ class SubtaskCoordinator:
                         },
                     )
 
-            snapshot = replace(self.settings)
+            snapshot = replace(self.profile)
             descriptor = resolve_model_descriptor(snapshot.model, snapshot.provider)
-            runner = SubVIAnalysisRunner(
+            runner = tool_registry.runners.create(
                 self,
-                getattr(tool_registry, "output_root", "output/desktop_agent"),
+                tool_registry.output.resolve(),
                 on_progress=on_progress,
                 client_factory=lambda: self._new_child_client(replace(snapshot)),
                 provenance={
@@ -572,7 +517,7 @@ class SubtaskCoordinator:
                     "thinking": snapshot.thinking_enabled,
                 },
             )
-            with self._response_lock:
+            with self._runner_lock:
                 self._analysis_runner = runner
             self._notify_tool(
                 on_tool,
@@ -585,7 +530,11 @@ class SubtaskCoordinator:
                 },
             )
             try:
-                outcomes = runner.analyze_many(jobs, stop_event=stop_event)
+                reservation = self.execution_context.scope.begin('stage_attempt')
+                try:
+                    outcomes = runner.analyze_many(jobs, stop_event=stop_event)
+                finally:
+                    self.execution_context.ledger.finish(reservation)
             except Exception as exc:  # noqa: BLE001 - 已完成的 VI 仍可 fan-in
                 log_event(
                     "subvi analysis phase failed: {}: {}".format(
@@ -595,9 +544,16 @@ class SubtaskCoordinator:
                 )
                 outcomes = []
             finally:
-                with self._response_lock:
+                with self._runner_lock:
                     self._analysis_runner = None
             for outcome in outcomes:
+                if self.scope.event.is_set() or not tool_registry.analysis_state.accepts(outcome.job.vi_path):
+                    continue
+                accepted = self._fan_in_subvi_analysis(
+                    tool_registry, work, on_tool, outcome,
+                    quiet=bool(getattr(outcome, 'cached', False)))
+                if not accepted:
+                    continue
                 entry = self._subvi_digest_entry(outcome)
                 if entry:
                     try:
@@ -606,18 +562,11 @@ class SubtaskCoordinator:
                         depth = 1
                     name = outcome.job.vi_name or Path(outcome.job.vi_path).stem
                     digest_entries.append((depth, name, entry))
-                self._fan_in_subvi_analysis(
-                    tool_registry,
-                    work,
-                    on_tool,
-                    outcome,
-                    quiet=bool(getattr(outcome, "cached", False)),
-                )
 
         if not digest_entries:
             return ""
         limit = max(
-            3000, int(getattr(self.settings, "max_input_chars", 48000)) // 4
+            3000, int(getattr(self.profile, "max_input_chars", 48000)) // 4
         )
         return self._budget_subvi_digest_entries(digest_entries, limit)
 
@@ -720,22 +669,26 @@ class SubtaskCoordinator:
 
     def _fan_in_subvi_analysis(
         self,
-        tool_registry: Any,
+        tool_registry: AgentHostPorts,
         work: List[Dict[str, object]],
         on_tool: Optional[Callable[[str, str, Dict[str, Any]], None]],
         outcome: Any,
         *,
         quiet: bool = False,
-    ) -> None:
+    ) -> bool:
         """成功 VI：清 pending/覆盖门 + 双通道记忆（registry + work/tool_memory）。
 
         ``quiet=True`` 用于产物缓存命中：只做标记与记忆，不重复发 UI 事件。
         """
 
         succeeded = outcome.status in {"succeeded", "degraded"}
-        recorder = getattr(tool_registry, "record_analysis_status", None)
-        if callable(recorder):
-            recorder(Path(outcome.job.vi_path), outcome.status)
+        try:
+            epoch = self.execution_context.scope.epoch()
+        except AdmissionRejected:
+            return False
+        if (succeeded and self.scope.event.is_set()) or not tool_registry.analysis_state.accepts(outcome.job.vi_path):
+            return False
+        tool_registry.analysis_state.record(outcome.job.vi_path, outcome.status)
         payload: Dict[str, Any] = {
             "tool": "subvi_agent_analysis",
             "vi_name": outcome.job.vi_name,
@@ -779,14 +732,19 @@ class SubtaskCoordinator:
             )
         if not quiet:
             self._notify_tool(on_tool, "done", "subvi_agent_analysis", payload)
+        if (not self.execution_context.scope.accepts(epoch) or self.scope.event.is_set()
+                or not tool_registry.analysis_state.accepts(outcome.job.vi_path)):
+            return False
         if not succeeded:
-            return
-        marker = getattr(tool_registry, "mark_subvi_analyzed", None)
-        if callable(marker):
-            try:
-                marker(Path(outcome.job.vi_path), int(outcome.total_chars))
-            except Exception:  # noqa: BLE001 - 标记失败不影响摘要注入
-                pass
+            return True
+        try:
+            if not tool_registry.analysis_state.mark_analyzed(outcome.job.vi_path, int(outcome.total_chars)):
+                return False
+        except Exception:
+            pass
+        if (not self.execution_context.scope.accepts(epoch) or self.scope.event.is_set()
+                or not tool_registry.analysis_state.accepts(outcome.job.vi_path)):
+            return False
         memory_payload = dict(payload)
         memory_payload.pop("analysis_file", None)
         from lv_trans.agent.runtime import persisted_tool_memory, upsert_persisted_tool_memory
@@ -795,3 +753,4 @@ class SubtaskCoordinator:
         if outcome.artifact_path:
             memory["analysis_file"] = outcome.artifact_path
         self._remember_memory(work, memory)
+        return True

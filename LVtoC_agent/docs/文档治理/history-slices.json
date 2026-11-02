@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "slices": [
+    {
+      "path": "docs/历史验收/2026-10/更新记录-01.md",
+      "start": 0,
+      "end": 453786,
+      "size": 453786,
+      "sha256": "10c5b0fa9da8def04dba067e728b6825f757a02f5abdad091f8002aa848cbf68",
+      "month": "mixed-original-dates; path retained for checker compatibility"
+    }
+  ],
+  "source": "docs/项目更新文档.md",
+  "source_sha256": "10c5b0fa9da8def04dba067e728b6825f757a02f5abdad091f8002aa848cbf68",
+  "source_size": 453786
+}

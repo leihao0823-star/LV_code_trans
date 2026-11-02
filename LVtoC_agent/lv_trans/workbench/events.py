@@ -378,16 +378,18 @@ class CommittedEventHub:
             subscriptions = list(self._subscriptions)
         for subscription in subscriptions:
             if subscription.closed.is_set():
+                self.unsubscribe(subscription)
                 continue
             try:
                 subscription.events.put_nowait(envelope)
             except queue.Full:
                 # 队列满则关闭该订阅（消费端收到明确的需重连信号），不阻塞发布方。
-                subscription.closed.set()
+                self.unsubscribe(subscription)
 
     def close_all(self) -> None:
         with self._lock:
             subscriptions = list(self._subscriptions)
+            self._subscriptions.clear()
         for subscription in subscriptions:
             subscription.closed.set()
 

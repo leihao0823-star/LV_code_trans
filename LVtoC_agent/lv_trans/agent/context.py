@@ -26,7 +26,8 @@ class PreparedContext:
 
 def _size(value: Any) -> int:
     # This is a serialized character estimate, not supplier tokens or cost.
-    return len(json.dumps(thaw(value), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    # prepare() and latest_tool_memories() already detached every sized value.
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
 
 
 def latest_tool_memories(messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:

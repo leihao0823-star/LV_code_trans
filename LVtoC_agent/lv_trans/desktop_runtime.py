@@ -29,6 +29,8 @@ def desktop_runtime_problem() -> str:
     missing = missing_desktop_modules()
     if not missing:
         return ""
+    if getattr(sys, "frozen", False):
+        return "应用发行包缺少桌面运行组件：{}；请更换完整发行包。".format("、".join(missing))
     return (
         "当前启动 LV Agent 的 Python 缺少桌面运行依赖：{}\n\n"
         "当前解释器：{}\n\n"

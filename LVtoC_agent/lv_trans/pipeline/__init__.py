@@ -6,8 +6,6 @@
 - TopologyConverter / convert_merge — 两阶段去重辅助
 """
 
-from .single_vi import SingleVIResult, SingleVIPipeline
-
 __all__ = [
     "BatchPipeline",
     "BatchPipelineResult",
@@ -21,6 +19,12 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in ("SingleVIPipeline", "SingleVIResult"):
+        from .single_vi import SingleVIResult, SingleVIPipeline
+
+        value = SingleVIPipeline if name == "SingleVIPipeline" else SingleVIResult
+        globals()[name] = value
+        return value
     if name in ("BatchPipeline", "BatchPipelineResult"):
         from .batch import BatchPipeline, BatchPipelineResult
 

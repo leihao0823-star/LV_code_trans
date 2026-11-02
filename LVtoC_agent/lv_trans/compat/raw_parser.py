@@ -50,3 +50,16 @@ def parse_raw_output(
         terminal_image=terminal_image,
         metadata=metadata or {},
     )
+
+
+_PURE_FACT_TYPES = (AdvisorSource, RawAdvisorOutput)
+
+
+from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
+_PRODUCER_RECORDS_NATIVE = _capture_producer_records({
+    "__name__": __name__,
+    "RawAdvisorOutput": RawAdvisorOutput,
+    "AdvisorSource": AdvisorSource,
+})
+_PRODUCER_RECORDS_NATIVE = (globals(),) + _PRODUCER_RECORDS_NATIVE[1:]

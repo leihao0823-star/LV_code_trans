@@ -5,86 +5,11 @@
 
 LabVIEW VI → Python/C 自动转换框架（基于 NI vi_advisor）。
 
-## 当前累计状态（2026-10-10）
+## 当前架构与维护入口
 
-Python 包版本仍为 **0.3.0**，最低要求 Python **>=3.8**。本次按用户确认的“全部项目改动”
-收口累计源码、正式回归、文档和已存在的包内前端资源；Git 提交/推送不等于发行包发布。
+目标为本机64位一体化桌面应用，不要求VM或独立服务器。正式便携版由Electron窗口、内置Python服务和已构建前端资源组成；`web/`开发入口仅供调试，不需用户分别启动前后端或外部浏览器。当前便携exe已完成隔离数据下的窗口、会话、认证接口、正常退出和一次真实模型会话冒烟；真实VI已通过独立Advisor读取，尚未完成同一exe内的VI转换及完整功能矩阵。Python>=3.8源码兼容、Single/Batch显式双入口与默认存储v2保持。详细状态见[现状计划](docs/项目架构文档/架构优化阶段总结与剩余工作.md)。
 
-- 工作台主链为 ComposerController/RunRuntime → API/WorkbenchService →
-  RunApplicationService（首次接受与配置冻结）→ ExecutionEngine → 唯一 AgentRuntime；
-  desktop_client 仅兼容 facade，模型与聊天配置不能提升 VI 权限。
-- COM 为 attach-only、每 client 固定 STA；进程观察不证明 COM→PID，生产强停不可用。
-  typed 接口/数据流与 Python/C 后端支持明确子集，C 生产契约仍可能 `not_verified`。
-- 本次 Python3.10.8-64 全正式测试 **2061 passed / 1 skipped / 4 warnings，87.75s**；
-  用 `--capture=sys` 保留所有断言。Python3.8.0-64 的15个受影响模块 **1096 passed / 1 warning**，
-  不是3.8全量。前端 typecheck/lint、15文件 **190项** SPA 测试及隔离构建通过。
-- OpenAPI/TypeScript 隔离生成与当前契约字节一致；隔离构建与已存在 `webassets` 的
-  **279文件集合和字节完全一致**。本次未覆盖资产、重建安装包或验收 installed 入口。
-- 新 delivery 仅完成第一批独立契约/默认拒绝判定，**未接任何生产公开出口**；
-  后续可信源绑定、完整账本、阶段调度/缓存、runner/证据、发布/取消 CAS 和 C 资格仍待实施。
-- 三个已修改 StarSim VI 仅核对字节身份，语义/作者未确认；许可证激活材料与两个含机器绑定
-  标识的 mock 改动保留本地、不纳入提交。根 loop 文档只作停用历史归档。
-
-实际失败、命令、排除范围及未验证边界见[项目更新文档](docs/项目更新文档.md)和
-[开发交接](docs/项目架构文档/前后端工作台开发交接.md)。以下日期批次保留其当时事实，
-“未提交/未同步”等不是当前累计工作树的总状态。
-
-### 历史快照：D6 离线发布验收（2026-09-26）
-
-当时 Python 包版本 **0.3.0**，D6 单链收口与**离线发布验收已通过**（当时未提交、未发布）。
-旧 Web 链已删除，官方 npm 源更新 lock 并安装；本轮 contracts 两次生成字节一致且 check
-通过，typecheck/lint/build 通过，Vitest 8 文件 43 用例全过。Python 3.10.8-32 依赖已就绪：
-定向 59 passed，全量 1309 passed / 2 skipped / 4 warnings（两个 skip 为缺 MSVC x64）。
-获明确目录授权后，`web/dist-spa/` 已同步到包内 `webassets`，279 文件只读检查一致，重复
-同步的字节/文件集合/mtime 不变。资产脚本 `--check` 退出码为一致 0、差异 1、缺构建 2。
-wheel/sdist 及从 sdist 重建 wheel 均通过资产逐字节检查；仓库外独立 32 位 venv 安装及
-无 Node PATH 的导入、资产定位、CLI 检查通过。验收归档位于
-`output/D6-release-20260926-004804/final/`（不是已发布的发行版；包内 README 为构建时快照）。
-Python 3.8.0-64 资产回归 26 passed（0.34 秒），无 FastAPI 环境的 CLI `--help` 正常。
-真实 LVAgent APPDATA 迁移、COM/远端模型端到端与真实 VI 行为等价仍未验证。
-当前进度和实际验证见[开发交接](docs/项目架构文档/前后端工作台开发交接.md)。
-
-2026-09-27 后续修复：SPA 冷启动 401 与生产隐藏 Tk runtime 已修正（详见下文桌面启动与
-开发交接 §7.14）。上述 D6 包与测试数字是历史验收快照，不包含这次 Python 修复；本批没有
-重建前端或重新打包，最新测试与未验证边界见项目更新记录。
-
-2026-09-30 Agent 交互增量（源码、构建与包内静态资源已更新）：
-- 输入区支持模型与推理强度切换，共用设置中心的全局聊天配置，下一次运行生效，不修改正在运行的请求。
-- 自动拉取已保存服务的模型列表，设置页可手动刷新；拉取失败明确显示内置目录，自定义模型入口保留，未知模型能力不保证。
-- 移除动作配置，通过自然语言表达解析/转换；文件附件的已验证路径进入模型消息，不取消路径授权或写入审批。
-- 会话右键/省略号菜单支持重命名、删除及键盘导航；修复历史正文显示原始 JSON 和流式回复重复问题。
-- 原生文件/文件夹选择器绑定前台窗口 owner；真实 Windows 焦点体验和真实模型调用尚未验收。
-已获本批目录覆盖/清理授权并同步 `lv_trans/workbench/webassets/`，清理72个旧文件，279个资源一致性校验通过；重启源码桌面入口并刷新页面即可加载新 UI。既有安装包未重新打包。
-准确测试与剩余事项见[项目更新文档](docs/项目更新文档.md)。未提交、未推送本批修改。
-
-### 2026-10-01 U1–U5 工作台升级（离线与已列浏览器路径通过，完整门禁未退出）
-
-本增量保留 React/Vite SPA + FastAPI loopback + SQLite + Windows DPAPI，不引入 Electron。
-
-- **U1 环境入口**：自动化默认目标为64位，`run_lv_agent.bat` 按项目 `.venv`、Windows Python launcher、PATH Python 的顺序选择位数匹配且桌面依赖完整的解释器，不自动跨位数回退。Advisor 默认工具父目录为 `C:\Program Files\National Instruments\LabVIEW 2020\examples\VIRobotics\AI Agent\tools`；优先级为显式 `ViAdvisorClient(tools_root=...)` → `LV_TOOLS_ROOT` → NI默认目录，没有仓库工具目录回退。显式32位须同时设置 `LV_TRANS_LABVIEW_BITNESS=32`、使用32位解释器，并另设实际32位工具父目录 `LV_TOOLS_ROOT`；仅改位数不自动切换工具目录。可重入审计运行/构建共享该位数规则，独立审计GUI仍使用Tk，不属于无Tk工作台链。
-- **U2 运行与输入**：应用级 RunRuntime 在认证ready后接管订阅，按ready/snapshot与sequence恢复，最多4条SSE订阅，其他活动运行通过快照刷新；终态先确认历史消息接管再释放尾部。每会话ComposerController管理内存编辑版本、500ms草稿CAS与提交快照，切换会话/设置不取消所属提交；未知接受状态通过幂等键GET核对，不透明重发可能已消费的附件grant。会话列表批量返回活动run/待审批状态，消息先取latest并向before分页，提交响应带真实落库的 `user_message`。
-- **U3 布局与离开保护**：WorkspaceShell管理三栏、窄屏互斥Drawer与统一ModalLayer焦点；阅读列最大800px，代码颜色遵循显式主题。设置有未保存聊天配置时，离开须确认。工作区视图可卸载，运行/输入状态由页面外controller持有，不再依赖 `hidden` 保留整页DOM。
-- **U4 可信工件**：真实WorkbenchToolRegistry执行结果经显式字段适配器登记工件，再在terminal前发布只含工件ID/版本的事件；不从模型文本或回调任意路径发现文件。工件DTO不含绝对路径，预览/reveal仍逐次重验。历史 `selectedRunId` 只改变检查目标，不改变当前活动run的发送/停止对象。
-- **收尾行为**：WorkspaceShell持续挂载活动发现observer，不因侧栏收起、Drawer关闭或设置页而停止发现；列表GET前捕获身份/代际基线，回包后检查signal，不恢复盲目发现effect。run读取中央拒绝已删除/不可见会话；auth locked清理bearer、Query、controller、tails与滚动状态。设置dirty/busy阻断新建/删除；焦点过滤CSS隐藏与disabled fieldset；迟到首屏历史不覆盖用户已选择的阅读位置。
-- **报告限制**：首期未实现结构化摘要；当前仅安全Markdown/JSON/原文阅读及独立事实提示，不把文件生成、语法、编译、执行或行为验证混成一个成功结论。
-- **最后token修正**：系统/显式暗色danger文本改`#0e1116`，浅色仍白；修正后frontend重跑139项通过，正式正文/按钮普通与hover对比度回归不等于全页面contrast审计。完整列举浏览器旅程仍是token修正前快照；修正后Edge实际ConfirmDialog启用删除按钮normal/鼠标hover背景变化已验证：light5.4384/6.6220、explicit dark及system dark5.1255/6.0746，均≥4.5，errors0，未点击删除/无DELETE。仅该按钮computed style定向检查，不是全页审计；再次临时清理完成。浏览器实际只变更推理强度，fake服务只有一个模型；模型控件显示/共用设置已覆盖，不宣称模型切换实测。
-- **U5 已完成范围**：最终Python 3.10-64 **1579 passed / 1 skipped / 4 warnings，60.16s，exit 0**；frontend **14文件/139 tests，7.16s**，typecheck/lint及隔离Vite build通过（2248 modules/511ms，保留>500kB lazy chunk警告）。契约重复生成字节相同。隔离Edge headless/CDP、fake HTTP浏览器路径通过，六个1440×900至400×400视口无页面横溢、输入区底部在视口内；已覆盖审批/取消、历史与工件、Drawer焦点、设置dirty/CAS、配置与主题。200%仅等效CSS视口/deviceScale模拟；大数据输入/CDP/双RAF采样不是纯输入延迟或性能保证。**完整loading/error/truncated视觉矩阵、全键盘旅程、原生200%缩放、实体中文IME/触控硬件及实机/发行门禁仍未完成**。命令、证据和范围见[项目更新文档](docs/项目更新文档.md)。包内 `webassets` 未同步本批，既有安装包与审计exe未重建；历史资产证据不覆盖新UI。未调用真实APPDATA/COM/远端模型，资产覆盖/发布须单独授权。
-
-## 2026-10-09：交付门禁实施进度（第一批，尚未接入生产出口）
-
-已新增独立 [delivery 契约](lv_trans/delivery/contracts.py)和
-[确定性资格判定](lv_trans/delivery/gate.py)：严格 schema 1、不可变纯值、完整文件清单身份、
-源/依赖/策略/目标/测试证据绑定；缺少任何必需 host 检查或有效证据均阻断。
-解析请求为 `not_requested`，取消为 `canceled`；`allowed` 不是发布令牌。
-序列化对象、自称 host 的字典及旧 `succeeded`/`golden_passed` 不构成可信证明。
-
-两个新增正式测试模块加旧工件回归，Python 3.10.8 和 3.8.0 均 **210 passed、exit 0**。
-这是框架契约/判定验证，不是生成产物的函数行为、VM 隔离或真实 VI 等价验证。
-Single/Batch/Topology、桌面/CLI、SDK 与工件出口仍走旧链；本批没有强制其先测试再公开代码。
-源绑定采集、完整操作账本、阶段调度、可信 runner/证据服务、唯一发布/取消 CAS 和全出口迁移
-仍待后续批次。设计及实际记录见
-[最终设计](docs/项目架构文档/代码生成与测试交付门禁设计.md)和
-[项目更新文档](docs/项目更新文档.md)。
+从[现行状态和后续计划](docs/项目架构文档/架构优化阶段总结与剩余工作.md)、[代码流程](docs/项目架构文档/当前项目代码流程.md)及[模块说明](docs/项目架构文档/当前项目代码说明.md)接续；历史变更统一在[项目changelog](docs/项目更新文档.md#history)，原文与机器回执按[外部归档索引](docs/归档/本轮清理索引.json)查找。旧测试或旧包通过不自动覆盖当前字节。
 
 ## 快速开始
 
@@ -117,20 +42,23 @@ python scripts/run_batch_pipeline.py path/to/vi_folder --shared-sdk D:\sdk_store
 python scripts/c_coverage_report.py
 ```
 
+CLI 退出码：参数/布尔配置错误为 `2`；单 VI 转换的 `errors` 非空、批量 `failed > 0`（包含 `--deps-first` 前置目录失败）或提取结果没有伪代码时为 `1`，在现有诊断输出后退出。其他既有结果继续返回 `0`：这包括仅有警告、降级、部分成功、策略跳过及空目录，不能据 `0` 判断行为验证或发布合格。非空伪代码伴随可恢复提取错误仍保留原降级返回；报告路径与目标含义不变。
+
 以下 `<out>` 为指定的输出根（默认 `output/`，CLI 不统一自动创建 `<run>` 子层）：
 
 - 单 VI 旧链生成代码：`<out>/vi_modules/`；`--target c` 另生成 `<out>/c/` 文件对，仍以 Python 为验证载体；尚未经新交付门禁。
 - CLI 目录旧链批量生成代码：`<out>/python/` 或 `<out>/c/`；文件存在不代表测试合格交付。
 - JSON 报告：`<out>/reports/`（按入口生成逐项记录、批量报告、指标等）。
 - 中间产物：提取缓存位于 `<out>/.lv_trans/pseudo/`；单 VI IR 位于 `<out>/ir/`，批量 IR/semantic 等位于 `<out>/.lv_trans/`。
-- COM 批量可靠性框架：[docs/COM批量非阻塞与VI错误处理优化方案.md](docs/COM批量非阻塞与VI错误处理优化方案.md)（Phase 0 规整 → Preflight → Session Guard）
+- COM 批量可靠性框架：[docs/项目更新文档.md#history](docs/项目更新文档.md#history)（Phase 0 规整 → Preflight → Session Guard）
 
 ## 目录说明
 
 | 路径 | 说明 |
 |------|------|
 | `lv_trans/` | Python 转换框架（按功能分子包；`workbench/` 为 D5 起的桌面工作台后端与 launcher） |
-| `web/` | 唯一 React/Vite 工作台 SPA（`src/`）；构建输出 `dist-spa/`，发布时需另同步至 `lv_trans/workbench/webassets/`；见 [Web README](web/README.md) |
+| `web/` | React/Vite工作台源码与调试入口；生产构建资产同步至包内`webassets/`，随Electron应用分发；见[Web README](web/README.md) |
+| `desktop/` | Electron正式桌面窗口与打包依赖；启动/关闭内置Python服务，不打开外部浏览器 |
 | `config/` | AI 等运行时配置 |
 | `docs/` | 架构与路线图文档 |
 | `examples/` | 参考代码样例 |
@@ -163,11 +91,26 @@ copy config\ai_config.json.example config\ai_config.json
 
 ## 桌面 Agent（GLM / 通用大模型）
 
-Windows 下可直接双击 `run_lv_agent.bat`，或在项目目录运行：
+Windows x64便携包位于`dist/LVAgentDesktop-0.3.0-x64.exe`（本机忽略的构建产物，克隆仓库时需重新构建）。2026-11-02重建后SHA256为`d7dda09f22e7aaa21063d747c8bcc209c84c9a9178fdf5781ba9761d85cadb9d`；旧版已替换。Windows图标由工作台favicon生成并嵌入便携壳及应用窗口。新包内后台已在隔离APPDATA下通过首页/健康/未认证会话API及正常退出测试；本轮按用户要求以API验收包内后端；真实VI调用暴露并修复工具状态误判；修复包通过同一已授权会话的API复测，inspect_vi及inspect_vi_batch均completed/ok=true，源VI本次前后SHA一致。包内Electron与Python后台均为x64；便携单文件的启动壳为x86 PE，仅负责解包和启动x64应用。
+
+便携exe运行时会在系统临时目录展开程序依赖；会话、配置和桌面工具生成的VI解析/转换产物分别存于用户数据目录`%APPDATA%/LVAgent`及其`artifacts/`子目录，不写到exe同级。源码CLI及直接调用工具时仍按所传输出目录或各自默认值写入。移动或删除exe不会自动删除用户数据；需要清理时先核对产物是否仍需交付。
+
+源码调试可双击`run_lv_agent.bat`，或在项目目录运行：
 
 ```bash
 python scripts/run_desktop_agent.py
 ```
+
+当前已验证64位隔离环境可在项目根的 PowerShell 显式选择，再通过同一个日常 BAT 入口启动：
+
+```powershell
+$env:LV_AGENT_PYTHON = (Resolve-Path '.\.venv-http-x64-20261031\Scripts\python.exe').Path
+$env:LV_TRANS_LABVIEW_BITNESS = '64'
+.\run_lv_agent.bat --check-runtime
+.\run_lv_agent.bat
+```
+
+`--check-runtime`只检查指定解释器自身位数及运行依赖导入，打印实际路径后退出，不启动应用。指定`LV_AGENT_PYTHON`后，路径、位数或依赖失败立即退出，不回退全局Python；普通启动沿同一指定路径调用桌面wrapper。该变量仅在当前终端生效，可改为其他已验证环境的python.exe，不把带日期目录硬编码进启动器。未指定时保留原自动选择；诊断通过不等于UI或真实VI业务已验收。
 
 安装项目后也可使用：
 
@@ -175,11 +118,8 @@ python scripts/run_desktop_agent.py
 lv-agent-desktop
 ```
 
-桌面工作台为前后端架构：launcher 在后台启动只监听 `127.0.0.1` 的本地服务并自动打开浏览器
-界面（预构建 SPA 随包分发，运行不需要 Node）；文件/文件夹选择使用 pywin32 Windows
-原生对话框，launcher owner thread 独立管理 picker STA，不再依赖 Tk。聊天默认使用 GLM /
-`glm-5.3`。本架构**不引入 Electron**：从左侧栏底部固定的“设置”入口进入一级设置中心，
-侧栏折叠后底部图标仍可用；设置页分为外观、聊天模型、Agent 与技能、转换配置状态，不再使用右上角设置弹窗。
+正式版由Electron在独立窗口加载包内预构建界面，内置Python服务仅监听`127.0.0.1`；无需Node、Vite开发服务器或外部浏览器。窗口已去掉Electron默认顶层菜单。`run_lv_agent.bat`、源码wrapper和`lv-agent-desktop`保留为浏览器调试入口。文件/文件夹选择仍由pywin32原生对话框处理，Python主线程管理picker STA。聊天默认使用GLM / `glm-5.3`。侧栏顶部“工作区”右侧可展开会话搜索，“项目”右侧加号创建项目，“最近”右侧创建对话；底部“设置”进入设置中心。
+创建项目弹窗可先填名称或先点“添加”通过原生选择器选源文件夹；选择时建立预备会话并持有一次性附件授权，点“创建项目”后按最终名称更新会话并将授权交给首个对话。取消或移除文件夹会删除预备会话，删除失败会显示错误；若应用在选择后异常退出，预备会话可能留在“最近”，但未发送的授权不会恢复。项目分组可由会话标题恢复，文件夹显示名仅为本机便利信息；目前不提供跨会话项目授权或项目批量转换。侧栏折叠后底部设置图标仍可用；设置页仅显示外观与模型连接，服务地址、协议及密钥按需展开。Agent/技能及转换配置状态的后台API仍在，但不在设置页面外显。
 进入设置可卸载工作区视图；应用级RunRuntime与每会话ComposerController继续持有运行/输入状态，不依赖整页DOM保活。详情栏暂不显示，未保存设置离开需确认。
 聊天配置保存在当前用户应用数据目录的 SQLite 中，不读取项目 `config/ai_config.json`、
 `LV_TRANS_AI_*` 或旧桌面 `settings.json`，也不自动迁移后者的跨代设置/密钥。
@@ -190,15 +130,14 @@ API Key 使用 Windows DPAPI，按 canonical provider + endpoint origin 隔离�
 再替换或清除该身份的密钥。界面密钥请求携带 `expected_revision`，防止陈旧页面误写切换后的服务。
 旧 `workbench-chat-secret.bin` **保留不删除**，一次性导入使用 pending/complete 绑定标记防止换服务后重复导入；
 清除使用空密钥墓碑防止复活。这是实现规则，不代表已迁移真实用户档案。
-转换配置状态页只读展示来源名称、是否设置及能力，不提供尚未接入 AiConfig 的保存动作。
+转换侧仍使用原有AiConfig来源；设置页面不提供转换配置操作。
 2026-09-28设置中心历史最终离线验证：Python 1430 passed / 3 skipped / 4 warnings（46.26s），
 前端 57 passed，typecheck/lint/build 通过，契约已重新生成，最终资产检查 279 文件一致。
 上方 D6 发行归档不覆盖本次改动；未重新打包，不代表真实 COM/模型或用户迁移已验证。
 首次启动发现旧版 `%APPDATA%/LVAgent/conversations.json` 会话档时，
 会先备份再一次性导入新数据库（导入失败不影响原档，修复后重试）。
 
-三个入口统一汇入 `lv_trans.workbench.launcher:main`：安装命令 `lv-agent-desktop`、源码
-wrapper `scripts/run_desktop_agent.py`、调用该 wrapper 的 BAT（默认64位，按目标位数选择依赖完整的解释器；显式32见上方U1）。
+三个源码调试入口统一汇入`lv_trans.workbench.launcher:main`：安装命令`lv-agent-desktop`、源码wrapper`scripts/run_desktop_agent.py`及调用该wrapper的BAT。正式Electron包通过`scripts/run_electron_backend.py`启动同一个WorkbenchLauncher，向父进程报告一次性bootstrap地址；浏览器调试入口不作为本期exe验收对象。
 冷启动先匿名 GET 包内实际存在且通过路径校验的首页/index/favicon/og/assets，再读取 fragment
 nonce 做一次性 exchange，随后所有受保护 API 使用仅驻留 JS 内存的 bearer；静态例外不绕过
 Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后端；当前 SPA 没有退出按钮，
@@ -212,10 +151,12 @@ Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后�
 
 当前源码通过 `RunApplicationService` 首次接受并冻结 chat/agent/会话策略，再由
 `ExecutionEngine` 调用唯一 `AgentRuntime`；旧 `desktop_client.CompatibleChatClient`
-只保留兼容 facade。单次转换侧模型接口共用 ProviderTransport，但不形成第二个 Agent 循环。
+只保留兼容 facade。桌面 facade 与 `llm.compatible_client` 共用 ProviderTransport；
+转换侧 `ai.AiClient` 仍有独立 urllib 请求实现，尚未统一传输，也不形成第二个 Agent 循环。
 
-输入卡拆分正文、附件/技能 chips、模型/技能/模式入口与独立发送/停止区；可搜索模型弹层
-支持 effort/Thinking，技能按本轮手动选择，VI 权限使用独立对话框。Manual/Edit/Plan/Auto
+输入卡拆分正文、附件、模型/模式入口与独立发送/停止区；可搜索模型弹层
+支持 effort/Thinking。输入卡不再提供手动技能选择按钮及快捷操作；旧会话中尚未发送的技能标签仍可显式移除。
+VI 权限使用独立对话框。Manual/Edit/Plan/Auto
 是 Agent 行为，ASK/AUTO/FULL 是 VI 访问策略，两者不能互相授权。Plan 允许授权只读工具，
 禁止转换；Manual 的转换仍需逐次批准，其他模式也不能越过明确 Python/C 目标和资源门禁。
 
@@ -224,8 +165,8 @@ Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后�
 五个内置版本化技能仅提供指南与工具能力收窄，不执行脚本、不扫描个人目录、不授予路径。
 配置保存只影响下一次接受的 run；同一请求 ID 重试沿用首次接受配置，不能重放已消费 grant。
 
-本轮构建仅写入忽略的 `output/agent-architecture-20261001/`，未同步生产 webassets，
-因此源码界面更新不表示桌面生产界面已上线。离线/浏览器最终结果与未执行门禁见
+本轮前端生产资源已同步至 `lv_trans/workbench/webassets/`，并通过隔离数据下的本机HTTP接口验证。
+当前运行中的旧便携窗口不会自动更新；新构建产物与未执行门禁见
 [项目更新文档](docs/项目更新文档.md)，不沿用 U1–U5 或 D6 历史数字作本轮验收。
 
 桌面 Agent 已接入本地工具闭环：
@@ -233,7 +174,7 @@ Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后�
 - 直接在消息中给出 `.vi` 绝对路径，或通过附件选择器添加 VI / 选择文件夹完成授权后，
   桌面宿主会先实际调用 `inspect_vi` 提取连线板信息和框图伪代码，再把结果交给模型回答。
 - 选择文件夹即授权该目录：递归发现其中全部 `.vi`，自动执行批量提取并保存逐 VI 记录和
-  汇总报告；明确要求转换时可调用 `convert_vi_folder` 批量生成 Python/C。批量执行可随时
+  汇总报告；明确要求转换时由宿主内部调用 `convert_vi_folder` 批量生成 Python/C。批量执行可随时
   取消，在当前 VI 完成后停止。
 - 多 VI 不再设置批次大小：本地工具逐个处理，模型严格按“一次一个 VI”独立轮询，
   不累计前序 VI 的伪代码或源码。代码逻辑说明就是交付物：批量轮询不开放工具，
@@ -255,23 +196,21 @@ Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后�
 - 每个会话可单独保存 VI 访问策略：“请求批准”模式下每次读取新 VI 都要你确认；自动审批
   策略对你是静默的，因此每次放行都会写入日志并随工具结果展示。各策略都只放行真实存在
   的 `.vi` 文件，文件夹批量工具仍必须经文件夹选择器授权。
-- 桌面端日志写在 `output/desktop_agent/logs/lv_agent_<日期>.log`，每次工具调用都有成对的
-  begin/end 行。若出现卡死，日志中“有 begin 无 end”的那一行即指明卡在哪个工具、哪个 VI。
+- 正式桌面端的VI解析/转换报告写在`%APPDATA%/LVAgent/artifacts/`；当前实现没有固定的逐工具`lv_agent_<日期>.log`文件合同。排查运行问题请查看会话错误及对应报告。
 - `inspect_vi` 只把伪代码开头预览交给模型；伪代码较长时模型用 `read_vi_section` 按
   `offset` 续读，读取簇字段、后半段分支等预览之外的内容（复用解析缓存，翻页不重跑 LabVIEW）。
 - “解析、读取、检查、解释、说明 VI”只执行真实提取和分析，不会生成代码。只有当前消息
-  同时明确要求转换并指定 Python 或 C 时，才向模型开放对应的转换工具；只说“转换”时
+  同时明确要求转换并指定 Python 或 C 时，桌面宿主才内部调用对应的转换工具；只说“转换”时
   Agent 会先询问目标语言，不会自行选择。
-- 要求“转换为 Python/C”时，支持由模型调用 `convert_vi` 执行本地转换流水线；
-  转换侧 AI 配置启用时，内部可进行模型生成/审查。产物写入 `output/desktop_agent/`，
-  回答会包含验证状态和产物路径。
+- 要求“转换为 Python/C”时，宿主依自然语言调用内置`convert_vi`；转换工具不作为模型可见工具。
+  转换侧 AI 配置启用时，内部可进行模型生成。Python/C源及C头均经代码审查，审查未通过
+  不返回源码或登记代码产物。正式桌面产物写入 `%APPDATA%/LVAgent/artifacts/`，回答包含独立验证状态和路径。
 - 模型只能访问用户明确提供或在当前对话中已授权的 `.vi` 路径，不能借工具浏览任意本地文件。
 - 对不接受原生 tool-calling 参数的兼容模型，桌面宿主仍会自动完成 VI 读取；当消息
   明确要求转换并指定目标语言时，也会在本地执行全部已提供 VI 的转换，再以普通
   Chat Completions 流式回答。
-- COM 采用严格只附着模式：请先自行打开唯一且位数/安装路径匹配的 LabVIEW 实例。
-  绑定只执行 `GetActiveObject → QueryInterface(IID_IDispatch) → dynamic.Dispatch(已有接口)`，
-  不使用字符串 Dispatch 激活新实例；没有 ROT active object 时报告 `COM_ATTACH_UNAVAILABLE`。
+- Agent和桌面默认客户端可自动激活已核验的LabVIEW 2020；单独构造`ViAdvisorClient()`仍只附着。
+  绑定核验唯一实例、位数和安装路径；附着失败或激活身份不符时返回明确COM错误。
   每个客户端由专用 STA 固定持有同一个 Application reference，连接、提取和只读探测共用它。
 - 绑定失败、COM 超时或执行中取消使会话失效，后续调用立即拒绝，不重试、换绑或自动重启。
   清除请求失败记录不会恢复该客户端。期限仅限制调用方等待，不保证已经阻塞的 COM 已终止；
@@ -291,23 +230,24 @@ Host/loopback/Origin/body/path 和安全响应头。浏览器关闭不停止后�
 
 - [项目更新文档](docs/项目更新文档.md) — 每批文档修改登记修改人、修改时间、修改内容与验证结果；提交准备时优先阅读。
 - [项目准则](AGENTS.md)与 [Claude Code 入口](CLAUDE.md) — 阅读或修改源码前先读架构文档；修改代码后同步架构文档并登记。
-- [架构工作流 Skill](../.claude/skills/project-architecture-workflow/SKILL.md)与[提交准备 Skill](../.claude/skills/prepare-project-commit/SKILL.md) — 分别对应 `/project-architecture-workflow`、`/prepare-project-commit`。
+- [架构工作流 Skill](docs/文档治理/skills/project-architecture-workflow/SKILL.md)与[提交准备 Skill](docs/文档治理/skills/prepare-project-commit/SKILL.md) — 分别对应 `/project-architecture-workflow`、`/prepare-project-commit`。
 
 以上为项目规范与 Skills，尚未启用自动检查 Hook。Skills 是否已被当前会话发现应以客户端列表为准；新会话请从 `LVtoC_agent` 应用目录启动。
 
 ### 当前代码导读（2026-09-05 核对）
 
+- [项目架构级审计与升级方案](docs/项目架构文档/项目架构级审计与升级方案.md) — 2026-10-11 源码审计、目录/脚本清理、统一转换内核、Agent/Skills/门禁边界、前后端治理与 W0–W8 迁移验收；原设计依据；当前实现与未完成项见[架构更新现状及后续计划](docs/项目架构文档/架构优化阶段总结与剩余工作.md)，不以原审计时点描述当前状态。
 - [当前项目代码流程](docs/项目架构文档/当前项目代码流程.md) — 实际入口、桌面交互、提取、单 VI/批量转换、数据产物与失败分支。
 - [当前项目代码说明](docs/项目架构文档/当前项目代码说明.md) — 目录和核心文件职责、配置、运行与测试方法、实现边界和维护导航。
 
 ### 前后端工作台重写设计（2026-09-21）
 
 - [开发设计](docs/项目架构文档/前后端工作台开发设计.md) — React/Vite + Python/FastAPI 目标架构、SQLite 迁移、授权/API/SSE、UI、依赖清单与验收矩阵。
-- [开发交接](docs/项目架构文档/前后端工作台开发交接.md) — 已完成/待开发/未验证、当前入口、测试、提交范围与后续开发顺序。
+- [开发交接](docs/项目更新文档.md#history) — 已完成/待开发/未验证、当前入口、测试、提交范围与后续开发顺序。
 
 **新工作台 D1–D5 已实现并成为生产桌面入口（2026-09-24 历史基线）**：`lv-agent-desktop` 启动 workbench launcher（本地服务 + 浏览器 SPA），旧 Tk 聊天编排已删除。2026-09-25 D6 已移除旧 Next/Worker/D1 链及重复 `.spa` 配置，只保留标准 Vite/TypeScript SPA；历史 D4/D5 验证数字不代表本轮发布已验收。各阶段实施及 D6 最终离线验收结果见开发交接 §7.13；历史安装/资产阻塞已解除。
 
 以下文档保留架构设计与历史演进背景；涉及当前实现时，请结合上述代码导读及源码核对。
 
-- [docs/架构-v3-Planner.md](docs/架构-v3-Planner.md) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First  
-- [docs/转换框架说明.md](docs/转换框架说明.md) — 批量编排、COM、Quality Pipeline 工程细节
+- [docs/项目更新文档.md#history](docs/项目更新文档.md#history) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First
+- [docs/项目更新文档.md#history](docs/项目更新文档.md#history) — 批量编排、COM、Quality Pipeline 工程细节
