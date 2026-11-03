@@ -388,26 +388,39 @@ def test_submission_echo_idempotency_read_and_visibility(tmp_path):
         harness.close()
 
 
-def test_attachment_submission_echo_and_read_do_not_reconsume_grant(tmp_path):
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_attachment_submission_echo_and_read_do_not_reconsume_grant(tmp_path, kind):
     import json
+    from datetime import datetime, timedelta, timezone
     from lv_trans.workbench.service import ATTACHMENT_GRANT_PURPOSE
 
     harness = ApiHarness(tmp_path / "app.db")
     try:
         conversation = harness.service.create_conversation()
+        selected = tmp_path
+        if kind == "file":
+            selected = tmp_path / "picked.vi"
+            selected.write_text("vi", encoding="utf-8")
         grant = harness.service.grants.issue(
             conversation_id=conversation.id, purpose=ATTACHMENT_GRANT_PURPOSE,
-            kind="folder", path=str(tmp_path),
+            kind=kind, path=str(selected),
         )
+        # Typing a message beyond the old five-minute TTL must not lose selection.
+        later = datetime.now(timezone.utc) + timedelta(minutes=10)
+        harness.service.grants._now = lambda: later
         base = "/api/v1/conversations/{}".format(conversation.id)
         payload = {"message": "附件", "idempotency_key": "attachment-key", "attachment_grant_ids": [grant.grant_id]}
         created = harness.client.post(base + "/runs", json=payload, headers=harness.headers())
         assert created.status_code == 201
         user = created.json()["user_message"]
         assert user["payload"]["content"] == (
-            "附件\n\n本轮选择的附件（路径数据）：\n本地 VI 文件夹："
+            "附件\n\n本轮选择的附件（路径数据）：\n"
+            + ("本地 VI 文件夹：" if kind == "folder" else "本地文件：")
             + json.dumps(grant.canonical_path.replace("\\", "/"), ensure_ascii=False)
         )
+        state = harness.service.get_conversation_state(conversation.id)
+        approved = state.approved_vi_folders if kind == "folder" else state.approved_vi_paths
+        assert grant.canonical_path in approved
         assert user == harness.client.get(base + "/messages?latest=true", headers=harness.headers()).json()["items"][0]
         lookup = base + "/runs/by-idempotency-key?idempotency_key=attachment-key"
         assert harness.client.get(lookup, headers=harness.headers()).json()["user_message"] == user

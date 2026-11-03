@@ -19,6 +19,9 @@ from .errors import WorkbenchError, WorkbenchErrorCode
 from .models import new_id
 
 GRANT_TTL_SECONDS = 300.0
+# A selected chat attachment remains pending while the user edits the message.
+# It is still memory-only, scoped to this launch/conversation, and single-use.
+SESSION_GRANT_PURPOSES = frozenset({"composer-attachment"})
 GRANT_KINDS = frozenset({"file", "folder"})
 MAX_PURPOSE_LENGTH = 64
 
@@ -86,7 +89,7 @@ class GrantRecord:
     canonical_path: str
     fingerprint: str
     created_at: str
-    expires_at: str
+    expires_at: Optional[str]
     consumed_at: Optional[str] = None
 
 
@@ -103,7 +106,7 @@ class _Grant:
 
 
 class GrantService:
-    """单次使用、短时、绑定 launch session/conversation/purpose 的授权凭证。"""
+    """单次使用、绑定启动/会话/用途；聊天附件随启动有效，其他用途短时有效。"""
 
     def __init__(
         self,
@@ -163,7 +166,7 @@ class GrantService:
             canonical_path=check.canonical,
             fingerprint=check.fingerprint,
             created_at=now.isoformat(),
-            expires_at=(now + self._ttl).isoformat(),
+            expires_at=None if purpose in SESSION_GRANT_PURPOSES else (now + self._ttl).isoformat(),
         )
         with self._lock:
             self._grants[record.grant_id] = _Grant(record=record)
@@ -205,7 +208,8 @@ class GrantService:
                     details={"grant_id": grant_id},
                 )
             now = self._now()
-            if datetime.fromisoformat(grant.record.expires_at) < now:
+            if (grant.record.expires_at is not None
+                    and datetime.fromisoformat(grant.record.expires_at) < now):
                 raise WorkbenchError(
                     WorkbenchErrorCode.grant_expired,
                     "grant 已过期，需重新选择",
@@ -233,7 +237,8 @@ class GrantService:
                 grant = self._grants[grant_id]
                 if (
                     grant.consumed
-                    or datetime.fromisoformat(grant.record.expires_at) < now
+                    or (grant.record.expires_at is not None
+                        and datetime.fromisoformat(grant.record.expires_at) < now)
                 ):
                     del self._grants[grant_id]
                     removed += 1

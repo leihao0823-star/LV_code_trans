@@ -419,14 +419,15 @@ def test_grant_issue_and_single_redeem(grants, clock):
     assert exc_info.value.code.value == "grant_already_consumed"
 
 
-def test_grant_identity_and_expiry(grants, clock):
+@pytest.mark.parametrize("purpose", ["attach", "conversion-target"])
+def test_grant_identity_and_expiry(grants, clock, purpose):
     service, target = grants
     record = service.issue(
-        conversation_id="c1", purpose="attach", kind="file", path=str(target)
+        conversation_id="c1", purpose=purpose, kind="file", path=str(target)
     )
     for kwargs in (
-        {"launch_session": "other", "conversation_id": "c1", "purpose": "attach"},
-        {"launch_session": SESSION, "conversation_id": "c2", "purpose": "attach"},
+        {"launch_session": "other", "conversation_id": "c1", "purpose": purpose},
+        {"launch_session": SESSION, "conversation_id": "c2", "purpose": purpose},
         {"launch_session": SESSION, "conversation_id": "c1", "purpose": "scan"},
     ):
         with pytest.raises(WorkbenchError) as exc_info:
@@ -438,7 +439,7 @@ def test_grant_identity_and_expiry(grants, clock):
             record.grant_id,
             launch_session=SESSION,
             conversation_id="c1",
-            purpose="attach",
+            purpose=purpose,
         )
     assert exc_info.value.code.value == "grant_expired"
     with pytest.raises(WorkbenchError):
@@ -446,14 +447,46 @@ def test_grant_identity_and_expiry(grants, clock):
             "不存在",
             launch_session=SESSION,
             conversation_id="c1",
-            purpose="attach",
+            purpose=purpose,
         )
 
 
-def test_grant_path_changed_invalidates(grants):
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_composer_attachment_survives_editing_delay_with_scope_and_single_use(grants, clock, kind):
+    service, target = grants
+    selected = target if kind == "file" else target.parent
+    record = service.issue(
+        conversation_id="c1", purpose="composer-attachment", kind=kind, path=str(selected)
+    )
+    clock.advance(24 * 60 * 60)
+    assert service.purge_expired() == 0
+    for identity in (
+        {"launch_session": "other", "conversation_id": "c1", "purpose": "composer-attachment"},
+        {"launch_session": SESSION, "conversation_id": "c2", "purpose": "composer-attachment"},
+        {"launch_session": SESSION, "conversation_id": "c1", "purpose": "conversion-target"},
+    ):
+        with pytest.raises(WorkbenchError) as error:
+            service.redeem(record.grant_id, **identity)
+        assert error.value.code.value == "grant_not_found"
+    identity = dict(launch_session=SESSION, conversation_id="c1", purpose="composer-attachment")
+    redeemed = service.redeem(record.grant_id, **identity)
+    assert redeemed.canonical_path == str(selected.resolve())
+    assert redeemed.consumed_at is not None
+    with pytest.raises(WorkbenchError) as error:
+        service.redeem(record.grant_id, **identity)
+    assert error.value.code.value == "grant_already_consumed"
+    assert service.purge_expired() == 1
+    restarted = GrantService(launch_session="new-session", now=clock)
+    with pytest.raises(WorkbenchError) as error:
+        restarted.redeem(record.grant_id, **identity)
+    assert error.value.code.value == "grant_not_found"
+
+
+@pytest.mark.parametrize("purpose", ["attach", "composer-attachment"])
+def test_grant_path_changed_invalidates(grants, purpose):
     service, target = grants
     record = service.issue(
-        conversation_id="c1", purpose="attach", kind="file", path=str(target)
+        conversation_id="c1", purpose=purpose, kind="file", path=str(target)
     )
     # 类型替换：同一路径由文件变为目录。
     target.unlink()
@@ -463,7 +496,7 @@ def test_grant_path_changed_invalidates(grants):
             record.grant_id,
             launch_session=SESSION,
             conversation_id="c1",
-            purpose="attach",
+            purpose=purpose,
         )
     assert exc_info.value.code.value == "grant_path_changed"
     # 变化即作废：不能再次 redeem。
@@ -472,7 +505,7 @@ def test_grant_path_changed_invalidates(grants):
             record.grant_id,
             launch_session=SESSION,
             conversation_id="c1",
-            purpose="attach",
+            purpose=purpose,
         )
     assert exc_info.value.code.value == "grant_already_consumed"
 
