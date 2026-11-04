@@ -62,7 +62,7 @@ MODEL_PROVIDER_PRESETS: Dict[str, ModelProviderPreset] = {
     "DeepSeek": ModelProviderPreset(
         name="DeepSeek",
         base_url="https://api.deepseek.com",
-        default_model="deepseek-v4-flash",
+        default_model="deepseek-flash",
     ),
 }
 

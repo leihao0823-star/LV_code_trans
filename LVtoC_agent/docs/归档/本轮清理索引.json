@@ -1,5 +1,78 @@
 {
   "schema": 2,
+  "model_connections_20261103": {
+    "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/model-connections",
+    "manifest_sha256": "0536149272d41f76b59e9f14af0d88d445d03b1617955d05d07bf1d297ed4b20",
+    "cleanup_time": "2026-11-03T12:25:54+08:00",
+    "files": 588,
+    "bytes": 604931130,
+    "removed": [
+      "output/model-connections-20261103",
+      ".pytest_cache"
+    ],
+    "verification": "All files matched SHA256 before removal; canonical targets were inside the workspace and contained no reparse points. Includes both full Python runs, exact 47-node baseline comparison, frontend/lint/docs/build receipts, bundled real SPA screenshots, isolated synthetic-key profile and headless browser profile. UI exercised local authenticated discovery, selected-model persistence, single-click switch and restart; no external generation or Electron-window/VI verification. Final exe and static receipt remain in dist; output empty and no source caches or temporary scripts."
+  },
+  "provider_fixes_20261103": {
+    "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/provider-fixes",
+    "manifest_sha256": "8f895d886e673054a4326f972a05ee228a892dc325dc697015d4f9b073cd576e",
+    "cleanup_time": "2026-11-03T10:45:00+08:00",
+    "files": 327,
+    "bytes": 592656835,
+    "removed": [
+      "output/provider-fixes-20261103",
+      ".pytest_cache"
+    ],
+    "verification": "All source and backup files matched SHA256 before removal; canonical targets were in workspace, no reparse points. Includes full regression, exact 47-node comparison, build and document logs, first verifier failure, final 24-request bundled API smoke and isolated synthetic-key profiles. Final exe and static receipt remain in dist; output empty, no source Python caches or temporary scripts."
+  },
+  "ui_fixes_20261103": {
+    "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/ui-fixes",
+    "manifest_sha256": "91b1bf37f6a0eff0767dd9d2e58877cf65b365b49fe87e728574cde5908dca12",
+    "files": 319,
+    "bytes": 592520755,
+    "removed": [
+      "output/ui-fixes-20261103",
+      ".pytest_cache"
+    ],
+    "verification": "All source and backup files matched SHA256 before removal; no reparse targets. Includes full regression log, exact baseline failure comparison, build receipts and isolated backend API receipt/profile. Final exe and static receipt remain in dist."
+  },
+  "cleanup_20261103": {
+    "rebuild_cleanup": {
+      "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/rebuild",
+      "manifest_sha256": "29aaaa9ba8095b26220e82ebc6d8baaeece233cd322b15326be4601366b22ae9",
+      "files": 864,
+      "bytes": 776692971,
+      "removed": [
+        "output/build-dependency-cache",
+        "output/desktop-rebuild-20261103",
+        "output/rebuild-checks-20261103",
+        ".pytest_cache"
+      ],
+      "verification": "All source and backup files matched SHA256 before removal. Logs, test failures, API receipts and temporary profiles remain in the external backup; current exe and receipt remain in dist."
+    },
+    "source_cache_cleanup": {
+      "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/source-caches",
+      "manifest_sha256": "ea22a365d5c1b194ef945821500fda3c88218d969683cb43623a93df6adac047",
+      "directories": 26,
+      "files": 140,
+      "bytes": 798298
+    },
+    "archive_root": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0",
+    "manifest": {
+      "path": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\manifest.json",
+      "sha256": "9441a654702547fd4d9e648f27ed2761c0ce68f553e4b5b05d55a3bef428348a"
+    },
+    "removed": [
+      "output/desktop_agent",
+      "output/reentrancy_audit",
+      "output/reentrancy_audit_build",
+      "output/reentrancy_audit_hil_next",
+      "output/reentrancy_audit_live_smoke",
+      "build"
+    ],
+    "files": 1737,
+    "bytes": 90404572,
+    "verification": "All source and backup files matched SHA256 before removal; no reparse targets. Current skills and all 30 maintained scripts retained."
+  },
   "purpose": "唯一恢复目录；完整旧清单外置，当前状态见现状计划而非历史计数",
   "archive_root": "C:\\Users\\17193\\AppData\\Local\\Temp\\lvtoc-final-archive-b1caf455aa124a3386cf689313636611",
   "full_previous_index": {
@@ -871,5 +944,73 @@
     "status": "launch_rejected_not_executed; UI still unverified",
     "removal_status": "removed_after_verified_backup",
     "output_state": "empty_root"
+  },
+  "parse_retry_20261103": {
+    "time": "2026-11-03T14:15:53.1629364+08:00",
+    "manifest": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\parse-retry\\manifest.json",
+    "manifest_sha256": "65b5b28332c64969510ac0efc01d79cedd5495ad6a1f071413b3e37914f087c1",
+    "files": 854,
+    "bytes": 1186008331,
+    "targets": 38,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "empty_root",
+    "verification": "Final Python 6289 passed, 44 failed, 29 skipped, 3 GUI errors; same 47 baseline nodes. Broker 15 passed. Isolated bundled backend resources/auth/shutdown passed.",
+    "scope": "Synthetic retry/owner regressions, two builds and isolated API smoke; no real user VI edits or generation.",
+    "published_sha256": "cb7355014479d31848dce2cab484f7b353eb118191e7dcb0a1f5b1b3112efc51"
+  },
+  "memory_refresh_20261103": {
+    "time": "2026-11-03T14:52:18.9203700+08:00",
+    "manifest": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\memory-refresh\\manifest.json",
+    "manifest_sha256": "a3aa06532fdfdc4046d924e378c1b6900864e57873bc5fbeb7473499a6af1a4f",
+    "files": 552,
+    "bytes": 594291274,
+    "targets": 38,
+    "removal_status": "removed_after_verified_backup",
+    "output_state": "only_2040_analysis_deliverables",
+    "verification": "Final Python 6311 passed, 44 failed, 29 skipped, 3 GUI errors; unchanged 47 baseline nodes. New 22 regressions. Real main refresh reads passed. Isolated bundled clear/restart/resources/auth/shutdown passed.",
+    "scope": "Explicit user-authorized VI reads; one dependency error text and one COM timeout, pending owner retained at close, ten remaining reads skipped; no process termination or source saves.",
+    "published_sha256": "0a06084783bd249e1a84842e368dd75956720d964260a85c61b92ebcd062e7e2",
+    "retained_deliverables": "output/2040-IP-Mapping-20261103"
+  },
+  "generated_caches_20261103": {
+    "time": "2026-11-03T15:03:57.0447649+08:00",
+    "manifest": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\generated-caches\\manifest.json",
+    "manifest_sha256": "0fa037ddabd48128223fad8bd41f66e041061d12b54d451986e734ddbee3ed3b",
+    "files": 493,
+    "bytes": 30058712,
+    "targets": 6,
+    "removal_status": "removed_after_verified_backup",
+    "retained_files_verified": 7,
+    "scope": "Generated frontend outputs, font/Vite caches, Electron Builder tool cache and local Wrangler CacheObject cache only; installed packages, deploy config, runtime assets, executable and analysis deliverables retained.",
+    "verification": "Every removed file copied and SHA256 verified; retained executable, receipt and five report files hashes unchanged. No source changes or tests rerun."
+  },
+  "architecture_docs_20261103": {
+    "time": "2026-11-03T15:22:20+08:00",
+    "manifest": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\architecture-docs\\manifest.json",
+    "manifest_sha256": "9b8b990124048e5f5dbf55cf94802e6db500b6d4d2a0fa7ee27642f614d1beef",
+    "original_files": 2,
+    "before_bytes": 111457,
+    "after_bytes": 29239,
+    "reduction_percent": 73.8,
+    "mermaid_diagrams": 6,
+    "status": "rewritten_as_current_architecture",
+    "scope": "Two current architecture guides before removal of duplicated historical implementation/verification narratives; original documents copied and SHA256 verified. No source or runtime changes."
+  },
+  "docs_policy_cleanup_20261103": {
+    "time": "2026-11-03T15:50:33+08:00",
+    "manifest": "C:\\Users\\hao.lei\\AppData\\Local\\Temp\\lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0\\docs-policy-cleanup\\manifest.json",
+    "manifest_sha256": "eeb3c2f0dccc771ff37ac16581dfc85f297c7db880ced03f049264fe08ed82af",
+    "files_backed_up": 37,
+    "retired_paths": [
+      "docs/项目架构文档/架构优化W2可执行详细设计.md",
+      "docs/项目架构文档/项目架构级审计与升级方案.md"
+    ],
+    "retired_bytes": 171090,
+    "status": "retired_after_verified_backup",
+    "scope": "Retired two superseded architecture proposals; retained current guides, concise status plan, formal designs/research/patents/frozen evidence. Updated project documentation workflow and native/portable skills.",
+    "completed_at": "2026-11-03T15:55:02+08:00",
+    "retained_docs_files": 30,
+    "verification": "Inventory matches; same pre-existing link/history/evidence errors. Four skill YAML/mirror/invocation checks and 32 references passed. Old changelog author records retained plus one new batch; frozen evidence and patent files unchanged.",
+    "skill_validator_limit": "Bundled Python quick_validate unavailable: PyYAML missing. Used existing js-yaml for actual frontmatter parsing; no dependency installed."
   }
 }

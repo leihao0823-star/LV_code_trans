@@ -20,6 +20,12 @@ const dictionary = (check: Check): Check => (value) => record(value) && Object.v
 const shape = (fields: Record<string, Check>): Check => (value) => record(value) &&
   Object.entries(fields).every(([key, check]) => check(value[key]));
 const strings = array(string);
+const storagePolicy = shape(Object.fromEntries([
+  "cache_max_bytes", "cache_max_files", "cache_max_units", "cache_ttl_seconds", "workspace_max_bytes",
+  "workspace_max_files", "active_max_bytes", "active_max_units", "orphan_grace_seconds", "sweep_max_units", "sweep_max_seconds", "sweep_max_files",
+].map((key) => [key, positive])));
+const storageGroup = shape({ units: isSequence, bytes: isSequence, files: isSequence });
+const storageGroups = shape(Object.fromEntries(["active", "cache", "retained", "orphan", "deleting"].map((key) => [key, storageGroup])));
 const stageChoiceShape = shape({ ticket: string, stage: literal("semantic", "codegen", "review"), recipe: string,
   status: literal("waiting", "queued", "executing", "recovered", "rejected", "expired", "cancelled", "unavailable"),
   can_submit: boolean, reason: string, effects_applied: boolean, published: literal(false) });
@@ -35,7 +41,7 @@ const permission = literal("ask", "auto", "full");
 const status = literal("preparing", "queued", "running", "awaiting_approval", "canceling", "canceled", "completed", "failed", "interrupted");
 const protocol = literal("openai", "anthropic");
 const effort = literal("off", "low", "medium", "high", "xhigh", "max");
-const provider = literal("GLM", "GPT", "DeepSeek");
+const provider = literal("GLM", "GPT", "DeepSeek", "Custom");
 
 function decoder<T>(check: Check, normalize: (value: unknown) => unknown = (value) => value): ResponseDecoder<T> {
   return { decode(value) {
@@ -90,7 +96,8 @@ const submission: Check = (value) => {
     user["request_id"] === value["request_id"] && user["role"] === "user");
 };
 const artifact = shape({ artifact_id: string, request_id: string, target: string, kind: string,
-  display_name: string, revision: isSequence, updated_at: string });
+  display_name: string, revision: isSequence, updated_at: string,
+  storage_state: optional(literal("legacy", "active", "cache", "retained", "orphan", "expired")) });
 const preview = shape({ artifact_id: string, display_name: string, text: string, truncated: boolean,
   size_bytes: isSequence, revision: isSequence });
 const diagnosticId: Check = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -181,6 +188,7 @@ const agentFields = shape({ supplemental_prompt: string, enabled_skill_ids: stri
   max_tool_calls: positive, context_budget_chars: positive });
 const conversionFields = shape({ provider: maybeString, model: maybeString, base_url: maybeString, protocol: maybeString });
 const settingsShape = shape({ scope: literal("chat", "agent", "conversion"), revision: isSequence, fields: record,
+  provider_profiles: optional(nullable(dictionary(chatFields))),
   catalog: nullable(catalog), capabilities: shape({ secret_write: boolean }),
   provenance: array(shape({ field: string, source: literal("default", "db", "env"), name: string, set: boolean })), has_secret: boolean });
 const settings: Check = (value) => record(value) && settingsShape(value) &&
@@ -217,6 +225,18 @@ function normalizeRun(value: unknown): unknown {
 }
 
 export const responses = {
+  storage: decoder<Api.StorageSnapshotDto>(shape({ revision: positive, policy: storagePolicy, groups: storageGroups, cleanup_failed: boolean })),
+  storageCleanup: decoder<Api.StorageCleanupDto>(shape({ freed_bytes: isSequence, freed_files: isSequence,
+    removed_units: isSequence, skipped_units: isSequence, failed_units: isSequence, pending: boolean })),
+  connections: decoder<Api.ChatConnectionsDto>(shape({ revision: isSequence, chat_revision: isSequence,
+    active_connection_id: string, active_model: string, secret_write: boolean,
+    items: array(shape({ id: string, name: string, base_url: string, protocol,
+      reasoning_effort: effort, thinking_enabled: boolean, has_secret: boolean, models: array(model) })) })),
+  projects: decoder<{ items: Api.WorkspaceProjectDto[] }>(shape({ items: array(shape({ id: string, name: string, folder: string, conversation_ids: strings })) })),
+  project: decoder<Api.WorkspaceProjectDto>(shape({ id: string, name: string, folder: string, conversation_ids: strings })),
+  projectFolder: decoder<Api.ProjectFolderDto>(shape({ selection_id: string, display_name: string })),
+  projectConversation: decoder<Api.ProjectConversationDto>(shape({ conversation: summary, attachment: shape(pickerFields) })),
+  discarded: decoder<{ discarded: boolean }>(shape({ discarded: boolean })),
   exchange: decoder<Api.ExchangeResponse>(shape({ ...versions, token: string, launch_session: string })),
   capabilities: decoder<Api.CapabilitiesResponse>(shape({ ...versions, features: dictionary(boolean) })),
   conversation: decoder<Api.ConversationDetailDto>(detail, normalizeSummary),

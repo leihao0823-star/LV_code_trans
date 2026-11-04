@@ -345,6 +345,7 @@ class ComExtractionBroker(ResourceOwner):
 
     def _worker(self) -> None:
         client: Any | None = None
+        invalid_event = _STOP
         try:
             try:
                 client = self._client_factory()
@@ -364,7 +365,26 @@ class ComExtractionBroker(ResourceOwner):
                     if item is _STOP:
                         return
                     assert isinstance(item, _BrokerRequest)
+                    if (not bool(getattr(client, "session_valid", True)) and
+                            item.cancel_event is not invalid_event and
+                            not item.future.cancelled() and not _event_is_set(item.cancel_event)):
+                        try:
+                            replacement = self._renew_released_client(client)
+                            if replacement is not client:
+                                invalid_event = _STOP
+                            client = replacement
+                        except BaseException as exc:
+                            invalid_event = item.cancel_event
+                            if not item.future.done():
+                                item.future.set_exception(exc)
+                            with self._lock:
+                                self._failed += 1
+                            continue
                     self._execute(client, item)
+                    if not bool(getattr(client, "session_valid", True)) and invalid_event is _STOP:
+                        invalid_event = item.cancel_event
+                    elif bool(getattr(client, "session_valid", True)):
+                        invalid_event = _STOP
                 finally:
                     self._queue.task_done()
         finally:
@@ -386,6 +406,27 @@ class ComExtractionBroker(ResourceOwner):
                         self._unobserved_clients.append(client)
                     self._active_cancel_event = None
                     self._active = 0
+
+    def _renew_released_client(self, client: Any) -> Any:
+        """A new request may bind anew only after the invalid STA is fully gone."""
+        observer = getattr(client, "resource_observation", None)
+        if not callable(observer):
+            return client
+        state = observer()
+        if not state.released or state.pending:
+            return client
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        state = observer()
+        if not state.released or state.pending:
+            return client
+        with self._lock:
+            if self._closed:
+                return client
+            replacement = self._client_factory()
+            self._client = replacement
+        return replacement
 
     def _execute(self, client: Any, request: _BrokerRequest) -> None:
         if _event_is_set(request.cancel_event):

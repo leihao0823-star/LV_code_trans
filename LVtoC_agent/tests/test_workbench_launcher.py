@@ -1245,7 +1245,7 @@ def test_partial_open_preserves_original_error_when_cleanup_fails(tmp_path, monk
 
 @pytest.mark.parametrize("broken", [
     None, "service", "picker", "hub", "http", "scheduler", "broker",
-    "service-close", "store", "native",
+    "storage", "service-close", "store", "native",
 ])
 def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, broken):
     events = []
@@ -1273,6 +1273,8 @@ def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, brok
         launcher.service.close()
         launcher.scheduler.close(wait=True)
         launcher.com_broker.close(wait=True)
+        launcher.storage.close()
+        launcher.storage = SimpleNamespace(close=action("storage"))
         launcher.service = SimpleNamespace(
             shutdown=action("service"), picker=SimpleNamespace(close=action("picker")),
             _hub=SimpleNamespace(close_all=action("hub")), close=action("service-close"),
@@ -1287,7 +1289,8 @@ def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, brok
     original_release = SingleInstanceLock.release
 
     def release(lock):
-        events.append("lock")
+        if lock.path.name == "workbench.lock":
+            events.append("lock")
         return original_release(lock)
 
     monkeypatch.setattr(launcher, "_serve", serve)
@@ -1296,7 +1299,7 @@ def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, brok
     assert code == (launcher_mod.EXIT_ERROR if broken else launcher_mod.EXIT_OK)
     assert events == [
         "service", "picker", "hub", "http", "scheduler", "broker",
-        "service-close", "store", "native", "lock",
+        "storage", "service-close", "store", "native", "lock",
     ]
 
 

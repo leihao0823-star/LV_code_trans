@@ -15,6 +15,7 @@ from typing import Any
 
 from ..ir.type_codec import type_from_dict, type_from_dtype, type_to_dict
 from ..ir.types import LvType
+from ..common.output import write_output_text
 
 
 _PUBLICATION_CANDIDATES = {}
@@ -472,10 +473,10 @@ class SDKLibrary:
         _publication_write_root(self, sdk_dir)
         sdk_dir = Path(sdk_dir)
         sdk_dir.mkdir(parents=True, exist_ok=True)
-        (sdk_dir / "__init__.py").write_text('"""Shared SDK for converted LabVIEW VIs."""\n', encoding="utf-8")
-        (sdk_dir / "enums.py").write_text(self.export_enums_py() or "pass\n", encoding="utf-8")
-        (sdk_dir / "dataclasses.py").write_text(self.export_clusters_py() or "pass\n", encoding="utf-8")
-        (sdk_dir / "helpers.py").write_text(self.export_helpers_py() or "pass\n", encoding="utf-8")
+        write_output_text(sdk_dir / "__init__.py", '"""Shared SDK for converted LabVIEW VIs."""\n', encoding="utf-8")
+        write_output_text(sdk_dir / "enums.py", self.export_enums_py() or "pass\n", encoding="utf-8")
+        write_output_text(sdk_dir / "dataclasses.py", self.export_clusters_py() or "pass\n", encoding="utf-8")
+        write_output_text(sdk_dir / "helpers.py", self.export_helpers_py() or "pass\n", encoding="utf-8")
         return sdk_dir
 
     def write_python_bundle(self, output_root: str | Path, *, publication_service=None) -> Path:
@@ -494,15 +495,15 @@ class SDKLibrary:
         _publication_write_root(self, directory)
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
-        (root / "subvi_signatures.json").write_text(
+        write_output_text(root / "subvi_signatures.json",
             json.dumps({k: asdict(v) for k, v in self.subvi_signatures.items()}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        (root / "enums.json").write_text(json.dumps(self.enums, ensure_ascii=False, indent=2), encoding="utf-8")
-        (root / "clusters.json").write_text(json.dumps(self.clusters, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_output_text(root / "enums.json", json.dumps(self.enums, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_output_text(root / "clusters.json", json.dumps(self.clusters, ensure_ascii=False, indent=2), encoding="utf-8")
         if self.helper_functions:
             lines = [self.helper_functions[k] for k in sorted(self.helper_functions)]
-            (root / "helper_functions.py").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+            write_output_text(root / "helper_functions.py", "\n\n".join(lines) + "\n", encoding="utf-8")
         conv = root / "converted_functions"
         conv.mkdir(exist_ok=True)
         code_dir = root / "converted_python"
@@ -518,11 +519,11 @@ class SDKLibrary:
                 i += 1
             used.add(stem)
             index[stem] = k
-            (conv / f"{stem}.json").write_text(json.dumps(ir, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_output_text(conv / f"{stem}.json", json.dumps(ir, ensure_ascii=False, indent=2), encoding="utf-8")
             code = self.converted_python.get(k)
             if code is not None:
-                (code_dir / f"{stem}.py").write_text(code, encoding="utf-8")
-        (conv / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+                write_output_text(code_dir / f"{stem}.py", code, encoding="utf-8")
+        write_output_text(conv / "index.json", json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
     def load(cls, directory: str | Path) -> "SDKLibrary":
@@ -641,6 +642,7 @@ class SDKLibrary:
 
 
 from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
 
 _PRODUCER_RECORDS_NATIVE = _capture_producer_records({
     "__name__": __name__,

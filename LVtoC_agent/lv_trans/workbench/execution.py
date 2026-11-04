@@ -152,6 +152,7 @@ class _ActiveRun:
     artifact_keys: Dict[Tuple[Any, ...], str] = field(default_factory=dict)
     dropped_events: int = 0
     publication_close_requested: bool = False
+    storage_activity: Any = None
 
     @property
     def request_id(self) -> str:
@@ -226,6 +227,7 @@ class ExecutionEngine:
         client_factory: Callable[[], Any],
         registry_factory: Callable[[], Any],
         artifacts: Optional[Any] = None,
+        storage: Optional[Any] = None,
         publication_factory: Optional[Callable[[ToolExecutionContext], Any]] = None,
         text_policy: Optional[TextBatchPolicy] = None,
         hooks_factory: Optional[Callable[[threading.Event], CancelHooks]] = None,
@@ -240,6 +242,7 @@ class ExecutionEngine:
         self._client_factory = client_factory
         self._registry_factory = registry_factory
         self._artifacts = artifacts
+        self._storage = storage
         self._publication_factory = publication_factory
         self._text_policy = text_policy or TextBatchPolicy()
         self._hooks_factory = hooks_factory
@@ -317,6 +320,8 @@ class ExecutionEngine:
                 return current
             self._handles[request_id] = handle
         try:
+            if self._storage is not None:
+                handle.storage_activity = self._storage.begin_activity()
             hooks_source = hooks_factory or self._hooks_factory
             hooks = hooks_source(stop_event) if hooks_source else CancelHooks()
             execution.request_cancel = hooks.request
@@ -368,6 +373,7 @@ class ExecutionEngine:
             with self._lock:
                 if stop_event.is_set():
                     self._close_client(execution.client)
+                    self._finish_storage(handle)
                     current = self._runs.get_run(request_id)
                     self._finalize_without_worker(current)
                     self._handles.pop(request_id, None)
@@ -379,6 +385,7 @@ class ExecutionEngine:
                     self._artifacts._event_owned_requests.add(request_id)
         except Exception as error:
             stop_event.set()
+            self._finish_storage(handle)
             if execution.publication_service is not None:
                 execution.publication_failures.append(error)
             try:
@@ -390,7 +397,10 @@ class ExecutionEngine:
             raise WorkbenchError(WorkbenchErrorCode.internal, "请求初始化失败，请检查本地诊断") from error
         with self._lock:
             if self._closed:
-                self._fail_silent(handle, "工作台关闭")
+                try:
+                    self._fail_silent(handle, "工作台关闭")
+                finally:
+                    self._finish_storage(handle)
                 raise WorkbenchError(
                     WorkbenchErrorCode.workbench_closing, "工作台正在关闭，拒绝新请求"
                 )
@@ -408,7 +418,10 @@ class ExecutionEngine:
         except Exception as error:
             with self._lock:
                 self._handles.pop(request_id, None)
-            self._fail_silent(handle, "请求未能入队")
+            try:
+                self._fail_silent(handle, "请求未能入队")
+            finally:
+                self._finish_storage(handle)
             raise WorkbenchError(
                 WorkbenchErrorCode.internal,
                 "请求未能入队",
@@ -757,6 +770,9 @@ class ExecutionEngine:
                                 "proof": artifact.proof,
                             },
                         )
+                        retainer = getattr(handle.execution.tool_registry, "retain_registered_artifact", None)
+                        if artifact.kind == "code" and getattr(self._artifacts, "storage", None) is not None and callable(retainer):
+                            retainer(registered)
                     except (WorkbenchError, OSError, RuntimeError, ValueError):
                         # No backend exception/path/source text escapes to events.
                         status = "failed"
@@ -1253,6 +1269,7 @@ class ExecutionEngine:
         return handle.execution if handle is not None else None
 
     def _on_future_done(self, handle: _ActiveRun, future: Any) -> None:
+        self._finish_storage(handle)
         seal_failure = None
         if handle.execution.execution_context is not None:
             try:
@@ -1289,6 +1306,22 @@ class ExecutionEngine:
             if seal_failure is None:
                 self._append_terminal_quiet(handle, RunStatus.failed, "请求执行失败，请检查本地诊断")
             self._approvals.resolve_for_request(handle.request_id, "worker_error")
+
+    @staticmethod
+    def _finish_storage(handle: _ActiveRun) -> None:
+        finalizer = getattr(handle.execution.tool_registry, "finish_storage", None)
+        if callable(finalizer):
+            try:
+                finalizer()
+            except Exception as error:
+                # Keep an uncertain owner protected; do not turn failed cleanup
+                # into a new business success or discard the original exception.
+                handle.execution.publication_failures.append(error)
+        if handle.storage_activity is not None:
+            def released() -> bool:
+                resources = handle.execution.execution_context.owner_resources.observation()
+                return resources.active == 0 and resources.pending == 0 and resources.unsupported == 0
+            handle.storage_activity.finish(released=released)
 
     def _finalize_prestart_cancel(self, handle: _ActiveRun) -> None:
         record = self._runs.get_run(handle.request_id)

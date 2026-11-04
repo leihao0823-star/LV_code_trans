@@ -8,6 +8,8 @@ from pathlib import Path
 
 from ..graph.discovery import ViIndex
 
+from ..common.output import write_output_text
+
 
 _FEATURE_PATTERNS = {
     "cluster": r"cluster|bundle|unbundle",
@@ -54,4 +56,4 @@ def write_capability_report(
 ) -> None:
     report = scan_capabilities(pseudo_by_path, subvi_by_path)
     report["vi_count"] = len(index.by_path)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_output_text(path, json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

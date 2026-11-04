@@ -95,6 +95,7 @@ class ApiHarness:
     def __init__(
         self, db_path, *, peer=("127.0.0.1", 51000), assets_root=None,
         exchange_immediately=True,
+        storage=None,
     ):
         self.scheduler = FakeScheduler()
         self.service = WorkbenchService.open(
@@ -103,6 +104,7 @@ class ApiHarness:
             client_factory=lambda: ScriptedClient(),
             registry_factory=lambda: object(),
             scheduler_factory=lambda: self.scheduler,
+            storage=storage,
         )
         self.auth = BootstrapAuth(launch_session="sess-api")
 

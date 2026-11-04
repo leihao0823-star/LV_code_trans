@@ -15,6 +15,8 @@ from ..output_layout import sdk_output_dir, vi_modules_dir
 from ..sdk import SDKLibrary
 from .validate import exec_python_file, validate_python_file
 
+from ..common.output import write_output_text
+
 
 @dataclass
 class IntegrationReport:
@@ -131,7 +133,7 @@ def write_integration_report(output_dir: Path, report: IntegrationReport) -> Pat
 
     ensure_reports_dir(output_dir)
     path = output_dir / "reports" / "integration.json"
-    path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    write_output_text(path, json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 

@@ -22,6 +22,8 @@ from ..composition.conversion import compose_conversion
 from ..contracts.targets import TargetLanguage
 from .behavior import run_behavior_cases
 
+from ..common.output import write_output_text
+
 DEFAULT_EXAMPLES_ROOT = Path(
     os.environ.get(
         "LV_EXAMPLES_ROOT",
@@ -176,7 +178,7 @@ def select_samples(
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    write_output_text(path,
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8",
     )

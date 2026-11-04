@@ -133,6 +133,7 @@ class WorkbenchLauncher:
         self._picker_runtime: Any = None
         self._socket: Optional[socket.socket] = None
         self._cleanup_failed = False
+        self.storage = None
 
     # -- 启动 ---------------------------------------------------------------
 
@@ -223,6 +224,9 @@ class WorkbenchLauncher:
             self.com_broker = ComExtractionBroker()
             self.scheduler = DesktopRequestScheduler(max_concurrent=3)
             self.secret_store = DpapiSecretStore(self.data_dir)
+            from .storage import ManagedStorage, default_storage_root
+            self.storage = ManagedStorage(default_storage_root(
+                self.data_dir, isolated=self._data_dir_override is not None))
             # 工厂闭包只在 open 完成后的首次 run 取用 service。
             cell: dict = {}
 
@@ -243,11 +247,13 @@ class WorkbenchLauncher:
                     com_broker=self.com_broker,
                     conversations_reader=conversations_reader,
                     output_root=self.data_dir / "artifacts",
+                    storage=self.storage,
                 ),
                 scheduler_factory=lambda: self.scheduler,
                 hooks_factory=make_hooks_factory(self.com_broker),
                 dialog_runner=dialog_runner,
                 secret_store=self.secret_store,
+                storage=self.storage,
             )
             cell["service"] = self.service
             stage = "本地 HTTP 服务启动/运行（请检查 desktop-web 依赖与回环网络）"
@@ -454,6 +460,8 @@ class WorkbenchLauncher:
             cleanup("COM broker", lambda: self.com_broker.close(
                 wait=True, cancel_pending=True
             ))
+        if self.storage is not None:
+            cleanup("managed storage", self.storage.close)
         if self.service is not None:
             cleanup("service store", self.service.close)
             # close 可能在 shutdown 失败后未到达 store.close。

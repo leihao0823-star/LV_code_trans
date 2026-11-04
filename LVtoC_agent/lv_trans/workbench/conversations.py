@@ -64,11 +64,16 @@ class ConversationRepository:
 
     # -- create / read -----------------------------------------------------
 
-    def create(self, title: str = "新对话") -> ConversationSummary:
+    def create(self, title: str = "新对话", *, project_id: Optional[str] = None) -> ConversationSummary:
         now = utc_now_iso()
         conversation_id = new_id()
 
         def _op(connection: sqlite3.Connection) -> ConversationSummary:
+            if project_id is not None and connection.execute(
+                "SELECT 1 FROM settings_metadata WHERE scope = ?",
+                ("workspace-project:" + project_id,),
+            ).fetchone() is None:
+                raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "项目不存在")
             connection.execute(
                 "INSERT INTO conversations (id, title, created_at, updated_at,"
                 " revision) VALUES (?, ?, ?, ?, 1)",
@@ -86,7 +91,7 @@ class ConversationRepository:
                     "ask",
                     _dump_json([]),
                     _dump_json([]),
-                    _dump_json({}),
+                    _dump_json({"workspace_project_id": project_id} if project_id is not None else {}),
                 ),
             )
             return ConversationSummary(

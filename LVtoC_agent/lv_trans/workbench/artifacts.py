@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -127,6 +128,7 @@ class ArtifactRecord:
             "display_name": PurePath(self.canonical_path).name,
             "revision": self.revision,
             "updated_at": self.updated_at,
+            "storage_state": self.manifest.get("_storage_state", "legacy"),
         }
 
 
@@ -154,12 +156,13 @@ class ArtifactPreview:
 class ArtifactService:
     """注册 + 重验的产物服务；存储走 D1 artifacts 表（schema v1）。"""
 
-    def __init__(self, store: Any, *, publication_requests=None, diagnostic_history=()) -> None:
+    def __init__(self, store: Any, *, publication_requests=None, diagnostic_history=(), storage=None) -> None:
         from ..delivery.diagnostic_history import DiagnosticHistoryBinding
         if (type(diagnostic_history) is not tuple or
                 any(type(item) is not DiagnosticHistoryBinding for item in diagnostic_history)):
             raise TypeError('Explicit diagnostic history bindings required')
         self._store = store
+        self.storage = storage
         self.publication_requests = publication_requests
         self._diagnostic_history = {(item.conversation_id, item.request_id): item
                                     for item in diagnostic_history}
@@ -258,6 +261,11 @@ class ArtifactService:
                 "该类型的产物扩展名不在允许集合内",
                 details={"suffix": resolved.suffix.lower()},
             )
+        extra = {key: value for key, value in extra.items() if key not in ("storage_unit", "_storage_state")}
+        if self.storage is not None:
+            unit_id = self.storage.artifact_binding(resolved, request_id)
+            if unit_id is not None:
+                extra["storage_unit"] = unit_id
         fingerprint = _sha256_file(resolved)
         record = ArtifactRecord(
             artifact_id=new_id(),
@@ -376,6 +384,33 @@ class ArtifactService:
     def preview(
         self, artifact_id: str, *, max_bytes: int = MAX_ARTIFACT_PREVIEW_BYTES, request_id=None
     ) -> ArtifactPreview:
+        record = self.get(artifact_id) if request_id is None else self.get(artifact_id, request_id=request_id)
+        with self._storage_lease(record):
+            return self._preview(artifact_id, max_bytes=max_bytes, request_id=request_id)
+
+    def _storage_lease(self, record: ArtifactRecord):
+        unit_id = record.manifest.get("storage_unit")
+        if unit_id is None or self.storage is None:
+            return nullcontext()
+        if self.storage.unit_for_path(Path(record.canonical_path)) != unit_id:
+            raise WorkbenchError(WorkbenchErrorCode.artifact_changed, "产物存储绑定已改变")
+        return self.storage.lease(unit_id)
+
+    def set_retained(self, record: ArtifactRecord, *, retained: bool) -> None:
+        if self.storage is None:
+            return
+        with self._storage_lease(record):
+            unit_id = self.storage.artifact_binding(Path(record.canonical_path), record.request_id)
+            if unit_id is None:
+                return
+            if retained:
+                self.storage.retain(unit_id)
+            else:
+                self.storage.release(unit_id)
+
+    def _preview(
+        self, artifact_id: str, *, max_bytes: int = MAX_ARTIFACT_PREVIEW_BYTES, request_id=None
+    ) -> ArtifactPreview:
         """Return a bounded prefix from the same bytes checked by the full hash."""
 
         service = self._publication_for_artifact(artifact_id, request_id)
@@ -418,6 +453,11 @@ class ArtifactService:
         )
 
     def reveal(self, artifact_id: str, adapter: Callable[[str], None], *, request_id=None) -> str:
+        record = self.get(artifact_id) if request_id is None else self.get(artifact_id, request_id=request_id)
+        with self._storage_lease(record):
+            return self._reveal(artifact_id, adapter, request_id=request_id)
+
+    def _reveal(self, artifact_id: str, adapter: Callable[[str], None], *, request_id=None) -> str:
         """打开所在目录：只指向已重验产物的父目录，经固定 adapter 调用。
 
         adapter 由装配方注入（D5 native 实现）；本服务不构造 shell 命令
@@ -475,15 +515,17 @@ class ArtifactService:
                 details={"artifact_id": record.artifact_id},
             )
 
-    @staticmethod
-    def _row_to_record(row: Sequence[Any]) -> ArtifactRecord:
+    def _row_to_record(self, row: Sequence[Any]) -> ArtifactRecord:
+        manifest = dict(json.loads(row[5]))
+        if self.storage is not None and "storage_unit" in manifest:
+            manifest["_storage_state"] = self.storage.state(manifest["storage_unit"])
         return ArtifactRecord(
             artifact_id=str(row[0]),
             request_id=str(row[1]),
             target=str(row[2]),
             kind=str(row[3]),
             canonical_path=str(row[4]),
-            manifest=dict(json.loads(row[5])),
+            manifest=manifest,
             evidence=dict(json.loads(row[6])),
             revision=int(row[7]),
             created_at=str(row[8]),

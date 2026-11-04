@@ -7,7 +7,7 @@ import { composerController, useComposerStore } from "../../src/features/compose
 import { MarkdownMessage } from "../../src/features/transcript/MarkdownMessage";
 import { api } from "../../src/transport/client";
 import { ApiError } from "../../src/transport/http";
-import type { ConversationDetailDto, SettingsUpdateRequest } from "../../src/contracts/api";
+import type { ConversationDetailDto, ChatConnectionsDto, ConnectionSelectRequest } from "../../src/contracts/api";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { ModelControls } from "../../src/features/composer/ModelControls";
@@ -15,7 +15,7 @@ import { Composer } from "../../src/features/composer/Composer";
 import { Sidebar } from "../../src/features/sidebar/Sidebar";
 import { ActiveTail, Transcript } from "../../src/features/transcript/Transcript";
 import { initialProjection, useRunsStore } from "../../src/stores/runs";
-import { API, chatSnapshot, server, settingsHandlers } from "./msw";
+import { API, connectionsSnapshot, server, settingsHandlers } from "./msw";
 
 const conversation: ConversationDetailDto = { id: "conv-1", title: "会话一", created_at: "", updated_at: "", revision: 3,
   deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask", active_run: null, has_pending_approval: false };
@@ -32,154 +32,92 @@ beforeEach(() => {
   useRunsStore.setState({ tails: {}, activeByConversation: {} });
 });
 
-it("loads remote models automatically and saves effort/model through CAS", async () => {
+it("selects a saved model with one click, without discovery or reasoning controls", async () => {
+  const discovery = vi.spyOn(api, "discoverConnection");
   const client = mount(<ModelControls busy={false} onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  const effort = await screen.findByLabelText("对话推理强度");
-  fireEvent.change(effort, { target: { value: "0" } });
-  expect(effort).toHaveValue("0");
-  expect(effort).toHaveAttribute("aria-valuetext", "low");
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-  await waitFor(() => expect(client.getQueryData<{ fields: { reasoning_effort: string } }>(["settings", "chat"])?.fields.reasoning_effort).toBe("low"));
-  const model = await screen.findByRole("radio", { name: /A Basic/ });
-  fireEvent.click(model);
-  expect(screen.getByRole("radio", { name: /A Basic/ })).toHaveAttribute("aria-checked", "true");
-  expect(effort).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-  await waitFor(() => expect(client.getQueryData<{ fields: { model: string } }>(["settings", "chat"])?.fields.model).toBe("a-basic"));
-  const data = client.getQueryData<{ fields: Record<string, unknown> }>(["settings", "chat"]);
-  expect(data?.fields["reasoning_effort"]).toBe("off");
-  expect(data?.fields["thinking_enabled"]).toBe(false);
+  fireEvent.click(await screen.findByRole("radio", { name: /A Basic/ }));
+  await waitFor(() => expect(client.getQueryData<ChatConnectionsDto>(["chat-connections"])?.active_model).toBe("a-basic"));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "保存模型选择" })).not.toBeInTheDocument();
+  expect(discovery).not.toHaveBeenCalled();
 });
 
-it("retains catalog and displays discovery failure without inventing success", async () => {
-  server.use(http.get(`${API}/settings/chat/models`, () => new HttpResponse(null, { status: 503 })));
-  mount(<ModelControls busy={false} onBusy={() => undefined} />);
+it("groups saved configurations and selects a model from another endpoint", async () => {
+  const select = vi.spyOn(api, "selectConnection");
+  const client = mount(<ModelControls busy={false} onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  expect(await screen.findByText("模型拉取不可用，显示内置目录。")).toBeInTheDocument();
-  expect(screen.getByRole("radio", { name: /A Reasoner/ })).toHaveAttribute("aria-checked", "true");
+  expect(await screen.findByRole("radiogroup", { name: "Other Gateway 模型" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: /B Chat/ }));
+  await waitFor(() => expect(client.getQueryData<ChatConnectionsDto>(["chat-connections"])?.active_connection_id).toBe("connection-b"));
+  expect(select).toHaveBeenCalledWith({ id: "connection-b", model: "b-chat", expected_revision: 0, expected_chat_revision: 0 });
 });
 
-it("search preserves the current/custom model and reports unknown capability", async () => {
-  server.use(http.get(`${API}/settings/chat`, () => HttpResponse.json({ ...chatSnapshot(), fields: { ...chatSnapshot().fields, model: "custom-wire" } })));
+it("shows an arbitrary saved model ID without replacing it with a built-in model", async () => {
+  const data = connectionsSnapshot(); data.active_model = "third-party-model";
+  data.items[0]!.models = [{ ...data.items[0]!.models[0]!, wire_id: "third-party-model", display_name: "Company Assistant", capabilities_known: false }];
+  server.use(http.get(`${API}/settings/chat/connections`, () => HttpResponse.json(data)));
   mount(<ModelControls busy={false} onBusy={() => undefined} />);
-  fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  fireEvent.change(await screen.findByRole("searchbox", { name: "搜索模型" }), { target: { value: "not-found" } });
-  expect(screen.getByRole("radio", { name: /custom-wire/ })).toHaveAttribute("aria-checked", "true");
-  expect(screen.queryByRole("radio", { name: /A Basic/ })).not.toBeInTheDocument();
-  expect(screen.getByText(/模型能力未知；/)).toBeInTheDocument();
+  await screen.findByText("Company Assistant");
+  fireEvent.click(screen.getByRole("button", { name: "选择对话模型" }));
+  expect(screen.getByRole("radio", { name: /Company Assistant/ })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("third-party-model")).toBeInTheDocument();
 });
 
-it("empty service model lists preserve saved model and cannot claim known capability", async () => {
-  server.use(http.get(`${API}/settings/chat/models`, () => HttpResponse.json({ models: [], source: "remote", revision: 0, notice: "" })));
-  mount(<ModelControls busy={false} onBusy={() => undefined} />);
-  fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  expect(await screen.findByText("服务模型列表为空，保留已保存模型。")).toBeInTheDocument();
-  expect(screen.getByRole("radio", { name: /a-reasoner/ })).toHaveAttribute("aria-checked", "true");
-  expect(screen.getByText(/模型能力未知；/)).toBeInTheDocument();
-});
-
-it("active runs freeze model and policy edits but still expose their scope explanation", async () => {
-  composerController.hydrate(conversation);
-  mount(<><ModelControls busy onBusy={() => undefined} /><ModeControls conversation={conversation} busy onBusy={() => undefined} /></>);
+it("active runs disable model changes while keeping the next-turn scope visible", async () => {
+  const select = vi.spyOn(api, "selectConnection");
+  mount(<ModelControls busy onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
   expect(await screen.findByRole("radio", { name: /A Basic/ })).toBeDisabled();
-  expect(screen.getByLabelText("对话推理强度")).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "关闭聊天模型与推理" }));
-  fireEvent.click(screen.getByRole("button", { name: "Agent 模式" }));
-  expect(screen.getByRole("radio", { name: /Plan/ })).toBeDisabled();
-  expect(screen.getByRole("button", { name: /VI 访问权限 · ASK/ })).toBeDisabled();
+  expect(screen.getByText("所有会话 · 下一轮生效")).toBeInTheDocument();
+  expect(select).not.toHaveBeenCalled();
 });
 
-it("model 409 preserves selection through explicit refresh/reapply using fresh CAS", async () => {
-  let latest = chatSnapshot(); const writes: SettingsUpdateRequest[] = [];
-  server.use(http.get(`${API}/settings/chat`, () => HttpResponse.json(latest)), http.patch(`${API}/settings/chat`, async ({ request }) => {
-    const body = await request.json() as SettingsUpdateRequest; writes.push(body);
-    if (writes.length === 1) { latest = { ...latest, revision: 4 }; return HttpResponse.json({ error: { code: "stale_revision", message: "冲突", retryable: false, request_id: null } }, { status: 409 }); }
-    return HttpResponse.json({ ...latest, revision: 5, fields: { ...latest.fields, ...body.fields } });
-  }));
+it("409 keeps the saved model until explicit refresh and another user selection", async () => {
+  const data = connectionsSnapshot(); const writes: ConnectionSelectRequest[] = [];
+  server.use(http.get(`${API}/settings/chat/connections`, () => HttpResponse.json(data)),
+    http.post(`${API}/settings/chat/connections/select`, async ({ request }) => {
+      writes.push(await request.json() as ConnectionSelectRequest);
+      if (writes.length === 1) { data.revision = 1; data.chat_revision = 1; return HttpResponse.json({ error: { code: "stale_revision", message: "changed", retryable: false } }, { status: 409 }); }
+      return HttpResponse.json({ ...data, revision: 2, chat_revision: 2, active_model: "a-basic" });
+    }));
   mount(<ModelControls busy={false} onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
   fireEvent.click(await screen.findByRole("radio", { name: /A Basic/ }));
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-  await screen.findByText(/配置已变更，本地选择已保留/);
-  expect(screen.getByRole("radio", { name: /A Basic/ })).toHaveAttribute("aria-checked", "true");
-  expect(screen.getByRole("button", { name: "重新应用模型选择" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "刷新模型配置" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "重新应用模型选择" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "重新应用模型选择" }));
+  await screen.findByText(/模型配置已变更/);
+  expect(screen.getByRole("radio", { name: /A Reasoner/ })).toHaveAttribute("aria-checked", "true");
   expect(writes).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新模型配置" }));
+  await waitFor(() => expect(screen.getByRole("radio", { name: /A Basic/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole("radio", { name: /A Basic/ }));
   await waitFor(() => expect(writes).toHaveLength(2));
-  expect(writes[1]).toMatchObject({ expected_revision: 4, fields: { model: "a-basic", reasoning_effort: "off" } });
+  expect(writes[1]).toMatchObject({ expected_revision: 1, expected_chat_revision: 1 });
 });
 
-it("closing model popup does not cancel its save or release busy before acceptance", async () => {
-  let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
-  server.use(http.patch(`${API}/settings/chat`, async ({ request }) => { const body = await request.json() as SettingsUpdateRequest; await gate;
-    return HttpResponse.json({ ...chatSnapshot(), revision: 1, fields: { ...chatSnapshot().fields, ...body.fields } }); }));
+it("closing the picker keeps its save owner busy until the server accepts", async () => {
+  let release!: (value: ChatConnectionsDto) => void;
+  vi.spyOn(api, "selectConnection").mockReturnValue(new Promise((resolve) => { release = resolve; }));
   const busy = vi.fn(); const client = mount(<ModelControls busy={false} onBusy={busy} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
   fireEvent.click(await screen.findByRole("radio", { name: /A Basic/ }));
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
   await waitFor(() => expect(busy).toHaveBeenLastCalledWith(true));
-  fireEvent.click(screen.getByRole("button", { name: "关闭聊天模型与推理" }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "管理模型配置" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "关闭选择模型" }));
   expect(screen.getByRole("button", { name: "选择对话模型" })).toBeDisabled();
-  expect(busy).toHaveBeenLastCalledWith(true);
-  release(); await waitFor(() => expect(busy).toHaveBeenLastCalledWith(false));
-  expect(client.getQueryData<{ fields: { model: string } }>(["settings", "chat"])?.fields.model).toBe("a-basic");
+  await act(async () => { release({ ...connectionsSnapshot(), active_model: "a-basic", revision: 1, chat_revision: 1 }); });
+  await waitFor(() => expect(busy).toHaveBeenLastCalledWith(false));
+  expect(client.getQueryData<ChatConnectionsDto>(["chat-connections"])?.active_model).toBe("a-basic");
 });
 
-it("combined model and effort entry retains the draft and global CAS owner", async () => {
-  const client = mount(<ModelControls busy={false} onBusy={() => undefined} />);
-  expect(screen.queryByRole("button", { name: "选择推理强度" })).not.toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  fireEvent.change(await screen.findByLabelText("对话推理强度"), { target: { value: "0" } });
-  fireEvent.click(screen.getByRole("button", { name: "关闭聊天模型与推理" }));
-  expect(screen.getByLabelText("模型选择尚未保存")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "选择对话模型" }));
-  expect(screen.getByLabelText("对话推理强度")).toHaveAttribute("aria-valuetext", "low");
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-  await waitFor(() => expect(client.getQueryData<{ fields: { reasoning_effort: string } }>(["settings", "chat"])?.fields.reasoning_effort).toBe("low"));
-});
-
-it("five slider positions persist max and update the combined summary after save", async () => {
-  server.use(http.get(`${API}/settings/chat/models`, () => HttpResponse.json({ models: [], source: "remote", revision: 0, notice: "" })));
-  const update = vi.spyOn(api, "updateSettings");
+it("connection-list failures offer an explicit retry", async () => {
+  let failed = true;
+  server.use(http.get(`${API}/settings/chat/connections`, () => failed ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(connectionsSnapshot())));
   mount(<ModelControls busy={false} onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  await screen.findByText("服务模型列表为空，保留已保存模型。");
-  const slider = screen.getByRole("slider", { name: "对话推理强度" });
-  expect(slider).toHaveAttribute("min", "0"); expect(slider).toHaveAttribute("max", "4"); expect(slider).toHaveAttribute("step", "1");
-  ["low", "medium", "high", "xhigh", "max"].forEach((value, index) => {
-    fireEvent.change(slider, { target: { value: String(index) } });
-    expect(slider).toHaveAttribute("aria-valuetext", value);
-  });
-  expect(update).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-  await waitFor(() => expect(update).toHaveBeenCalledWith("chat", { expected_revision: 0, fields: { model: "a-reasoner", reasoning_effort: "max", thinking_enabled: true } }));
-  fireEvent.click(screen.getByRole("button", { name: "关闭聊天模型与推理" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "选择对话模型" })).toHaveTextContent("· max"));
-});
-
-it("legacy off is preserved until a level is explicitly selected; unsupported levels cannot save", async () => {
-  server.use(http.get(`${API}/settings/chat`, () => HttpResponse.json({ ...chatSnapshot(), fields: { ...chatSnapshot().fields, reasoning_effort: "off" } })));
-  const update = vi.spyOn(api, "updateSettings");
-  mount(<ModelControls busy={false} onBusy={() => undefined} />);
-  fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  const slider = await screen.findByRole("slider", { name: "对话推理强度" });
-  await screen.findByRole("radio", { name: /A Basic/ });
-  expect(slider).toHaveAttribute("aria-valuetext", "关闭");
-  expect(screen.getByRole("button", { name: "保存模型选择" })).toBeDisabled();
-  expect(update).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "推理强度 low" }));
-  expect(slider).toHaveAttribute("aria-valuetext", "low");
-  fireEvent.change(slider, { target: { value: "4" } });
-  expect(screen.getByRole("alert")).toHaveTextContent("当前模型不支持 max");
-  expect(screen.getByRole("button", { name: "保存模型选择" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "推理强度 high" }));
-  expect(screen.getByRole("button", { name: "保存模型选择" })).toBeEnabled();
+  await screen.findByText("模型配置加载失败"); failed = false;
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("radio", { name: /A Reasoner/ })).toHaveAttribute("aria-checked", "true");
 });
 
 it("grouped quick actions open the existing controls without changing draft or VI policy", async () => {
@@ -192,8 +130,8 @@ it("grouped quick actions open the existing controls without changing draft or V
   fireEvent.click(screen.getByRole("button", { name: "快捷操作" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索操作" }), { target: { value: "模型" } });
   expect(screen.queryByRole("button", { name: "执行模式" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "模型与推理强度" }));
-  await screen.findByRole("slider", { name: "对话推理强度" });
+  fireEvent.click(screen.getByRole("button", { name: "选择模型" }));
+  await screen.findByRole("radio", { name: /A Reasoner/ });
   expect(screen.queryByRole("dialog", { name: "快捷操作" })).not.toBeInTheDocument();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -201,21 +139,11 @@ it("grouped quick actions open the existing controls without changing draft or V
   expect(policy).not.toHaveBeenCalled();
 });
 
-it("settings navigation cannot silently discard the unsaved model draft", async () => {
+it("model configuration navigation needs no extra model draft or save step", async () => {
   useUiStore.getState().setPage("workspace");
-  const update = vi.spyOn(api, "updateSettings");
   mount(<ModelControls busy={false} onBusy={() => undefined} />);
   fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
-  fireEvent.click(await screen.findByRole("radio", { name: /A Basic/ }));
-  expect(screen.getByRole("button", { name: "打开模型设置中心" })).toBeDisabled();
-  expect(screen.getByText(/先保存或放弃本地选择/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "打开模型设置中心" }));
-  expect(useUiStore.getState().page).toBe("workspace");
-  expect(screen.getByRole("radio", { name: /A Basic/ })).toHaveAttribute("aria-checked", "true");
-  fireEvent.click(screen.getByRole("button", { name: "放弃未保存模型选择" }));
-  expect(screen.getByRole("button", { name: "打开模型设置中心" })).toBeEnabled();
-  expect(update).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "打开模型设置中心" }));
+  fireEvent.click(screen.getByRole("button", { name: "管理模型配置" }));
   expect(useUiStore.getState().page).toBe("settings");
   useUiStore.getState().setPage("workspace");
 });

@@ -41,6 +41,8 @@ from .integration_validate import run_integration_suite, sdk_bundle_complete, wr
 from .subvi_cache import ensure_library_signatures
 from .topology_convert import TopologyConverter
 
+from ..common.output import write_output_text
+
 
 @dataclass
 class BatchPipelineResult:
@@ -162,7 +164,7 @@ class BatchPipeline(ConversionApplicationConsumer):
             "levels": {str(k): v for k, v in dep_graph.levels.items()},
             "conversion_order": dep_graph.conversion_order,
         }
-        (self.output_dir / "reports" / "dependency_graph.json").write_text(
+        write_output_text(self.output_dir / "reports" / "dependency_graph.json",
             json.dumps(dep_report, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -254,7 +256,7 @@ class BatchPipeline(ConversionApplicationConsumer):
             "skipped": topo.skipped,
             "registry_registered": registered,
         }
-        (self.output_dir / "reports" / "topology_convert.json").write_text(
+        write_output_text(self.output_dir / "reports" / "topology_convert.json",
             json.dumps(topo_report, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -262,7 +264,7 @@ class BatchPipeline(ConversionApplicationConsumer):
             # Guide §7.4 — batch continues; failures listed for manual follow-up.
             errors_path = self.output_dir / "errors.txt"
             lines = [f"{path}\t{reason}" for path, reason in sorted(topo.failed.items())]
-            errors_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            write_output_text(errors_path, "\n".join(lines) + "\n", encoding="utf-8")
 
         steps.append("2.6 batch_convert_deduped")
         # Prefer guide Kahn order so Batch and Topology agree on leaf-first.
@@ -279,7 +281,7 @@ class BatchPipeline(ConversionApplicationConsumer):
         merge_stats = converted_index.merge_batch(batch)
         merge_stats["registry_registered"] = registered
         merge_stats["skip_keys"] = len(skip_keys)
-        (self.output_dir / "reports" / "merge_stats.json").write_text(
+        write_output_text(self.output_dir / "reports" / "merge_stats.json",
             json.dumps(merge_stats, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -291,7 +293,7 @@ class BatchPipeline(ConversionApplicationConsumer):
         if self.shared_sdk_dir:
             back_report = merge_sdk_into_shared(self.sdk, self.shared_sdk_dir)
             shared_report = {"dir": str(self.shared_sdk_dir), **back_report.to_dict()}
-            (self.output_dir / "reports" / "shared_sdk_merge.json").write_text(
+            write_output_text(self.output_dir / "reports" / "shared_sdk_merge.json",
                 json.dumps(shared_report, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )

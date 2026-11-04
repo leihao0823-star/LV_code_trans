@@ -133,7 +133,7 @@ def test_model_provider_presets_use_canonical_official_endpoints():
     )
     assert model_provider_preset("OpenAI").base_url == "https://api.openai.com/v1"
     assert model_provider_preset("DeepSeek").base_url == "https://api.deepseek.com"
-    assert model_provider_preset("DeepSeek").default_model == "deepseek-v4-flash"
+    assert model_provider_preset("DeepSeek").default_model == "deepseek-flash"
     assert normalize_model_provider(
         "通用兼容",
         "https://api.openai.com/v1",

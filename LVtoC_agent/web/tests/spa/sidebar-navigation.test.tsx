@@ -96,74 +96,69 @@ describe("一级页面与侧栏导航", () => {
     expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
   });
 
-  it("创建项目时通过后台文件夹 picker 授权，并把授权交给首个对话", async () => {
-    let requestedName = "";
-    let projectTitle = "";
-    let pickerConversation = "";
+  it("选择文件夹默认填入名称，创建项目不创建会话，显式新对话才关联附件", async () => {
+    const implicitCreate = vi.fn();
+    const createChat = vi.fn();
+    let projects: { id: string; name: string; folder: string; conversation_ids: string[] }[] = [];
     server.use(
-      http.post(`${API}/conversations`, async ({ request }) => {
-        requestedName = (await request.json() as { title: string }).title;
-        projectTitle = requestedName;
-        return HttpResponse.json({ id: "conv-project", title: requestedName, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false }, { status: 201 });
+      http.get(`${API}/projects`, () => HttpResponse.json({ items: projects })),
+      http.post(`${API}/conversations`, () => { implicitCreate(); return HttpResponse.json({}, { status: 500 }); }),
+      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "MotorControl" })),
+      http.post(`${API}/projects`, async ({ request }) => {
+        expect(await request.json()).toEqual({ name: "MotorControl", selection_id: "selected-folder" });
+        projects = [{ id: "project-1", name: "MotorControl", folder: "MotorControl", conversation_ids: [] }];
+        return HttpResponse.json(projects[0], { status: 201 });
       }),
-      http.post(`${API}/pickers`, async ({ request }) => {
-        const body = await request.json() as { conversation_id: string; kind: string; purpose: string };
-        pickerConversation = body.conversation_id;
-        expect(body).toMatchObject({ kind: "folder", purpose: "composer-attachment" });
-        return HttpResponse.json({ grant_id: "grant-project", kind: "folder", display_name: "MotorControl" });
+      http.post(`${API}/projects/project-1/conversations`, () => {
+        createChat(); projects = [{ ...projects[0]!, conversation_ids: ["conv-project"] }];
+        return HttpResponse.json({ conversation: { id: "conv-project", title: "新对话", created_at: "2026-11-03", updated_at: "2026-11-03", revision: 1, deleted: false }, attachment: { grant_id: "grant-project", kind: "folder", display_name: "MotorControl" } }, { status: 201 });
       }),
-      http.get(`${API}/conversations/conv-project`, () => HttpResponse.json({ id: "conv-project", title: projectTitle, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask" })),
-      http.patch(`${API}/conversations/conv-project`, async ({ request }) => {
-        const body = await request.json() as { title: string; expected_revision: number };
-        expect(body).toEqual({ title: "项目 · 电机项目", expected_revision: 0 });
-        projectTitle = body.title;
-        return HttpResponse.json({ id: "conv-project", title: projectTitle, created_at: "2026-09-24T08:00:00+00:00", updated_at: "2026-09-24T08:00:00+00:00", revision: 1, deleted: false });
-      }),
+      http.get(`${API}/conversations/conv-project`, () => HttpResponse.json({ id: "conv-project", title: "新对话", created_at: "2026-11-03", updated_at: "2026-11-03", revision: 1, deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask" })),
     );
     await renderWorkbench();
     fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
     const dialog = screen.getByRole("dialog", { name: "创建项目" });
-    expect(within(dialog).getByRole("button", { name: "创建项目" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-    await waitFor(() => expect(within(dialog).getByText("MotorControl")).toBeInTheDocument());
-    fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "电机项目" } });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("MotorControl"));
+    expect(implicitCreate).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "创建项目" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).not.toBeInTheDocument());
+    expect(useUiStore.getState().selectedConversationId).toBeNull();
+    expect(createChat).not.toHaveBeenCalled();
+    expect(implicitCreate).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "在MotorControl中新建对话" }));
     await waitFor(() => expect(useUiStore.getState().selectedConversationId).toBe("conv-project"));
-    expect(requestedName).toBe("项目 · 未命名项目");
-    expect(projectTitle).toBe("项目 · 电机项目");
-    expect(pickerConversation).toBe("conv-project");
-    expect(window.localStorage.getItem("lv-agent-workspace-projects-v1")).toContain("MotorControl");
-    expect(await screen.findByText("MotorControl")).toBeInTheDocument();
+    expect(createChat).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getAllByText("MotorControl").length).toBeGreaterThan(1));
   });
 
-  it("取消已选文件夹的项目时删除预备会话", async () => {
-    let deleted = false;
+  it("手动项目名不被文件夹名覆盖，取消选择只释放选择票据", async () => {
+    const implicitCreate = vi.fn();
+    const discard = vi.fn();
     server.use(
-      http.post(`${API}/conversations`, () => HttpResponse.json({
-        id: "conv-draft-project", title: "项目 · 临时项目", created_at: "2026-09-24T08:00:00+00:00",
-        updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false,
-      }, { status: 201 })),
-      http.post(`${API}/pickers`, () => HttpResponse.json({ grant_id: "grant-draft", kind: "folder", display_name: "Arrays" })),
-      http.get(`${API}/conversations/conv-draft-project`, () => HttpResponse.json({
-        id: "conv-draft-project", title: "项目 · 临时项目", created_at: "2026-09-24T08:00:00+00:00",
-        updated_at: "2026-09-24T08:00:00+00:00", revision: 0, deleted: false,
-        draft_text: "", agent_mode: "auto", vi_permission_mode: "ask",
-      })),
-      http.delete(`${API}/conversations/conv-draft-project`, () => {
-        deleted = true;
-        return HttpResponse.json({ id: "conv-draft-project", deleted: true });
-      }),
+      http.post(`${API}/conversations`, () => { implicitCreate(); return HttpResponse.json({}, { status: 500 }); }),
+      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "Arrays" })),
+      http.delete(`${API}/projects/folders/selected-folder`, () => { discard(); return HttpResponse.json({ discarded: true }); }),
     );
     await renderWorkbench();
     fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
     const dialog = screen.getByRole("dialog", { name: "创建项目" });
-    fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "临时项目" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "我的项目" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
     await waitFor(() => expect(within(dialog).getByText("Arrays")).toBeInTheDocument());
+    expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("我的项目");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(deleted).toBe(true));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).not.toBeInTheDocument());
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(implicitCreate).not.toHaveBeenCalled();
     expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
+  });
+
+  it("空项目从服务端恢复，不依赖本地缓存或会话标题", async () => {
+    server.use(http.get(`${API}/projects`, () => HttpResponse.json({ items: [{ id: "project-empty", name: "空项目", folder: "Arrays", conversation_ids: [] }] })));
+    await renderWorkbench();
+    expect(await screen.findByRole("button", { name: "空项目" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "在空项目中新建对话" })).toBeEnabled();
   });
 
   it("新端口没有本地缓存时仍从会话列表恢复项目分组", async () => {

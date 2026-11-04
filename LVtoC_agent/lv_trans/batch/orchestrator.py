@@ -70,6 +70,8 @@ from ..application.ports import ConversionApplicationConsumer
 from ..composition.conversion import compose_conversion, project_batch_outcome
 from ..contracts.errors import InternalContractError
 
+from ..common.output import write_output_text
+
 
 @dataclass
 class BatchItemResult:
@@ -663,7 +665,7 @@ class BatchConverter(ConversionApplicationConsumer):
             execution_mode="auto",
         )
         report = ensure_reports_dir(output_dir) / "agent_parse_report.json"
-        report.write_text(
+        write_output_text(report,
             json.dumps(
                 {
                     "aggregate": aggregate.to_dict(),
@@ -1089,7 +1091,7 @@ class BatchConverter(ConversionApplicationConsumer):
         cfg = self.config or ConversionConfig(target=target, output_dir=output_dir)
         payload = {**cfg.to_dict(), "root": root}
         ensure_reports_dir(output_dir)
-        report_path(output_dir, "conversion_config.json").write_text(
+        write_output_text(report_path(output_dir, "conversion_config.json"),
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
         )
 
@@ -1131,7 +1133,7 @@ class BatchConverter(ConversionApplicationConsumer):
         m.ai_fail = self.ai_client.fail_count
         ensure_reports_dir(output_dir)
         self.metrics.save(report_path(output_dir, "metrics.json"))
-        report_path(output_dir, "batch_report.json").write_text(
+        write_output_text(report_path(output_dir, "batch_report.json"),
             json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8",
         )
 
@@ -1249,7 +1251,7 @@ class BatchConverter(ConversionApplicationConsumer):
             k: {"features": v.features, "strategy": v.strategy.value, "pipeline": v.pipeline, "notes": v.notes}
             for k, v in plans.items()
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_output_text(path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _save_ir(self, output_dir, vi_path, module):
         ir_dir(output_dir).mkdir(parents=True, exist_ok=True)

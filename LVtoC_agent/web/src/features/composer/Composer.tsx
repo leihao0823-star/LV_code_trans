@@ -128,6 +128,8 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
     if (busy || modelBusy || policyBusy || settingsPending || policyPending || pending || entry?.picking) return;
     void composerController.submit(id, () => {
       void client.invalidateQueries({ queryKey: ["messages", id] });
+      void client.invalidateQueries({ queryKey: ["conversations"] });
+      void client.invalidateQueries({ queryKey: ["conversation", id] });
     });
   }, [busy, modelBusy, policyBusy, settingsPending, policyPending, pending, entry?.picking, id, client]);
   const onCompositionEnd = useCallback((event: CompositionEvent<HTMLTextAreaElement>) => {
@@ -170,7 +172,7 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
   }, [currentChallenge, forceBusy, forceAvailable, setChallenge]);
   const quickActions = [
     { title: "添加附件", Icon: Plus, target: "attachment", disabled: busy || pending || !!entry?.picking },
-    { title: "模型与推理强度", Icon: SlidersHorizontal, target: "model", disabled: settingsPending },
+    { title: "选择模型", Icon: SlidersHorizontal, target: "model", disabled: settingsPending },
     { title: "执行模式", Icon: Zap, target: "mode", disabled: policyPending },
   ];
 

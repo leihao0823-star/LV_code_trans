@@ -223,6 +223,34 @@ def test_append_message_assigns_unique_ordinals(repository):
     assert [item.ordinal for item in all_messages] == [1, 2]
 
 
+def test_analysis_reset_survives_store_reopen_and_keeps_transcript(tmp_path):
+    from lv_trans.workbench.service import project_model_request
+    path = tmp_path / 'reset.db'
+    first = WorkbenchStore(path)
+    try:
+        repo = ConversationRepository(first)
+        conversation = repo.create()
+        for role, kind, body in [
+            (MessageRole.user, MessageKind.message, {'content': '读取 D:/source/Main.vi'}),
+            (MessageRole.system, MessageKind.tool_memory, {'memory_key': 'old', 'content': 'old pseudo'}),
+            (MessageRole.assistant, MessageKind.message, {'content': 'old explanation'}),
+            (MessageRole.user, MessageKind.message, {'content': '删除记忆，重新解析'}),
+            (MessageRole.system, MessageKind.tool_memory, {'memory_key': 'fresh', 'content': 'fresh pseudo'}),
+        ]:
+            repo.append_message(conversation.id, request_id='', role=role, kind=kind, body=body)
+    finally:
+        first.close()
+    reopened = WorkbenchStore(path)
+    try:
+        records = ConversationRepository(reopened).list_messages(conversation.id)
+        assert len(records) == 5 and records[1].payload['content'] == 'old pseudo'
+        projected = project_model_request(records, '继续说明')
+        assert 'old pseudo' not in str(projected) and 'old explanation' not in str(projected)
+        assert 'fresh pseudo' in str(projected) and 'D:/source/Main.vi' in str(projected)
+    finally:
+        reopened.close()
+
+
 def test_append_message_rejects_non_serializable_payload(repository):
     summary = repository.create()
     with pytest.raises(WorkbenchError) as error:

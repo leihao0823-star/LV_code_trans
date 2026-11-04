@@ -3,7 +3,7 @@
  * 活跃徽标优先 runs store，并使用批量服务端摘要发现后台请求。
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, MessageSquare, PanelLeftClose, Settings, Trash2, MoreHorizontal, Search, X, Folder, FolderPlus, SquarePen, ChevronDown } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useConversations } from "../../app/queries";
@@ -13,7 +13,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Dialog } from "../../components/Dialog";
 import { ContextMenu, type MenuPosition } from "../../components/ContextMenu";
 import { errorMessage } from "../../transport/errors";
-import type { ConversationSummaryDto, PickerResult } from "../../contracts/api";
+import type { ConversationSummaryDto, ProjectFolderDto, WorkspaceProjectDto } from "../../contracts/api";
 import { isTerminalRunStatus } from "../../contracts/events";
 import { api } from "../../transport/client";
 import { useRunsStore } from "../../stores/runs";
@@ -53,16 +53,15 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const projectNameEdited = useRef(false);
   const [projectBusy, setProjectBusy] = useState(false);
   const [projectError, setProjectError] = useState("");
-  const [projectFolder, setProjectFolder] = useState<{ conversation: ConversationSummaryDto; grant: PickerResult } | null>(null);
-  const [projects, setProjects] = useState(readProjects);
+  const [projectFolder, setProjectFolder] = useState<ProjectFolderDto | null>(null);
+  const [legacyProjects] = useState(readProjects);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const projectList = useQuery({ queryKey: ["projects"], queryFn: ({ signal }) => api.listProjects(signal), staleTime: 0 });
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [recentExpanded, setRecentExpanded] = useState(true);
-  const saveProjects = (next: WorkspaceProject[]): void => {
-    setProjects(next);
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(next)); } catch { /* Keep this session usable. */ }
-  };
   const rename = useMutation({
     mutationFn: async (item: ConversationSummaryDto) => {
       // List revisions may lag behind the composer's draft writes.
@@ -86,16 +85,20 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
     for (const page of conversations.data?.pages ?? []) for (const item of page.items) byId.set(item.id, item);
     return [...byId.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id));
   }, [conversations.data]);
-  const visibleProjects = [
+  const projects = projectList.data?.items ?? [];
+  const visibleProjects: WorkspaceProjectDto[] = [
     ...projects,
-    ...items.filter((item) => item.title.startsWith(PROJECT_TITLE_PREFIX) && !projects.some((project) => project.conversationId === item.id))
-      .map((item) => ({ name: item.title.slice(PROJECT_TITLE_PREFIX.length), folder: "", conversationId: item.id })),
+    ...items.filter((item) => item.title.startsWith(PROJECT_TITLE_PREFIX) && !projects.some((project) => project.conversation_ids.includes(item.id)))
+      .map((item) => ({ id: `legacy:${item.id}`, name: legacyProjects.find((project) => project.conversationId === item.id)?.name ?? item.title.slice(PROJECT_TITLE_PREFIX.length),
+        folder: legacyProjects.find((project) => project.conversationId === item.id)?.folder ?? "", conversation_ids: [item.id] })),
   ];
-  const filtered = items.filter((item) => item.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
+  const projectConversationIds = new Set(visibleProjects.flatMap((project) => project.conversation_ids));
+  const filtered = items.filter((item) => !projectConversationIds.has(item.id) && item.title.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
 
   const create = useMutation({
     mutationFn: () => api.createConversation({}),
     onSuccess: (created) => {
+      setActiveProjectId(null);
       selectConversation(created.id);
       setPage("workspace");
       onNavigate?.();
@@ -110,9 +113,7 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
       return api.deleteConversation(item.id, current.revision);
     },
     onSuccess: (_result, item) => {
-      if (projects.some((project) => project.conversationId === item.id)) {
-        saveProjects(projects.filter((project) => project.conversationId !== item.id));
-      }
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
       setPendingDelete(null);
       const runIds = new Set(Object.values(useRunsStore.getState().tails)
         .filter((tail) => tail.conversationId === item.id).map((tail) => tail.requestId));
@@ -139,10 +140,8 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
 
   const discardProjectFolder = async (): Promise<void> => {
     if (projectFolder === null) return;
-    const current = await api.getConversation(projectFolder.conversation.id);
-    await api.deleteConversation(current.id, current.revision);
+    await api.discardProjectFolder(projectFolder.selection_id);
     setProjectFolder(null);
-    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
   };
 
   const closeProject = async (): Promise<void> => {
@@ -157,23 +156,14 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   };
 
   const pickProjectFolder = async (): Promise<void> => {
-    const name = projectName.trim();
     if (projectBusy || projectFolder !== null) return;
     setProjectBusy(true); setProjectError("");
-    let created: ConversationSummaryDto | undefined;
     try {
-      created = await api.createConversation({ title: `${PROJECT_TITLE_PREFIX}${name || "未命名项目"}` });
-      const grant = await api.requestPicker({ kind: "folder", purpose: "composer-attachment", conversation_id: created.id });
-      setProjectFolder({ conversation: created, grant });
+      const selected = await api.selectProjectFolder();
+      setProjectFolder(selected);
+      setProjectName((current) => projectNameEdited.current && current.trim() ? current : selected.display_name.slice(0, 200));
     } catch (error) {
-      if (created) {
-        try {
-          const current = await api.getConversation(created.id);
-          await api.deleteConversation(created.id, current.revision);
-        } catch { /* The empty conversation remains recoverable in Recent. */ }
-      }
       setProjectError(`文件夹未添加：${errorMessage(error)}`);
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     } finally { setProjectBusy(false); }
   };
 
@@ -184,25 +174,38 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
     if (selected === null) { setProjectError("请先添加源文件夹"); return; }
     setProjectBusy(true); setProjectError("");
     try {
-      let detail = await api.getConversation(selected.conversation.id);
-      if (detail.title !== `${PROJECT_TITLE_PREFIX}${name}`) {
-        await api.renameConversation(detail.id, { title: `${PROJECT_TITLE_PREFIX}${name}`, expected_revision: detail.revision });
-        detail = await api.getConversation(detail.id);
-      }
-      composerController.hydrate(detail);
-      composerController.addAttachment(detail.id, selected.grant);
-      saveProjects([...projects, { name, folder: selected.grant.display_name, conversationId: detail.id }]);
-      selectConversation(detail.id);
+      const project = await api.createProject({ name, selection_id: selected.selection_id });
+      queryClient.setQueryData<{ items: WorkspaceProjectDto[] }>(["projects"], (current) => ({ items: [...(current?.items ?? []), project] }));
+      setActiveProjectId(project.id);
+      selectConversation(null);
       setPage("workspace");
       setProjectFolder(null);
       setProjectOpen(false);
       onNavigate?.();
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
     } catch (error) {
       setProjectError(`项目未创建：${errorMessage(error)}`);
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
     } finally { setProjectBusy(false); }
   };
+
+  const createProjectChat = useMutation({
+    mutationFn: async (project: WorkspaceProjectDto) => {
+      const created = await api.createProjectConversation(project.id);
+      const detail = await api.getConversation(created.conversation.id);
+      composerController.hydrate(detail);
+      composerController.addAttachment(detail.id, created.attachment);
+      return { project, conversationId: detail.id };
+    },
+    onSuccess: ({ project, conversationId }) => {
+      setActiveProjectId(project.id);
+      selectConversation(conversationId); setPage("workspace"); onNavigate?.();
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    },
+  });
 
   return (
     <aside className="wb-sidebar" aria-label="工作区导航">
@@ -230,10 +233,13 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
           <p className="wb-error-text" role="alert">会话列表加载失败。<Button onClick={() => { void conversations.refetch(); }}>重试</Button></p>
         )}
         <div className="wb-sidebar-section-head"><button type="button" aria-expanded={projectsExpanded} onClick={() => setProjectsExpanded(!projectsExpanded)}>项目 <ChevronDown size={12} aria-hidden /></button>
-          <button type="button" aria-label="创建项目" disabled={settingsGuard || projectBusy} onClick={() => { setProjectName(""); setProjectFolder(null); setProjectError(""); setProjectOpen(true); }}><Plus size={13} aria-hidden /></button></div>
-        {projectsExpanded && visibleProjects.map((project) => <div key={project.conversationId} className="wb-sidebar-project">
-          <button type="button" className="wb-sidebar-project-name" title={project.folder || project.name} onClick={() => { selectConversation(project.conversationId); setPage("workspace"); onNavigate?.(); }}><Folder size={13} aria-hidden /><span>{project.name}</span></button>
-          {items.filter((item) => item.id === project.conversationId).map((item) => <SidebarItem key={item.id} item={item} mutationBlocked={settingsGuard} selected={page === "workspace" && item.id === selectedId}
+          <button type="button" aria-label="创建项目" disabled={settingsGuard || projectBusy} onClick={() => { projectNameEdited.current = false; setProjectName(""); setProjectFolder(null); setProjectError(""); setProjectOpen(true); }}><Plus size={13} aria-hidden /></button></div>
+        {projectList.isError && <p className="wb-error-text" role="alert">项目列表加载失败。<Button onClick={() => { void projectList.refetch(); }}>重试项目列表</Button></p>}
+        {createProjectChat.isError && <p className="wb-error-text" role="alert">新对话创建失败：{errorMessage(createProjectChat.error)}</p>}
+        {projectsExpanded && visibleProjects.map((project) => <div key={project.id} className="wb-sidebar-project">
+          <div className="wb-sidebar-project-head"><button type="button" className="wb-sidebar-project-name" aria-current={activeProjectId === project.id || project.conversation_ids.includes(selectedId ?? "") ? "page" : undefined} title={project.folder || project.name} onClick={() => { setActiveProjectId(project.id); selectConversation(project.conversation_ids[0] ?? null); setPage("workspace"); onNavigate?.(); }}><Folder size={13} aria-hidden /><span>{project.name}</span></button>
+            {!project.id.startsWith("legacy:") && <button type="button" className="wb-sidebar-action" aria-label={`在${project.name}中新建对话`} disabled={settingsGuard || createProjectChat.isPending} onClick={() => createProjectChat.mutate(project)}><SquarePen size={13} aria-hidden /></button>}</div>
+          {items.filter((item) => project.conversation_ids.includes(item.id)).map((item) => <SidebarItem key={item.id} item={item} mutationBlocked={settingsGuard} selected={page === "workspace" && item.id === selectedId}
             onSelect={() => { selectConversation(item.id); setPage("workspace"); onNavigate?.(); }} onDelete={() => { if (!settingsGuard) setPendingDelete(item); }} onMenu={(position) => setMenu({ item, position })} />)}
         </div>)}
         <div className="wb-sidebar-section-head"><button type="button" aria-expanded={recentExpanded} onClick={() => setRecentExpanded(!recentExpanded)}>最近 <ChevronDown size={12} aria-hidden /></button>
@@ -264,13 +270,13 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
       <SidebarFooter onNavigate={onNavigate} />
       <Dialog open={projectOpen} title="创建项目" onClose={() => { void closeProject(); }} width={520} className="wb-project-dialog">
         <form className="wb-project-form" onSubmit={(event) => { event.preventDefault(); void createProject(); }}>
-          <label className="wb-project-name"><span className="wb-sr-only">项目名称</span><Folder size={16} aria-hidden /><input autoFocus maxLength={200} value={projectName} disabled={projectBusy} placeholder="项目名称" onChange={(event) => setProjectName(event.target.value)} /></label>
+          <label className="wb-project-name"><span className="wb-sr-only">项目名称</span><Folder size={16} aria-hidden /><input autoFocus maxLength={200} value={projectName} disabled={projectBusy} placeholder="项目名称" onChange={(event) => { projectNameEdited.current = true; setProjectName(event.target.value); }} /></label>
           <span className="wb-project-folder-label">源文件夹</span>
           <div className="wb-project-folder">
-            <span>{projectFolder === null ? "在此电脑上添加文件夹" : projectFolder.grant.display_name} <ChevronDown size={13} aria-hidden /></span>
+            <span>{projectFolder === null ? "在此电脑上添加文件夹" : projectFolder.display_name} <ChevronDown size={13} aria-hidden /></span>
             {projectFolder === null
               ? <Button variant="ghost" className="wb-project-folder-action" disabled={projectBusy} onClick={() => { void pickProjectFolder(); }}><FolderPlus size={14} aria-hidden />添加</Button>
-              : <Button variant="ghost" className="wb-project-folder-action" disabled={projectBusy} onClick={() => { void discardProjectFolder().catch((error: unknown) => setProjectError(`无法移除文件夹：${errorMessage(error)}`)); }}><X size={14} aria-hidden />移除</Button>}
+              : <Button variant="ghost" className="wb-project-folder-action" disabled={projectBusy} onClick={() => { setProjectBusy(true); void discardProjectFolder().catch((error: unknown) => setProjectError(`无法移除文件夹：${errorMessage(error)}`)).finally(() => setProjectBusy(false)); }}><X size={14} aria-hidden />移除</Button>}
           </div>
           {projectError && <p role="alert" className="wb-error-text">{projectError}</p>}
           <div className="wb-project-form-actions"><Button variant="ghost" disabled={projectBusy} onClick={() => { void closeProject(); }}>取消</Button><Button type="submit" variant="primary" busy={projectBusy} disabled={!projectName.trim() || projectFolder === null}>创建项目</Button></div>

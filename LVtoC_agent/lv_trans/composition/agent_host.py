@@ -431,6 +431,10 @@ class LegacyAgentHostAdapter:
         return self._may_merge(path)
 
     def resolve(self):
+        self._check_active()
+        resolver = getattr(self.registry, 'runtime_output_root', None)
+        if callable(resolver):
+            self._output = AuthorizedOutputRoot(str(resolver()))
         return self._output
 
     def create(self, client, output_root, *, on_progress, client_factory, provenance):

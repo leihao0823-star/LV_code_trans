@@ -189,10 +189,14 @@ def test_terminal_broken_target_finishes_without_another_tool_round(pre_read):
     text = r"读取 D:\broken.vi" if pre_read else "分析当前 VI"
     with patch.object(client, "_stream_turn", side_effect=stream):
         chunks = list(client.agent_stream([{"role": "user", "content": text}], threading.Event(), registry))
-    assert "".join(chunks) == "VI broken；请检查 LabVIEW 错误列表。"
+    if pre_read:
+        assert "ExecState=eBad" in "".join(chunks)
+        assert "LabVIEW 错误列表" in "".join(chunks)
+        assert calls == []
+    else:
+        assert "".join(chunks) == "VI broken；请检查 LabVIEW 错误列表。"
+        assert len(calls) == 2 and calls[-1] == []
     assert registry.executed == [("inspect_vi", {"vi_path": r"D:\broken.vi"})]
-    assert len(calls) == (1 if pre_read else 2)
-    assert calls[-1] == (None if pre_read else [])
     assert client.termination.reason == TerminationReason.FAILED
 
 def test_terminal_broken_target_does_not_suppress_healthy_sibling_tool():

@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from lv_trans.agent.policy import AgentMode, mode_instruction
-from lv_trans.agent.intent import extract_vi_folder_paths, extract_vi_paths, requested_conversion_target, tool_result_text
+from lv_trans.agent.intent import (
+    analysis_request_text, analysis_reset_requested, extract_vi_folder_paths,
+    extract_vi_paths, inspection_refresh_requested, project_analysis_history,
+    requested_conversion_target, tool_result_text,
+)
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
 from lv_trans.llm.defaults import DEFAULT_SYSTEM_PROMPT
@@ -921,14 +925,7 @@ def _resolved_followup_folder_paths(
 
 
 def _explicit_refresh_requested(text: str) -> bool:
-    return bool(
-        re.search(
-            r"重新(?:解析|读取|检查|提取)|再次(?:解析|读取|检查|提取)|"
-            r"刷新(?:解析|读取|检查|提取)|文件(?:已经|已)?修改",
-            text or "",
-            re.IGNORECASE,
-        )
-    )
+    return inspection_refresh_requested(text)
 
 
 def _has_reusable_inspection_memory(
@@ -1181,7 +1178,7 @@ class RuntimeCore(SubtaskCoordinator):
                 raise RuntimeError('Runtime already bound to another host authority')
             self._bound_host = tool_registry
             self.host = tool_registry
-        messages = [dict(message) for message in messages]
+        messages = project_analysis_history([dict(message) for message in messages])
         if not self._explicit_run_configuration:
             raw = tool_registry.policy.snapshot().mode
             mode = raw.value if isinstance(raw, AgentMode) else raw
@@ -1295,6 +1292,10 @@ class RuntimeCore(SubtaskCoordinator):
         if self._explicit_run_configuration:
             tool_registry.policy.apply_accepted_policy(self._phase_root_configuration)
         tool_registry.policy.authorize_intent(work)
+        if analysis_reset_requested(latest_request_text):
+            yield "已清除本会话的解析记忆和缓存；保留历史消息及已生成文件。\n"
+            if not analysis_request_text(latest_request_text).strip():
+                return
         available_tools = [thaw(item) for item in tool_registry.schemas.schemas()]
         policy = tool_registry.policy.snapshot()
         authorized_target = policy.target
@@ -1470,6 +1471,10 @@ class RuntimeCore(SubtaskCoordinator):
                     if local_tool != "inspect_vi":
                         available_tools = []
                     local_action_completed = True
+                    if local_tool == "inspect_vi" and result.get("ok") is False:
+                        self.termination = TurnTermination(TerminationReason.FAILED, "VI 读取失败")
+                        yield self._inspection_failure_notice([result])
+                        return
 
             for folder in folders:
                 if stop_event.is_set():
@@ -1936,6 +1941,25 @@ class RuntimeCore(SubtaskCoordinator):
         )
         return
 
+    @staticmethod
+    def _inspection_failure_notice(failures: List[Dict[str, Any]]) -> str:
+        reasons = []
+        for result in failures:
+            values = result.get("errors") or [result.get("error") or "没有取得 VI 解析内容"]
+            if not isinstance(values, list):
+                values = [values]
+            for value in values:
+                reason = str(value).strip()[:300]
+                if reason and reason not in reasons:
+                    reasons.append(reason)
+                if len(reasons) >= 3:
+                    break
+            if len(reasons) >= 3:
+                break
+        return ("\nVI 读取失败或跳过 {} 项。\n{}\n"
+                "请核对目标路径、授权范围和 LabVIEW 错误列表，处理后重新解析。\n").format(
+                    len(failures), "\n".join("- " + reason for reason in reasons))
+
     def _full_batch_results(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
         results = report.get("results")
         values = list(results) if isinstance(results, list) else []
@@ -1959,33 +1983,29 @@ class RuntimeCore(SubtaskCoordinator):
     ) -> Iterator[str]:
         """Send each VI result to the model in an independent bounded turn."""
 
-        total = 0
-        for report in reports:
-            values = report.get('results')
-            values = list(values) if isinstance(values, list) else []
-            if report.get('report_file') and report.get('omitted_from_response'):
-                saved = self._read_record_payload(str(report['report_file'])).get('results')
-                if isinstance(saved, list):
-                    values = saved
-            total += sum(isinstance(item, dict) for item in (values or [report]))
-        if total == 0:
-            yield "\n没有可提交给模型的批量结果。\n"
-            return
-
         jobs: List[tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+        failures: List[Dict[str, Any]] = []
         for report in reports:
             if not isinstance(report, dict):
                 continue
-            raw_items = report.get("results")
-            items = (
-                [item for item in raw_items if isinstance(item, dict)]
-                if isinstance(raw_items, list)
-                else []
-            )
+            items = self._full_batch_results(report)
             if items:
-                jobs.extend((report, [item]) for item in items)
+                for item in items:
+                    if item.get("ok") is False:
+                        failures.append(item)
+                    else:
+                        jobs.append((report, [item]))
+            elif report.get("ok") is False:
+                failures.append(report)
             else:
                 jobs.append((report, []))
+        if failures:
+            yield self._inspection_failure_notice(failures)
+        if not jobs:
+            self.termination = TurnTermination(TerminationReason.FAILED, "没有成功读取的 VI")
+            if not failures:
+                yield "\n没有可提交给模型的批量结果。\n"
+            return
         total_limit = max(1000, int(self.profile.max_output_chars))
         # 每 VI 输出受全局字符预算和每轮 token 预算共同约束；简单 VI 不强制写长。
         per_vi_limit = max(1200, total_limit // max(1, len(jobs)))

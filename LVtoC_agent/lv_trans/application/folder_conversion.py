@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ..common.output import write_output_text
+
 
 @dataclass(frozen=True)
 class FolderBatchOutcome:
@@ -44,7 +46,7 @@ class FolderBatchUseCase:
             plan_file.parent.mkdir(parents=True, exist_ok=True)
             import json
 
-            plan_file.write_text(
+            write_output_text(plan_file,
                 json.dumps(
                     {
                         "business_root": str(input_path),

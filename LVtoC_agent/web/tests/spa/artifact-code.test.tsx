@@ -18,9 +18,34 @@ vi.mock("shiki/core", () => ({ createHighlighterCore: createHighlighter }));
 vi.mock("shiki/engine/oniguruma", () => ({ createOnigurumaEngine: vi.fn() }));
 
 const item = (requestId: string, revision = 1): ArtifactDto => ({ artifact_id: `art-${requestId}`, request_id: requestId,
-  display_name: `${requestId}.py`, target: "python", kind: "source", revision, updated_at: "2026-10-01T08:00:00+08:00" });
+  display_name: `${requestId}.py`, target: "python", kind: "source", revision, updated_at: "2026-10-01T08:00:00+08:00", storage_state: "legacy" });
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+it("retains and releases managed results with the actual conversation and run", async () => {
+  let state: "cache" | "retained" = "cache";
+  const current = () => ({ ...item("run-a"), storage_state: state });
+  server.use(http.get(`${API}/conversations/:id/runs/:requestId/artifacts`, () => HttpResponse.json({ items: [current()] })),
+    http.post(`${API}/artifacts/art-run-a/retain`, ({ request }) => {
+      expect(new URL(request.url).searchParams.get("conversation_id")).toBe("conv-a");
+      expect(new URL(request.url).searchParams.get("request_id")).toBe("run-a");
+      state = "retained"; return HttpResponse.json(current());
+    }), http.post(`${API}/artifacts/art-run-a/release`, () => { state = "cache"; return HttpResponse.json(current()); }));
+  render(<QueryClientProvider client={client()}><ArtifactsPanel conversationId="conv-a" requestId="run-a" artifactIds={[]} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "保留本轮结果" }));
+  fireEvent.click(await screen.findByRole("button", { name: "取消本轮保留" }));
+  expect(await screen.findByRole("button", { name: "保留本轮结果" })).toBeEnabled();
+});
+
+it("shows expired managed material without starting a preview or opening its directory", async () => {
+  let reads = 0;
+  server.use(http.get(`${API}/conversations/:id/runs/:requestId/artifacts`, () => HttpResponse.json({ items: [{ ...item("run-a"), storage_state: "expired" }] })),
+    http.get(`${API}/artifacts/:artifactId/preview`, () => { reads += 1; return HttpResponse.json({}); }));
+  render(<QueryClientProvider client={client()}><ArtifactsPanel conversationId="conv-a" requestId="run-a" artifactIds={[]} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: /run-a.py.*已过期/ }));
+  expect(screen.getByRole("button", { name: "打开 run-a.py 所在目录" })).toBeDisabled();
+  expect(reads).toBe(0);
+});
 afterEach(() => {
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");

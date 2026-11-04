@@ -54,6 +54,8 @@ class WorkbenchErrorCode(str, Enum):
     request_too_large = "request_too_large"
     artifact_not_found = "artifact_not_found"
     artifact_changed = "artifact_changed"
+    artifact_expired = "artifact_expired"
+    storage_quota = "storage_quota"
     secret_write_unsupported = "secret_write_unsupported"
     internal = "internal"
 

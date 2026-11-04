@@ -1,12 +1,14 @@
 """Turn decisions and lifecycle; physical capabilities remain in explicit ports."""
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from lv_trans.agent.cancellation import CancellationScope
 from lv_trans.agent.contracts import TurnTermination, TerminationReason
+from lv_trans.agent.intent import analysis_request_text
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,23 @@ class IntentResolver:
         resolved_folders = self._resolve_folders(
             content, folders, operated_folders=operated_folders,
             allow_recent=bool(target))
+        explicit = self._extract_paths(content)
+        if explicit:
+            # Attachment folders grant access; they are not an instruction to scan
+            # the entire tree. The dispatcher still authorizes each requested VI.
+            resolved_paths = explicit
+            resolved_folders = []
+        elif not self._extract_folders(content) and re.fullmatch(
+                r"\s*(?:请\s*)?(?:重新|再次|重试)\s*(?:解析|分析|提取)(?:\s*(?:一下|一次|VI))?[。！!\s]*",
+                analysis_request_text(content), re.IGNORECASE):
+            for previous in reversed(user_messages[:-1]):
+                previous_content = str(previous.get('content', ''))
+                previous_paths = self._extract_paths(previous_content)
+                previous_folders = self._extract_folders(previous_content)
+                if previous_paths or previous_folders:
+                    resolved_paths = previous_paths
+                    resolved_folders = [] if previous_paths else previous_folders
+                    break
         return TurnIntent(latest_user, tuple(paths), tuple(folders),
                           tuple(resolved_paths), tuple(resolved_folders), target,
                           tuple(operated_paths), tuple(operated_folders), tuple(remembered))

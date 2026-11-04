@@ -40,6 +40,10 @@ def test_resolve_model_descriptor():
     desc_ds = resolve_model_descriptor("deepseek-v4-flash")
     assert desc_ds.wire_id == "deepseek-v4-flash"
     assert desc_ds.provider == ProviderType.DEEPSEEK
+    current_ds = resolve_model_descriptor("deepseek-flash", "deepseek")
+    assert current_ds.wire_id == "deepseek-flash"
+    assert current_ds.display_name == "DeepSeek-V4.1-Flash"
+    assert current_ds.provider == ProviderType.DEEPSEEK
 
     # DeepSeek pro alias
     desc_pro = resolve_model_descriptor("deepseek-reasoner")

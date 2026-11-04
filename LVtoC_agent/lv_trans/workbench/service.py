@@ -17,6 +17,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ..agent.intent import project_analysis_history
+
 from .approvals import ApprovalDecision, ApprovalService, ApprovalSnapshot
 from .artifacts import ArtifactPreview, ArtifactRecord, ArtifactService
 from .authorization import (
@@ -158,7 +160,7 @@ def project_model_request(
     if quoted_message is not None:
         current["quoted_message"] = deepcopy(quoted_message)
     projected.append(current)
-    return projected
+    return project_analysis_history(projected)
 
 
 def _project_model_request_pages(
@@ -195,7 +197,8 @@ def _project_model_request_pages(
     # Updating existing placeholders preserves the winners' original order.
     for index, record in latest.values():
         projected[index] = _project_model_message(record)
-    return list(projected.values()) + project_model_request([], user_text, quoted_message)
+    return project_analysis_history(
+        list(projected.values()) + project_model_request([], user_text, quoted_message))
 
 
 class WorkbenchService:
@@ -218,6 +221,7 @@ class WorkbenchService:
         artifacts: Optional[ArtifactService] = None,
         settings: Optional[SettingsService] = None,
         streams: Optional[RunStreamCoordinator] = None,
+        storage=None,
     ) -> None:
         self._store = store
         self.conversations = conversations
@@ -234,8 +238,11 @@ class WorkbenchService:
         self.settings = settings or SettingsService(store)
         self.streams = streams or RunStreamCoordinator(hub=hub, runs=runs)
         self._closed = False
+        self.storage = storage
         from .run_application import RunApplicationService
         self.run_application = RunApplicationService(self)
+        from .projects import WorkspaceProjects
+        self.projects = WorkspaceProjects(self)
 
     # -- 装配 ------------------------------------------------------------------
 
@@ -255,6 +262,7 @@ class WorkbenchService:
         conversion_env: Optional[Dict[str, str]] = None,
         publication_factory: Optional[Callable[[ToolExecutionContext], Any]] = None,
         diagnostic_history: tuple = (),
+        storage=None,
     ) -> "WorkbenchService":
         from ..desktop.controller import DesktopRequestScheduler
 
@@ -302,7 +310,7 @@ class WorkbenchService:
             if scheduler_factory is None:
                 register_cleanup(scheduler.close, wait=True)
             artifacts = ArtifactService(store, publication_requests={} if publication_factory is not None else None,
-                                        diagnostic_history=diagnostic_history)
+                                        diagnostic_history=diagnostic_history, storage=storage)
             engine = ExecutionEngine(
                 run_committer=committer,
                 run_repository=runs,
@@ -313,6 +321,7 @@ class WorkbenchService:
                 registry_factory=registry_factory or _missing_registry_factory,
                 hooks_factory=hooks_factory,
                 artifacts=artifacts,
+                storage=storage,
                 publication_factory=publication_factory,
             )
             # 尚未发布的 engine 没有 run/worker；不能调用 shutdown，因为它
@@ -333,6 +342,7 @@ class WorkbenchService:
                 launch_session=launch_session,
                 interrupted_runs=interrupted,
                 artifacts=artifacts,
+                storage=storage,
                 settings=SettingsService(
                     store, secret_store=secret_store, conversion_env=conversion_env
                 ),
@@ -344,6 +354,25 @@ class WorkbenchService:
 
     def create_conversation(self, title: str = "新对话") -> ConversationSummary:
         return self.conversations.create(title)
+
+    def _storage_service(self):
+        if self.storage is None:
+            raise WorkbenchError(WorkbenchErrorCode.forbidden, "当前运行未启用受管存储")
+        return self.storage
+
+    def storage_snapshot(self) -> dict:
+        return self._storage_service().snapshot()
+
+    def clean_storage(self) -> dict:
+        return self._storage_service().collect(clear=True)
+
+    def update_storage_policy(self, values: dict, expected_revision: int) -> dict:
+        return self._storage_service().update_policy(values, expected_revision)
+
+    def retain_artifact(self, conversation_id: str, request_id: str, artifact_id: str, *, retained: bool = True) -> dict:
+        record = self.get_artifact(conversation_id, request_id, artifact_id)
+        self.artifacts.set_retained(record, retained=retained)
+        return self.get_artifact(conversation_id, request_id, artifact_id).to_dto()
 
     def list_conversations(
         self, *, limit: int = 50, cursor: Optional[str] = None
@@ -878,4 +907,5 @@ class WorkbenchService:
 
         if not self._closed:
             self.shutdown(wait_timeout=0.0)
+        self.projects.close()
         self._store.close()

@@ -11,9 +11,11 @@ from .artifacts import build as build_artifacts
 from .conversations import build as build_conversations
 from .lifecycle import build as build_lifecycle
 from .pickers import build as build_pickers
+from .projects import build as build_projects
 from .runs import build as build_runs
 from .session import build as build_session
 from .settings import build as build_settings
+from .storage import build as build_storage
 
 API_PREFIX = "/api/v1"
 
@@ -26,8 +28,10 @@ def register_routes(app: FastAPI) -> None:
         build_runs(state),
         build_approvals(state),
         build_pickers(state),
+        build_projects(state),
         build_artifacts(state),
         build_settings(state),
+        build_storage(state),
         build_lifecycle(state),
     ):
         app.include_router(router, prefix=API_PREFIX)

@@ -137,19 +137,18 @@ describe("Composer IME/Enter 语义", () => {
   });
 
   it("saving global model blocks send/Enter after popup closure until the server accepts", async () => {
-    let release!: (value: Awaited<ReturnType<typeof api.updateSettings>>) => void;
-    const saving = new Promise<Awaited<ReturnType<typeof api.updateSettings>>>((resolve) => { release = resolve; });
-    const update = vi.spyOn(api, "updateSettings").mockReturnValue(saving);
+    let release!: (value: Awaited<ReturnType<typeof api.getConnections>>) => void;
+    const saving = new Promise<Awaited<ReturnType<typeof api.getConnections>>>((resolve) => { release = resolve; });
+    const update = vi.spyOn(api, "selectConnection").mockReturnValue(saving);
     const create = vi.spyOn(api, "createRun");
     const input = renderComposer(); fireEvent.change(input, { target: { value: "下一轮" } });
     fireEvent.click(await screen.findByRole("button", { name: "选择对话模型" }));
     fireEvent.click(await screen.findByRole("radio", { name: /A Basic/ }));
-    fireEvent.click(screen.getByRole("button", { name: "保存模型选择" }));
-    fireEvent.click(screen.getByRole("button", { name: "关闭聊天模型与推理" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭选择模型" }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     fireEvent.keyDown(input, { key: "Enter" }); expect(create).not.toHaveBeenCalled();
-    const latest = await api.getSettings("chat");
+    const latest = await api.getConnections();
     await act(async () => { release(latest); });
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
     fireEvent.keyDown(input, { key: "Enter" }); await waitFor(() => expect(create).toHaveBeenCalledTimes(1));

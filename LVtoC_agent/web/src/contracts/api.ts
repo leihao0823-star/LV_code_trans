@@ -6,6 +6,10 @@
 
 import type { components } from "./schema";
 
+export type StoragePolicyDto = components["schemas"]["StoragePolicyFields"];
+export type StorageSnapshotDto = components["schemas"]["StorageSnapshotResponse"];
+export type StorageCleanupDto = components["schemas"]["StorageCleanupResponse"];
+
 export const API_BASE = "/api/v1";
 
 export type StageChoiceDto = components["schemas"]["StageSelectionResponse"];
@@ -100,6 +104,13 @@ export interface PickerResult {
   display_name: string;
 }
 
+export type WorkspaceProjectDto = components["schemas"]["ProjectResponse"];
+export type ProjectFolderDto = components["schemas"]["ProjectFolderResponse"];
+export interface ProjectConversationDto {
+  conversation: ConversationSummaryDto;
+  attachment: PickerResult;
+}
+
 export interface GrantRedeemRequest {
   conversation_id: string;
   purpose: string;
@@ -136,6 +147,11 @@ export function isAgentSettings(snapshot: SettingsSnapshotDto): snapshot is Agen
     typeof fields.context_budget_chars === "number" && Number.isInteger(fields.context_budget_chars);
 }
 export type SettingsUpdateRequest = components["schemas"]["SettingsUpdateRequest"];
+export type ChatConnectionDto = components["schemas"]["ChatConnectionResponse"];
+export type ChatConnectionsDto = components["schemas"]["ChatConnectionsResponse"];
+export type ConnectionDraftRequest = components["schemas"]["ConnectionDraftRequest"];
+export type ConnectionSaveRequest = components["schemas"]["ConnectionSaveRequest"];
+export type ConnectionSelectRequest = components["schemas"]["ConnectionSelectRequest"];
 
 export interface ChatSettingsUpdateRequest {
   expected_revision: number;

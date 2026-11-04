@@ -7,7 +7,7 @@
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { initialProjection } from "../../src/stores/runs";
-import type { AgentSettingsSnapshotDto, ChatSettingsSnapshotDto, SkillsResponse, SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
+import type { AgentSettingsSnapshotDto, ChatSettingsFields, ChatSettingsSnapshotDto, ChatConnectionsDto, ConnectionDraftRequest, ConnectionSaveRequest, ConnectionSelectRequest, SkillsResponse, SettingsCatalogDto, SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
 
 export const API = "/api/v1";
 
@@ -65,14 +65,55 @@ export function agentSnapshot(): AgentSettingsSnapshotDto {
     catalog: null, capabilities: { secret_write: false }, provenance: [], has_secret: false };
 }
 
+export function connectionsSnapshot(): ChatConnectionsDto {
+  return { revision: 0, chat_revision: 0, active_connection_id: "connection-a", active_model: "a-reasoner", secret_write: true,
+    items: [
+      { id: "connection-a", name: "GLM", base_url: "https://a.example/v1", protocol: "openai", reasoning_effort: "high", thinking_enabled: true, has_secret: false, models: SETTINGS_CATALOG.models.filter((m) => m.provider === "GLM") },
+      { id: "connection-b", name: "Other Gateway", base_url: "https://b.example/v1", protocol: "openai", reasoning_effort: "off", thinking_enabled: false, has_secret: true, models: SETTINGS_CATALOG.models.filter((m) => m.provider === "GPT") },
+    ] };
+}
+
 export function settingsHandlers(): ReturnType<typeof http.get>[] {
   let chat = chatSnapshot();
+  let connections = connectionsSnapshot();
   let agent = agentSnapshot();
+  const profiles: Partial<Record<ChatSettingsFields["provider"], ChatSettingsFields>> = {};
   const identities = new Set<string>();
   const identity = (): string => `${String(chat.fields["provider"])}:${new URL(String(chat.fields["base_url"])).origin}`;
-  const current = (): SettingsSnapshotDto => ({ ...chat, has_secret: identities.has(identity()) });
+  const current = (): SettingsSnapshotDto => ({ ...chat, provider_profiles: { ...profiles, [chat.fields.provider]: chat.fields }, has_secret: identities.has(identity()) });
   const conflict = (): Response => HttpResponse.json({ error: { code: "stale_revision", message: "设置已被修改", retryable: false, request_id: null } }, { status: 409 });
   return [
+    http.get(`${API}/settings/chat/connections`, () => HttpResponse.json(connections)),
+    http.post(`${API}/settings/chat/connections/discover`, async ({ request }) => {
+      const body = await request.json() as ConnectionDraftRequest;
+      if (body.expected_revision !== connections.revision || body.expected_chat_revision !== connections.chat_revision) return conflict();
+      return HttpResponse.json({ models: SETTINGS_CATALOG.models, source: "remote", notice: "", revision: connections.revision });
+    }),
+    http.post(`${API}/settings/chat/connections`, async ({ request }) => {
+      const body = await request.json() as ConnectionSaveRequest;
+      if (body.expected_revision !== connections.revision || body.expected_chat_revision !== connections.chat_revision) return conflict();
+      const previous = connections.items.find((item) => item.id === body.id);
+      const item = { id: body.id ?? `new-${connections.revision}`, name: body.name, base_url: body.base_url, protocol: body.protocol,
+        reasoning_effort: body.reasoning_effort ?? "off", thinking_enabled: body.thinking_enabled ?? false,
+        has_secret: !body.clear_secret && (Boolean(body.secret) || previous?.has_secret === true),
+        models: body.models.map((model) => ({ ...model, provider: "Custom" as const, supported_efforts: [], supports_thinking: false, supports_tools: false, capabilities_known: false })) };
+      connections = { ...connections, revision: connections.revision + 1,
+        items: previous ? connections.items.map((current) => current.id === item.id ? item : current) : [...connections.items, item] };
+      return HttpResponse.json(connections);
+    }),
+    http.post(`${API}/settings/chat/connections/select`, async ({ request }) => {
+      const body = await request.json() as ConnectionSelectRequest;
+      if (body.expected_revision !== connections.revision || body.expected_chat_revision !== connections.chat_revision) return conflict();
+      const item = connections.items.find((connection) => connection.id === body.id)!;
+      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, model: body.model, base_url: item.base_url, protocol: item.protocol } };
+      connections = { ...connections, revision: connections.revision + 1, chat_revision: chat.revision,
+        active_connection_id: body.id, active_model: body.model };
+      return HttpResponse.json(connections);
+    }),
+    http.delete(`${API}/settings/chat/connections/:id`, ({ params }) => {
+      connections = { ...connections, revision: connections.revision + 1, items: connections.items.filter((item) => item.id !== params.id) };
+      return HttpResponse.json(connections);
+    }),
     http.get(`${API}/settings/chat`, () => HttpResponse.json(current())),
     http.get(`${API}/agent/skills`, () => HttpResponse.json(SKILLS)),
     http.get(`${API}/settings/agent`, () => HttpResponse.json(agent)),
@@ -90,6 +131,7 @@ export function settingsHandlers(): ReturnType<typeof http.get>[] {
     http.patch(`${API}/settings/chat`, async ({ request }) => {
       const body = await request.json() as SettingsUpdateRequest;
       if (body.expected_revision !== chat.revision) return conflict();
+      profiles[chat.fields.provider] = { ...chat.fields };
       chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, ...body.fields } as ChatSettingsSnapshotDto["fields"] };
       return HttpResponse.json(current());
     }),
@@ -108,6 +150,7 @@ export function settingsHandlers(): ReturnType<typeof http.get>[] {
 }
 
 export const handlers = [
+  http.get(`${API}/projects`, () => HttpResponse.json({ items: [] })),
   ...settingsHandlers(),
   http.post("".concat(API, "/session/exchange"), async () =>
     HttpResponse.json({

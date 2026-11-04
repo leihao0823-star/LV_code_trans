@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from lv_trans.workbench.errors import WorkbenchError
-from lv_trans.workbench.settings import SettingsService
+from lv_trans.workbench.settings import SETTINGS_FIELDS, SettingsService
 from lv_trans.workbench.store import WorkbenchStore
 
 
@@ -39,6 +39,161 @@ class FakeSecretStore:
     def clear(self, scope):
         self.values.pop(scope, None)
         self.cleared.append(scope)
+
+
+def _connection_payload(snapshot, name="Any vendor", **patch):
+    return dict({"name": name, "base_url": "https://arbitrary.example/api/v1", "protocol": "openai",
+                 "models": [{"wire_id": "glm-4", "display_name": "Exact remote ID"}],
+                 "reasoning_effort": "off", "thinking_enabled": False,
+                 "expected_revision": snapshot["revision"], "expected_chat_revision": snapshot["chat_revision"]}, **patch)
+
+
+def _select_connection(service, snapshot, identity, model="glm-4"):
+    return service.connections.select({"id": identity, "model": model,
+        "expected_revision": snapshot["revision"], "expected_chat_revision": snapshot["chat_revision"]})
+
+
+def test_connections_arbitrary_endpoint_accounts_and_frozen_credential_roundtrip(store):
+    from lv_trans.workbench.conversations import ConversationRepository
+    from lv_trans.workbench.production import make_client_factory
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    first = service.connections.save(_connection_payload(service.connections.snapshot()), "key-one")
+    first_id = first["items"][-1]["id"]
+    second = service.connections.save(_connection_payload(first, "Same origin, other account"), "key-two")
+    second_id = second["items"][-1]["id"]
+    assert first_id != second_id
+    assert service.get("chat").fields["provider"] == "GLM"
+    selected = _select_connection(service, second, first_id)
+    snapshot, key = service.runtime_chat()
+    assert key == "key-one" and snapshot.fields["model"] == "glm-4"
+    assert snapshot.fields["base_url"] == "https://arbitrary.example/api/v1"
+    conversation = ConversationRepository(store).create("frozen connection")
+    captured = service.capture_run(conversation.id, [])
+    selected = _select_connection(service, selected, second_id)
+    assert service.runtime_chat()[1] == "key-two"
+    assert captured.api_key == "key-one" and captured.chat_fields["model"] == "glm-4"
+    factory = make_client_factory(settings_reader=lambda: pytest.fail("must not reread"), secret_store=secrets)
+    client = factory(captured)
+    assert client.settings.api_key == "key-one"
+    assert client._chat_payload([{"role": "user", "content": "hello"}], stream=False)["model"] == "glm-4"
+    reopened = SettingsService(store, secret_store=secrets)
+    assert reopened.runtime_chat()[1] == "key-two"
+    assert reopened.connections.snapshot()["active_connection_id"] == second_id
+    encoded = str(store.execute(lambda conn: conn.execute("SELECT metadata_json FROM settings_metadata").fetchall()))
+    assert "key-one" not in encoded and "key-two" not in encoded
+    assert "credential_ref" not in str(selected)
+
+
+def test_connection_draft_discovery_is_read_only_and_does_not_rebind_saved_key(store, monkeypatch):
+    from lv_trans.workbench import model_discovery
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    saved = service.connections.save(_connection_payload(service.connections.snapshot()), "saved-key")
+    identity = saved["items"][-1]["id"]
+    observed = []
+    monkeypatch.setattr(model_discovery, "discover_models", lambda fields, key: observed.append((fields, key)) or {"models": [], "source": "remote", "notice": ""})
+    payload = _connection_payload(saved, id=identity)
+    service.connections.preview(payload, None)
+    assert observed[-1][1] == "saved-key"
+    service.connections.preview(dict(payload, base_url="https://other.example/v1"), None)
+    assert observed[-1][1] == ""
+    service.connections.preview(dict(payload, protocol="anthropic"), None)
+    assert observed[-1][1] == ""
+    service.connections.preview(dict(payload, base_url="https://other.example/v1"), "draft-key")
+    assert observed[-1][1] == "draft-key"
+    assert service.connections.snapshot() == saved
+    assert "draft-key" not in str(secrets.values)
+
+
+def test_connection_stale_save_selection_and_failure_preserve_existing_key(store):
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    stale = service.connections.snapshot()
+    saved = service.connections.save(_connection_payload(stale), "original-key")
+    identity = saved["items"][-1]["id"]
+    before = dict(secrets.values)
+    with pytest.raises(WorkbenchError) as error:
+        service.connections.save(_connection_payload(stale, id=identity), "stale-key")
+    assert error.value.code.value == "stale_revision" and secrets.values == before
+    with pytest.raises(WorkbenchError):
+        service.connections.save(_connection_payload(saved, id=identity, name=" "), "failed-key")
+    assert secrets.values == before and service.connections.snapshot() == saved
+    with pytest.raises(WorkbenchError):
+        _select_connection(service, saved, identity, "unselected-model")
+    assert service.connections.snapshot() == saved
+
+
+def test_connections_preserve_legacy_key_without_copying_and_delete_stays_deleted(store):
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    service.set_secret("chat", "legacy-glm-key")
+    original = dict(secrets.values)
+    initial = service.connections.snapshot()
+    legacy_id = initial["active_connection_id"]
+    saved = service.connections.save(_connection_payload(initial), "other-key")
+    identity = saved["items"][-1]["id"]
+    assert all(secrets.values[key] == value for key, value in original.items())
+    assert sum(value == "legacy-glm-key" for value in secrets.values.values()) == 1
+    selected = _select_connection(service, saved, identity)
+    deleted = service.connections.delete(legacy_id, selected["revision"], selected["chat_revision"])
+    assert legacy_id not in [item["id"] for item in deleted["items"]]
+    assert legacy_id not in [item["id"] for item in service.connections.snapshot()["items"]]
+    with pytest.raises(WorkbenchError):
+        service.connections.delete(identity, deleted["revision"], deleted["chat_revision"])
+
+
+@pytest.mark.parametrize("url", ["https://user:password@example.com/v1", "https://example.com/v1?key=private", "file:///models", "https://example.com/#token"])
+def test_connection_rejects_credentials_in_url_without_writes(store, url):
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    snapshot = service.connections.snapshot()
+    with pytest.raises(WorkbenchError):
+        service.connections.save(_connection_payload(snapshot, base_url=url), "fake-key")
+    assert service.connections.snapshot() == snapshot
+
+
+def test_connection_clear_key_is_scoped_and_current_config_edit_keeps_model(store):
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    first = service.connections.save(_connection_payload(service.connections.snapshot()), "one")
+    identity = first["items"][-1]["id"]
+    second = service.connections.save(_connection_payload(first, "other"), "two")
+    other_id = second["items"][-1]["id"]
+    selected = _select_connection(service, second, identity)
+    updated = service.connections.save(_connection_payload(selected, id=identity, clear_secret=True), None)
+    assert service.runtime_chat()[1] == ""
+    assert service.get("chat").fields["model"] == "glm-4"
+    updated = _select_connection(service, updated, other_id)
+    assert service.runtime_chat()[1] == "two"
+    assert not next(item for item in updated["items"] if item["id"] == identity)["has_secret"]
+
+
+def test_legacy_chat_edits_keep_same_connection_key_and_detach_only_when_leaving_it(store):
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    saved = service.connections.save(_connection_payload(service.connections.snapshot()), "connection-key")
+    identity = saved["items"][-1]["id"]
+    selected = _select_connection(service, saved, identity)
+    service.update("chat", selected["chat_revision"], {"reasoning_effort": "high"})
+    assert service.runtime_chat()[1] == "connection-key"
+    assert service.connections.snapshot()["active_connection_id"] == identity
+    current = service.get("chat")
+    service.update("chat", current.revision, {"model": "not-in-selected-models"})
+    assert service.runtime_chat()[1] == ""
+    assert service.connections.snapshot()["active_connection_id"] != identity
+
+
+@pytest.mark.parametrize("secret", ["", "x" * 8193, "header\r\ninjection"])
+def test_connection_secret_validation_precedes_discovery_and_writes(store, secret, monkeypatch):
+    from lv_trans.workbench import model_discovery
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    payload = _connection_payload(service.connections.snapshot())
+    monkeypatch.setattr(model_discovery, "discover_models", lambda *args: pytest.fail("invalid key reached network"))
+    with pytest.raises(WorkbenchError):
+        service.connections.preview(payload, secret)
+    with pytest.raises(WorkbenchError):
+        service.connections.save(payload, secret)
+    assert service.connections.snapshot()["revision"] == 0
 
 
 @pytest.fixture
@@ -247,7 +402,7 @@ def test_provider_switch_and_partial_legacy_projection(store):
     assert original.fields["model"] == "gpt-5.6-sol"
     assert original.fields["base_url"] == "https://api.openai.com/v1"
     changed = service.update("chat", 3, {"provider": "deepseek"})
-    assert changed.fields["model"] == "deepseek-v4-flash"
+    assert changed.fields["model"] == "deepseek-flash"
     assert changed.fields["base_url"] == "https://api.deepseek.com"
     changed = service.update("chat", 4, {"provider": "glm"})
     assert changed.fields["model"] == "glm-5.3"
@@ -256,12 +411,52 @@ def test_provider_switch_and_partial_legacy_projection(store):
     assert json.loads(saved) == changed.fields
 
 
-def test_provider_switch_preserves_custom_model_and_forwarder(store):
+def test_provider_switch_uses_independent_defaults_and_restores_saved_forwarder(store):
     service = SettingsService(store)
     service.update("chat", 0, {"model": "custom", "base_url": "http://localhost:9000/v1"})
     changed = service.update("chat", 1, {"provider": "GPT"})
-    assert changed.fields["model"] == "custom"
-    assert changed.fields["base_url"] == "http://localhost:9000/v1"
+    assert changed.fields["model"] == "gpt-5.6-sol"
+    assert changed.fields["base_url"] == "https://api.openai.com/v1"
+    restored = service.update("chat", 2, {"provider": "GLM"})
+    assert restored.fields["model"] == "custom"
+    assert restored.fields["base_url"] == "http://localhost:9000/v1"
+
+
+def test_provider_profiles_keep_separate_configuration_and_credentials_across_service_restart(store):
+    import json
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    glm = service.update("chat", 0, {"model": "custom-glm", "base_url": "http://localhost:9000/v1",
+                                   "protocol": "anthropic", "reasoning_effort": "max", "thinking_enabled": True})
+    service.set_secret("chat", "glm-private-key", glm.revision)
+    ds = service.update("chat", glm.revision, {"provider": "DeepSeek", "reasoning_effort": "low", "thinking_enabled": False})
+    service.set_secret("chat", "ds-private-key", ds.revision)
+    gpt = service.update("chat", ds.revision, {"provider": "GPT", "reasoning_effort": "high"})
+    service.set_secret("chat", "gpt-private-key", gpt.revision)
+    service = SettingsService(store, secret_store=secrets)
+    expected = {"GLM": glm.fields, "DeepSeek": ds.fields, "GPT": gpt.fields}
+    for provider, key in (("GLM", "glm-private-key"), ("DeepSeek", "ds-private-key"), ("GPT", "gpt-private-key")):
+        snapshot = service.update("chat", service.get("chat").revision, {"provider": provider})
+        assert snapshot.fields == expected[provider]
+        assert snapshot.provider_profiles == expected
+        assert service.runtime_chat()[1] == key
+        encoded = json.dumps(snapshot.to_dto())
+        assert "private-key" not in encoded
+        assert set(snapshot.provider_profiles[provider]) == SETTINGS_FIELDS["chat"]
+    stored = store.execute(lambda connection: connection.execute(
+        "SELECT metadata_json FROM settings_metadata WHERE scope LIKE 'chat-provider:%'").fetchall())
+    assert len(stored) == 3 and "private-key" not in json.dumps(stored)
+
+
+def test_stale_chat_save_cannot_overwrite_provider_profiles(store):
+    service = SettingsService(store)
+    service.update("chat", 0, {"model": "saved-glm"})
+    service.update("chat", 1, {"provider": "DeepSeek"})
+    before = service.get("chat").provider_profiles
+    with pytest.raises(WorkbenchError) as error:
+        service.update("chat", 1, {"provider": "GLM", "model": "must-not-save"})
+    assert error.value.code.value == "stale_revision"
+    assert service.get("chat").provider_profiles == before
 
 
 def test_secrets_provider_origin_isolation_and_cas(store):
@@ -384,7 +579,7 @@ def test_factory_uses_matching_configuration_and_key_on_every_run(store, fake_dp
     second = factory(second_config)
     assert (first.provider, first.model, first.api_key) == ("GLM", "glm-5.3", "glm-key")
     assert (second.provider, second.model, second.base_url, second.api_key) == (
-        "DeepSeek", "deepseek-v4-flash", "https://api.deepseek.com", "deepseek-key")
+        "DeepSeek", "deepseek-flash", "https://api.deepseek.com", "deepseek-key")
 
 
 def test_secret_write_and_provider_change_are_serialized(store):

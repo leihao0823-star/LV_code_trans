@@ -15,6 +15,115 @@ pytest.importorskip("httpx", reason="可选 API 测试依赖 httpx 不可用")
 from workbench_api_support import ApiHarness  # noqa: E402
 
 
+@pytest.mark.parametrize("outcome", ["queued_cancel", "initialization_failure", "enqueue_failure"])
+def test_storage_idle_guard_is_released_on_early_run_exit(tmp_path, monkeypatch, outcome):
+    from lv_trans.workbench.errors import WorkbenchError
+    from lv_trans.workbench.storage import ManagedStorage
+    storage = ManagedStorage(tmp_path / "runtime", maintenance_seconds=0)
+    harness = ApiHarness(tmp_path / "storage.db", storage=storage)
+    try:
+        unit = storage.begin("old-request")
+        unit.write_text(unit.path / "report.json", "{}")
+        storage.finish(unit.unit_id)
+        conversation = harness.service.create_conversation()
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic setup failure")
+        if outcome == "initialization_failure":
+            monkeypatch.setattr(harness.service.engine, "_client_factory", fail)
+        elif outcome == "enqueue_failure":
+            monkeypatch.setattr(harness.scheduler, "submit", fail)
+        if outcome == "queued_cancel":
+            run = harness.service.send_message(conversation.id, "queued", idempotency_key="once")
+            response = harness.client.post("/api/v1/storage/cleanup", headers=harness.headers())
+            assert response.status_code == 200
+            assert response.json()["pending"] and response.json()["freed_files"] == 0
+            assert (unit.path / "report.json").exists()
+            harness.service.cancel_run(conversation.id, run.request_id)
+        else:
+            with pytest.raises(WorkbenchError):
+                harness.service.send_message(conversation.id, "failure", idempotency_key="once")
+        response = harness.client.post("/api/v1/storage/cleanup", headers=harness.headers())
+        assert response.status_code == 200 and response.json()["freed_files"] == 2
+        assert not response.json()["pending"] and not unit.path.exists()
+    finally:
+        harness.close(); storage.close()
+
+
+def test_storage_policy_cleanup_and_http_authority(tmp_path):
+    from lv_trans.workbench.storage import ManagedStorage
+    storage = ManagedStorage(tmp_path / "runtime", maintenance_seconds=0)
+    harness = ApiHarness(tmp_path / "storage.db", storage=storage)
+    try:
+        headers = harness.headers()
+        current = harness.client.get("/api/v1/storage", headers=headers)
+        assert current.status_code == 200
+        body = current.json()
+        unit = storage.begin("synthetic")
+        unit.write_text(unit.path / "sample.txt", "cache")
+        storage.finish(unit.unit_id)
+        assert harness.client.post("/api/v1/storage/cleanup", headers=harness.headers(token=False)).status_code == 401
+        assert (unit.path / "sample.txt").exists()
+        changed = {"expected_revision": body["revision"], "policy": dict(body["policy"], cache_max_files=100)}
+        update = harness.client.patch("/api/v1/storage/policy", headers=headers, json=changed)
+        assert update.status_code == 200 and update.json()["policy"]["cache_max_files"] == 100
+        assert harness.client.patch("/api/v1/storage/policy", headers=headers, json=changed).status_code == 409
+        bad = {"expected_revision": update.json()["revision"], "policy": dict(body["policy"], cache_max_files=True)}
+        assert harness.client.patch("/api/v1/storage/policy", headers=headers, json=bad).status_code == 422
+        result = harness.client.post("/api/v1/storage/cleanup", headers=headers)
+        assert result.status_code == 200 and result.json()["freed_files"] == 2
+        assert not unit.path.exists()
+    finally:
+        harness.close()
+        storage.close()
+
+
+def test_artifact_retention_is_context_bound_and_expiration_is_explicit(tmp_path):
+    from lv_trans.workbench.storage import ManagedStorage
+    storage = ManagedStorage(tmp_path / "runtime", maintenance_seconds=0)
+    harness = ApiHarness(tmp_path / "storage.db", storage=storage)
+    try:
+        conversation = harness.service.create_conversation()
+        other = harness.service.create_conversation()
+        run = harness.service.send_message(conversation.id, "storage", idempotency_key="retention")
+        unit = storage.begin(run.request_id)
+        path = unit.path / "report.json"
+        unit.write_text(path, "{}")
+        artifact = harness.service.artifacts.register(run.request_id, output_root=str(unit.path),
+            backend_path=str(path), target="", kind="report")
+        storage.finish(unit.unit_id)
+        base = "/api/v1/artifacts/" + artifact.artifact_id
+        scope = dict(conversation_id=conversation.id, request_id=run.request_id)
+        headers = harness.headers()
+        assert harness.client.post(base + "/retain", params=dict(scope, conversation_id=other.id), headers=headers).status_code == 404
+        response = harness.client.post(base + "/retain", params=scope, headers=headers)
+        assert response.status_code == 200 and response.json()["storage_state"] == "retained"
+        storage.collect(clear=True)
+        assert path.exists()
+        assert harness.client.post(base + "/release", params=scope, headers=headers).json()["storage_state"] == "cache"
+        storage.collect(clear=True)
+        assert harness.client.get(base + "/preview", params=scope, headers=headers).status_code == 410
+        assert harness.client.post(base + "/retain", params=scope, headers=headers).status_code == 410
+    finally:
+        harness.close(); storage.close()
+
+
+def test_first_accepted_message_renames_new_chat_without_model_call(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        response = harness.client.post("/api/v1/conversations/{}/runs".format(conversation.id),
+            headers=harness.headers(), json={"message": "分析温度采集 VI", "idempotency_key": "first-title"})
+        assert response.status_code == 201, response.text
+        listed = harness.client.get("/api/v1/conversations", headers=harness.headers()).json()["items"]
+        assert listed[0]["title"] == "分析温度采集 VI"
+        assert harness.service.get_conversation(conversation.id).revision == conversation.revision
+        assert len(harness.scheduler._entries) == 1
+        # The scheduler has not executed a provider call to generate this title.
+        assert not harness.scheduler._entries[0]["future"].done()
+    finally:
+        harness.close()
+
+
 def test_capabilities_and_exchange_payload(tmp_path):
     harness = ApiHarness(tmp_path / "app.db")
     try:
@@ -564,6 +673,7 @@ def test_artifact_wire_dtos_and_openapi_are_path_free(tmp_path, size_bytes):
             "artifact_id": artifact.artifact_id, "request_id": run.request_id,
             "target": "python", "kind": "code", "display_name": "result.py",
             "revision": 1, "updated_at": artifact.updated_at,
+            "storage_state": "legacy",
         }
         for response in (listed, metadata, preview):
             assert response.status_code == 200

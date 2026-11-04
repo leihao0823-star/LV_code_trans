@@ -29,6 +29,8 @@ from ..graph.dependency import dependency_layers
 from ..output_layout import subvi_analysis_path
 from ..registry.hashing import sha256_text
 
+from ..common.output import write_output_text
+
 PAGE_CHARS = 9000
 PAGE_OVERLAP_CHARS = 400
 NOTE_CHARS = 1200
@@ -1001,7 +1003,7 @@ class SubVIAnalysisRunner:
         }
         try:
             artifact.parent.mkdir(parents=True, exist_ok=True)
-            artifact.write_text(
+            write_output_text(artifact,
                 json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                 encoding="utf-8",
             )

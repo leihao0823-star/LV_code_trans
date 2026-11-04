@@ -27,8 +27,9 @@ from ..desktop_client import (
     ModelSettings,
 )
 from ..desktop_secrets import protect_secret, unprotect_secret
-from ..desktop_tools import DesktopToolRegistry
+from ..desktop_tools import DesktopToolRegistry, _path_key
 from .execution import CancelHooks, ToolExecutionContext
+from .errors import WorkbenchError, WorkbenchErrorCode
 from .model_settings import canonical_fields
 from .tool_results import adapt_tool_result
 from ..llm.defaults import MODEL_EXECUTION_FIELDS
@@ -161,16 +162,26 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         conversations: Any,
         output_root: Optional[Path] = None,
         publication_service=None,
+        storage=None,
     ) -> None:
         self._wb_conversations = conversations
         self._wb_execution: Optional[ToolExecutionContext] = None
         self._wb_output_root = ""
+        self._storage = storage
+        self._storage_workspace = None
+        self._storage_history_leases = {}
+        self._storage_finished = False
+        self._storage_retained = False
+        self._storage_output_lock = threading.RLock()
+        if storage is not None and publication_service is not None:
+            raise ValueError("Publication storage requires its own authority-bound lifecycle")
         super().__init__(
             com_broker=com_broker,
             output_root=output_root,
             approval_callback=self._bridge_approval,
             publication_service=publication_service,
         )
+        self._legacy_output_root = self.output_root
 
     def attach_context(self, execution: ToolExecutionContext) -> None:
         """引擎在 submit 内调用：策略随 run 冻结（§3 规则 3）。"""
@@ -189,10 +200,51 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         # 转换目标文件夹授权经 apply_grants_to_policy 已并入会话 approved
         # folders；语言目标（python/c）与旧链一致由消息文本推断。
 
+    def runtime_output_root(self) -> Path:
+        with self._storage_output_lock:
+            if self._storage is not None:
+                if self._storage_finished or self._wb_execution is None:
+                    raise OSError("Request output scope is not active")
+                if self._storage_workspace is None:
+                    self._storage_workspace = self._storage.begin(self._wb_execution.context.request_id)
+                    self.output_root = self._storage_workspace.path
+                    self._sdk_cache_dir = self.output_root / "sdk_cache"
+                    self._wb_output_root = str(self.output_root)
+                if self.output_root != self._storage_workspace.path:
+                    raise OSError("Request output root changed")
+            return self.output_root
+
+    def _load_sdk_cache(self) -> None:
+        if self._storage is not None:
+            destination = self._sdk_cache_dir
+            with self._storage.borrow_latest("sdk_cache/subvi_signatures.json") as cached:
+                if cached is not None:
+                    try:
+                        self._sdk_cache_dir = cached.parent
+                        super()._load_sdk_cache()
+                    finally:
+                        self._sdk_cache_dir = destination
+                    return
+        super()._load_sdk_cache()
+
+    def _save_sdk_cache(self) -> None:
+        try:
+            self.runtime_output_root()
+            super()._save_sdk_cache()
+        except OSError:
+            return  # Preserve the existing best-effort signature-cache contract.
+        except WorkbenchError as error:
+            if error.code is not WorkbenchErrorCode.storage_quota:
+                raise
+
     def _execute_authorized(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        # Public execute and Runtime both dispatch through the sole authorized
-        # adapter, retaining resource/approval/COM gates without recursive dispatch.
+        # Tool and subtask producers resolve the same single request-owned root.
+        self.runtime_output_root()
+        if self._storage_workspace is not None:
+            self._storage_workspace.checkpoint()
         result = super()._execute_authorized(name, arguments)
+        if self._storage_workspace is not None:
+            self._storage_workspace.checkpoint()
         execution = self._wb_execution
         if execution is not None and callable(execution.publish_tool_result):
             if self._publication_service is not None:
@@ -213,6 +265,70 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
                     target=self._allowed_conversion_target or "",
                 ))
         return result
+
+    def _write_output_text(self, path: Path, text: str, *, encoding: str = "utf-8") -> int:
+        if self._storage is not None:
+            if self._storage_workspace is None or self._storage.unit_for_path(path) != self._storage_workspace.unit_id:
+                raise OSError("当前输出路径不属于本轮受管目录")
+            return self._storage_workspace.write_text(path, text, encoding=encoding)
+        return super()._write_output_text(path, text, encoding=encoding)
+
+    def retain_registered_artifact(self, record: Any) -> None:
+        # Only the engine's successful registration receipt can turn generated
+        # source into a retained deliverable. A declared missing file cannot.
+        if (self._storage_workspace is not None and record.kind == "code"
+                and record.request_id == self._wb_execution.context.request_id
+                and record.manifest.get("storage_unit") == self._storage_workspace.unit_id):
+            self._storage_retained = True
+
+    def _contains_analysis_path(self, path: Path) -> bool:
+        if super()._contains_analysis_path(path):
+            return True
+        if self._storage is None:
+            return False
+        unit_id = self._storage.unit_for_path(path)
+        if unit_id is None:
+            # The legacy shared root remains readable; it is never GC enrolled.
+            try:
+                path.resolve().relative_to(self._legacy_output_root)
+                return True
+            except ValueError:
+                return False
+        if unit_id not in self._storage_history_leases:
+            lease = self._storage.lease(unit_id)
+            try:
+                lease.__enter__()
+            except (WorkbenchError, OSError):
+                return False
+            self._storage_history_leases[unit_id] = lease
+        return True
+
+    def finish_storage(self) -> None:
+        with self._storage_output_lock:
+            if self._storage_finished:
+                return
+            self._storage_finished = True
+        def released() -> bool:
+            observation = self.owner_resources().observation()
+            return observation.active == 0 and observation.pending == 0 and observation.unsupported == 0
+        def release_history() -> None:
+            for lease in self._storage_history_leases.values():
+                lease.__exit__(None, None, None)
+            self._storage_history_leases.clear()
+        if self._storage_workspace is not None:
+            self._storage.finish(self._storage_workspace.unit_id,
+                retained=self._storage_retained, released=released, on_released=release_history)
+        else:
+            release_history()
+
+    def record_analysis_status(self, vi_path: Path, status: str) -> None:
+        if self._storage is not None:
+            raw = self._logic_tree_file_by_path.get(_path_key(vi_path))
+            if raw and (self._storage_workspace is None or self._storage.unit_for_path(Path(raw)) != self._storage_workspace.unit_id):
+                # Historical material is immutable. This turn's model status is
+                # still recorded in its run/events, not written over an old proof.
+                return
+        super().record_analysis_status(vi_path, status)
 
     def _bridge_approval(self, request: Any) -> bool:
         execution = self._wb_execution
@@ -245,6 +361,7 @@ def make_registry_factory(
     com_broker: Any,
     conversations_reader: Callable[[], Any],
     output_root: Path,
+    storage=None,
 ) -> Callable[[], WorkbenchToolRegistry]:
     """registry 工厂；conversations_reader 延迟取用（service 装配晚于工厂）。"""
 
@@ -253,6 +370,7 @@ def make_registry_factory(
             com_broker=com_broker,
             conversations=conversations_reader(),
             output_root=output_root,
+            storage=storage,
         )
 
     return factory

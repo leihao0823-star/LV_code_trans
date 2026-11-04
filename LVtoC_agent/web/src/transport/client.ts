@@ -8,6 +8,10 @@
 
 import type {
   AgentSettingsUpdateRequest,
+  ChatConnectionsDto,
+  ConnectionDraftRequest,
+  ConnectionSaveRequest,
+  ConnectionSelectRequest,
   AgentSettingsSnapshotDto,
   SkillsResponse,
   ApprovalDecisionRequest,
@@ -41,6 +45,9 @@ import type {
   MessagesResponse,
   PickerRequest,
   PickerResult,
+  WorkspaceProjectDto,
+  ProjectFolderDto,
+  ProjectConversationDto,
   PolicyUpdateRequest,
   PolicyUpdateResponse,
   RunCancelResponse,
@@ -60,6 +67,55 @@ import { matching, responses } from "../contracts/responses";
 const enc = encodeURIComponent;
 
 export const api = {
+  getStorage(signal?: AbortSignal) {
+    return request("/storage", responses.storage, { signal });
+  },
+  updateStorage(policy: import("../contracts/api").StoragePolicyDto, expectedRevision: number) {
+    return request("/storage/policy", responses.storage,
+      { method: "PATCH", body: { policy, expected_revision: expectedRevision } });
+  },
+  cleanStorage() {
+    return request("/storage/cleanup", responses.storageCleanup, { method: "POST" });
+  },
+  retainArtifact(artifactId: string, context: { conversation_id: string; request_id: string }) {
+    return request(`/artifacts/${enc(artifactId)}/retain?${new URLSearchParams(context)}`,
+      responses.artifact, { method: "POST" });
+  },
+  releaseArtifact(artifactId: string, context: { conversation_id: string; request_id: string }) {
+    return request(`/artifacts/${enc(artifactId)}/release?${new URLSearchParams(context)}`,
+      responses.artifact, { method: "POST" });
+  },
+  getConnections(signal?: AbortSignal): Promise<ChatConnectionsDto> {
+    return request("/settings/chat/connections", responses.connections, { signal });
+  },
+  discoverConnection(payload: ConnectionDraftRequest, signal?: AbortSignal) {
+    return request("/settings/chat/connections/discover", responses.models, { method: "POST", body: payload, signal });
+  },
+  saveConnection(payload: ConnectionSaveRequest): Promise<ChatConnectionsDto> {
+    return request("/settings/chat/connections", responses.connections, { method: "POST", body: payload });
+  },
+  selectConnection(payload: ConnectionSelectRequest): Promise<ChatConnectionsDto> {
+    return request("/settings/chat/connections/select", responses.connections, { method: "POST", body: payload });
+  },
+  deleteConnection(id: string, revision: number, chatRevision: number): Promise<ChatConnectionsDto> {
+    return request(`/settings/chat/connections/${enc(id)}?expected_revision=${revision}&expected_chat_revision=${chatRevision}`,
+      responses.connections, { method: "DELETE" });
+  },
+  listProjects(signal?: AbortSignal): Promise<{ items: WorkspaceProjectDto[] }> {
+    return request("/projects", responses.projects, { signal });
+  },
+  selectProjectFolder(): Promise<ProjectFolderDto> {
+    return request("/projects/folders", responses.projectFolder, { method: "POST" });
+  },
+  discardProjectFolder(id: string): Promise<{ discarded: boolean }> {
+    return request(`/projects/folders/${enc(id)}`, responses.discarded, { method: "DELETE" });
+  },
+  createProject(payload: { name: string; selection_id: string }): Promise<WorkspaceProjectDto> {
+    return request("/projects", responses.project, { method: "POST", body: payload });
+  },
+  createProjectConversation(id: string): Promise<ProjectConversationDto> {
+    return request(`/projects/${enc(id)}/conversations`, responses.projectConversation, { method: "POST" });
+  },
   // -- session ----------------------------------------------------------------
 
   exchange(payload: ExchangeRequest, signal?: AbortSignal): Promise<ExchangeResponse> {

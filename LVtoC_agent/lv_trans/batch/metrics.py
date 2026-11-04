@@ -7,6 +7,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from ..common.output import write_output_text
+
 
 @dataclass
 class RunMetrics:
@@ -72,7 +74,7 @@ class MetricsCollector:
 
     def save(self, path: Path) -> None:
         m = self.finalize()
-        path.write_text(
+        write_output_text(path,
             json.dumps(asdict(m), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )

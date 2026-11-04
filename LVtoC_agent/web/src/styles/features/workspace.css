@@ -104,6 +104,8 @@
 .wb-composer-tools { flex: 1; }
 .wb-composer-send { flex: none; }
 .wb-model-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 0 1 auto; }
+.wb-model-group-name { margin: 8px 10px 4px; color: var(--text-secondary); font-size: 11px; }
+.wb-model-picker-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--border-subtle); margin-top: 12px; padding-top: 8px; }
 .wb-model-controls > .wb-composer-summary:first-child { min-width: 80px; max-width: 280px; }
 .wb-model-controls > .wb-composer-summary:first-child > span:first-child { flex: 1; }
 .wb-mode-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; flex: none; }

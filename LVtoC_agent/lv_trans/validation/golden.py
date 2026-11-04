@@ -13,6 +13,8 @@ from typing import Callable
 
 from ..contracts.generated_result import GeneratedRunResult, decode_generated_result
 
+from ..common.output import write_output_text
+
 
 class ValidationLevel(str, Enum):
     """Escalating checks: signature → I/O values → persistent state."""
@@ -194,7 +196,7 @@ class GoldenValidator:
         return result
 
     def save_report(self, results: list[GoldenResult], path: Path) -> None:
-        path.write_text(json.dumps([asdict(r) for r in results], ensure_ascii=False, indent=2), encoding="utf-8")
+        write_output_text(path, json.dumps([asdict(r) for r in results], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _case_id(case) -> str:

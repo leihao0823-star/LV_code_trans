@@ -63,6 +63,29 @@ def _create(runs, conversation, *, key="key-1", digest="digest-1", config=None):
 # -- creation -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("title", ["新对话", "手动标题"])
+def test_first_user_message_names_only_default_conversation(store, runs, title):
+    repository = ConversationRepository(store)
+    conversation = repository.create(title)
+    text = "请分析这个 VI 的数据流，并说明各个输入输出与错误处理逻辑。"
+    request = CreateRunInput(conversation_id=conversation.id, idempotency_key="first", request_digest="first")
+    accepted = runs.create_run(request, user_text=text + "\n\n本轮选择的附件（路径数据）：\nprivate-path")
+    renamed = repository.get(conversation.id)
+    assert renamed.title == (text[:24] + "…" if title == "新对话" else title)
+    assert renamed.revision == conversation.revision
+    repository.rename(conversation.id, "用户修改后的标题", renamed.revision)
+    assert runs.create_run(request, user_text=text).record.request_id == accepted.record.request_id
+    assert repository.get(conversation.id).title == "用户修改后的标题"
+
+
+def test_auto_title_uses_only_first_user_message_and_never_attachment_paths(store, runs):
+    repository = ConversationRepository(store)
+    conversation = repository.create()
+    request = CreateRunInput(conversation_id=conversation.id, idempotency_key="first", request_digest="first")
+    runs.create_run(request, user_text="分析文件夹\n\n本轮选择的附件（路径数据）：\nprivate-path")
+    assert repository.get(conversation.id).title == "分析文件夹"
+
+
 def test_create_run_persists_created_event_and_projection(runs, conversation):
     created = _create(runs, conversation)
     assert created.created is True

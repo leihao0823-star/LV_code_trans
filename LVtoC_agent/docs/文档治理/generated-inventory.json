@@ -121,7 +121,7 @@
       ],
       "nested_environment_keys": [],
       "path": "lv_trans/agent/config.py",
-      "sha256": "423b6f7290828e1644cb9b7a36cac05776457b752867703ac4e39fbd413d9a2a"
+      "sha256": "5e9ce946b7c6f1f08af80e81fd6b6fe34cdaa4dc60a10cdb030759e883483bb2"
     },
     {
       "classes": [
@@ -195,7 +195,7 @@
       "mapping_keys": [],
       "nested_environment_keys": [],
       "path": "lv_trans/llm/config.py",
-      "sha256": "dcea0b7366988d93b4a9a8f5d3e1bb38a1695052f8c26006c80a97bd51fe4499"
+      "sha256": "8bfd89d88852bb8f90931b46c6f0ab1a2bdc4d9eb5d5a6758f37932fd4e3b5e2"
     },
     {
       "classes": [
@@ -241,7 +241,7 @@
       ],
       "nested_environment_keys": [],
       "path": "lv_trans/llm/defaults.py",
-      "sha256": "df81c58bd815b3098c6883176222c0fcfaa5270f75d47859360ef7ad4580f7a0"
+      "sha256": "228af626f62be22ce44b8a3ac5e6679015616ae936597a5b2cae20093e4cb7ef"
     },
     {
       "classes": [],
@@ -324,7 +324,7 @@
       "mapping_keys": [],
       "nested_environment_keys": [],
       "path": "lv_trans/contracts/budgets.py",
-      "sha256": "b2e0e38360b667428a46c8c353bba8b17253667043f62732a146a5de3aa776d4"
+      "sha256": "1bc74ac0c6b10e4d06048228cacb15921fe87cec6fd58bb9ea97fdce9a22d5de"
     },
     {
       "classes": [
@@ -372,14 +372,15 @@
             "openai",
             "chatgpt",
             "deepseek",
-            "深度求索"
+            "深度求索",
+            "custom"
           ],
           "name": "PROVIDERS"
         }
       ],
       "nested_environment_keys": [],
       "path": "lv_trans/workbench/model_settings.py",
-      "sha256": "a2de72bf7e38a57e472befdd90be0e6818d3d4c59f02e297af55941638eabad7"
+      "sha256": "5fa83416e37fac63e7cdf05aaaf634c4689cf5cabe47cf424aff2e1be0dd6dab"
     },
     {
       "classes": [
@@ -408,7 +409,7 @@
       "mapping_keys": [],
       "nested_environment_keys": [],
       "path": "lv_trans/contracts/model.py",
-      "sha256": "5f0b3464723d09273e4705522408c0c1bf2166639e6b239086b85df8983f3c73"
+      "sha256": "a59dc22a83c24ba494f3fbdbc247fae469688c748d2a87867b286cbde121c0ff"
     },
     {
       "classes": [
@@ -487,7 +488,7 @@
         "main"
       ],
       "path": "scripts/build_desktop_agent_exe.py",
-      "sha256": "7b7fa20fc65c9d5bbaf5742e038e8b57b9ea169cc048aff2bef7383e69c0d2be"
+      "sha256": "8441c75d91d52fe88147a522b5bba99bd26ca13fbc3dce64c6d248d9f016f827"
     },
     {
       "cli_flags": [],
@@ -498,7 +499,7 @@
         "main"
       ],
       "path": "scripts/build_desktop_icon.py",
-      "sha256": "24305b759fa5d1186f9116a23ec51d2cd3d36f84b0004e08bb97f6ee2bf4e2d6"
+      "sha256": "96c1dee4c31c10c05aa60ace0b46cc423a6bd640eb3dc9d06ebaf74379223845"
     },
     {
       "cli_flags": [
@@ -513,7 +514,7 @@
         "main"
       ],
       "path": "scripts/build_electron_desktop.py",
-      "sha256": "a16e6e1a3b09aff3373b73cf042953077d684884e12075b9a5da3c6419c52f04"
+      "sha256": "00778975a91ce9eb47f91fa7243168292f1e71a89e3c640a0b481cbc2eccb504"
     },
     {
       "cli_flags": [
@@ -527,7 +528,7 @@
         "main"
       ],
       "path": "scripts/build_lvgraph_validation_manifest.py",
-      "sha256": "27cc2abc1be4f9e39db456980892459fa0ef3663bc4d86965897ee7bf7ebd6a5"
+      "sha256": "8fd3394a3ee9850c2b8fd18646ec8cd349d137ef4441011a2a52216a6e6f777b"
     },
     {
       "cli_flags": [
@@ -548,7 +549,7 @@
         "main"
       ],
       "path": "scripts/build_ni_examples_sdk.py",
-      "sha256": "ac40ddf56b9c6f1d71c2a913bdc5a92e90483527def20dbded52a6f1d99e468e"
+      "sha256": "addfc7ae39bace71e3201f3a6a878a05bc1004806e5dc02b8f23feb732c18b22"
     },
     {
       "cli_flags": [],
@@ -573,7 +574,7 @@
         "main"
       ],
       "path": "scripts/c_coverage_report.py",
-      "sha256": "55c7c60965b85a91c53c95bc9ba4d12f933f23836c2f3adc265f7ab83b1d1637"
+      "sha256": "aedfbe1c8dc136e9e8fb591a958661a2e39798b92ae149cb2cb2ae0eb028cd8a"
     },
     {
       "cli_flags": [
@@ -643,7 +644,7 @@
         "main"
       ],
       "path": "scripts/compare_lvgraph_advisor.py",
-      "sha256": "68fb94e8ce1e814a166af1ff6bae6c96040e024c1a79a1782e5ef243b74137db"
+      "sha256": "08b0ee57bf07d16c5441614b1d4be23276d1c1536979e57a65b5874009ca9b33"
     },
     {
       "cli_flags": [],
@@ -652,7 +653,7 @@
         "main"
       ],
       "path": "scripts/generate_sse_fixture.py",
-      "sha256": "d44d5631ccc031867f34e232767a1c9a28df1b219bd7609b5fb519a28a87117c"
+      "sha256": "c85d093fc344aa89752f14f4acd37c996a7bc3c7ed0f6528c71aa6803d610b24"
     },
     {
       "cli_flags": [
@@ -662,7 +663,7 @@
         "main"
       ],
       "path": "scripts/merge_sdk.py",
-      "sha256": "79e99e8930562f399d48c8e915cb36ca234732af690e4a7c464b0022b1d72e5e"
+      "sha256": "82d0fe1aeb79c9aad71fcf8ba55bab93b56079746036c141888c9381a4d4a252"
     },
     {
       "cli_flags": [
@@ -707,7 +708,7 @@
         "run_matrix"
       ],
       "path": "scripts/recovery_fixture_matrix.py",
-      "sha256": "7ea9fd5d499fb13dd647b2099646a40c467cb618cfe8852cc4cbb89e9029cc73"
+      "sha256": "d09ac349a74f0d5adc7108a32b93ec691c50c084b0c3c9a3b738e571575eabe1"
     },
     {
       "cli_flags": [
@@ -741,7 +742,7 @@
         "main"
       ],
       "path": "scripts/rehearse_recovery_contracts.py",
-      "sha256": "5bb91cf13816b24add85861b7b4f31a69d68e1d2a7dbca25546ad783b448e70f"
+      "sha256": "0fe3c29ee310e3ac2a3d1aa4e7761f10cbea992705749a8b67c023ec70cdb5ef"
     },
     {
       "cli_flags": [
@@ -786,7 +787,7 @@
         "main"
       ],
       "path": "scripts/run_architecture_benchmark.py",
-      "sha256": "b7c23181a84895106b71a8aca6e3a2a8f3e9e87803ec8a006ba5670948ed6776"
+      "sha256": "3d4b96dae3b1b43f6c30896332f4c2df79df8a76443718f3c8a79eebe951e80f"
     },
     {
       "cli_flags": [
@@ -838,7 +839,7 @@
         "main"
       ],
       "path": "scripts/run_electron_backend.py",
-      "sha256": "cbea11c78ffa82d4052182d411ae311fd2cfaf3f815f268415178b1e1290eb55"
+      "sha256": "34d4db5c12fc2e1a2475b8e20a7a9f7f16148692009a08c336f25025e267cd6c"
     },
     {
       "cli_flags": [
@@ -864,7 +865,7 @@
         "_observe"
       ],
       "path": "scripts/run_native_history_benchmark.py",
-      "sha256": "74d83bebb218b7e10e8d168e876cb548ec3930c2a8cc4ce00461805e0ba74cf3"
+      "sha256": "1462d2ae499303d270aed5ccc9290518af33954153a47e98553af4c3590079b5"
     },
     {
       "cli_flags": [
@@ -885,7 +886,7 @@
         "main"
       ],
       "path": "scripts/run_ni_advisor_validation.py",
-      "sha256": "3f8b1a147aa3b114530f59250b2d72f3036c21a04004b675942e58ae39384243"
+      "sha256": "239f233c6912035d918f5feba6cbaf77f2d84380eac2589b4a3547e242a12a84"
     },
     {
       "cli_flags": [
@@ -910,7 +911,7 @@
         "main"
       ],
       "path": "scripts/run_owned_resource_tests.py",
-      "sha256": "5c52d134a20b78508d63d460509d6c7c2f47029725ea947b8be6b22ce84ad2ce"
+      "sha256": "780d329a9bfaa036847d3ffe4b15bd5ae43ca868a78e766dcbaa5b0fdaf84f3b"
     },
     {
       "cli_flags": [
@@ -955,7 +956,7 @@
         "main"
       ],
       "path": "scripts/run_test_layers.py",
-      "sha256": "1a4d7e41e805d367baf9059d455753ef9d2dc9195ce921a404a34a0dd47314ba"
+      "sha256": "90cd8d95d98109a3a48bfe019c7dab53878e98742f78759bdfa2707570b24f50"
     },
     {
       "cli_flags": [
@@ -987,7 +988,7 @@
         "main"
       ],
       "path": "scripts/run_vi_behavior_probe.py",
-      "sha256": "f35461ccfabd40c6d6b4216a2a70f61ff2c4a74643d4873927082deedbf399b3"
+      "sha256": "04df30bc8d4db1926bfeb3adfdad8409e533ff54d3dca9378fb64b9e16ae71cb"
     },
     {
       "cli_flags": [
@@ -1103,9 +1104,9 @@
     }
   ],
   "tool_result_source": "lv_trans/agent/tool_results.py",
-  "tool_result_source_sha256": "32d592887f2e770ae8e443adda67106bb3e5182bad9db2efe7ca853bed4fe574",
+  "tool_result_source_sha256": "5ba3bfa363ca52d2417402596aae627c060d5ef63f04cbf25210018ca38f5c04",
   "tool_source": "lv_trans/agent/tool_definitions.py",
-  "tool_source_sha256": "9363c7195d790838351c31f13e0d9dca44fd6f94567fe91cfca2d0a401772bfe",
+  "tool_source_sha256": "18bce8128502d03b017670fe2057c1ac2d333484f52ae9bcd92fa4305535e96b",
   "tools": [
     {
       "name": "inspect_vi",

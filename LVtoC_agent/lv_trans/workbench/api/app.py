@@ -47,6 +47,8 @@ STATUS_BY_CODE: Dict[WorkbenchErrorCode, int] = {
     WorkbenchErrorCode.approval_conflict: 409,
     WorkbenchErrorCode.grant_already_consumed: 409,
     WorkbenchErrorCode.artifact_changed: 409,
+    WorkbenchErrorCode.artifact_expired: 410,
+    WorkbenchErrorCode.storage_quota: 413,
     WorkbenchErrorCode.picker_canceled: 409,
     WorkbenchErrorCode.force_challenge_invalid: 409,
     WorkbenchErrorCode.secret_write_unsupported: 409,

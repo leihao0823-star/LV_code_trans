@@ -6,6 +6,7 @@ backend and the Electron shell are included in one portable desktop exe.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -53,8 +54,9 @@ def _run(command: list, log_path: Path, *, cwd: Path = ROOT, env: dict = None) -
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--python", type=Path, required=True)
+    parser.add_argument("--out", type=Path, help="new output subdirectory (default: timestamped build)")
+    parser.add_argument("--python", type=Path, default=Path(sys.executable),
+                        help="selected 64-bit Python (default: current interpreter)")
     parser.add_argument("--pyinstaller-site", type=Path)
     args = parser.parse_args(argv)
     if sys.platform != "win32" or struct.calcsize("P") * 8 != 64:
@@ -68,12 +70,13 @@ def main(argv=None) -> int:
         parser.error("install desktop/package-lock.json dependencies first")
     electron_dist = ROOT / "desktop/node_modules/electron/dist"
     if not (electron_dist / "electron.exe").is_file():
-        parser.error("installed Electron distribution is missing")
+        parser.error("installed Electron distribution is missing; run node desktop/node_modules/electron/install.js first")
     icon = ROOT / "desktop/icon.ico"
     if not icon.is_file():
         parser.error("generate desktop/icon.ico with scripts/build_desktop_icon.py first")
 
-    output = prepare_output(ROOT, args.out)
+    output_path = args.out or ROOT / "output" / datetime.now().strftime("desktop-build-%Y%m%d-%H%M%S-%f")
+    output = prepare_output(ROOT, output_path)
     _run(["npm.cmd", "--prefix", "web", "run", "build"], output / "frontend-build.log")
     _run([str(args.python), "-B", str(ROOT / "scripts/sync_workbench_assets.py")],
          output / "assets-sync.log")

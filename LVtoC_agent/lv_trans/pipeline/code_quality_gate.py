@@ -22,6 +22,7 @@ from ..agents.contracts import (
     ReviewVerdict,
     sha256_text,
 )
+from ..common.output import write_output_text
 
 
 @dataclass(frozen=True)
@@ -236,7 +237,7 @@ def _run_code_quality_gate(
         from ..output_layout import internal_artifact_key
         report_key = internal_artifact_key(Path(vi_path)) + "." + target if vi_path else _safe_name(vi_name)
         report_path = report_dir / "{}.code_quality.json".format(report_key)
-        report_path.write_text(
+        write_output_text(report_path,
             json.dumps(
                 {
                     "vi_name": vi_name,
@@ -299,6 +300,7 @@ def _safe_name(value: str) -> str:
 
 
 from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
 
 _PRODUCER_RECORDS_NATIVE = _capture_producer_records({
     "__name__": __name__,

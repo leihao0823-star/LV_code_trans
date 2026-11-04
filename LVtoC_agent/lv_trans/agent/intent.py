@@ -55,6 +55,64 @@ def extract_vi_folder_paths(text: str) -> List[str]:
             found.append(raw)
     return found
 
+
+_ANALYSIS_RESET_RE = re.compile(
+    r"^\s*(?:请\s*)?(?:先\s*)?(?:删除|清除|清空|清理|重置|忘记)\s*"
+    r"(?:(?:当前|本次|本轮|本会话|对话|之前|以前|旧的|历史|全部|所有)\s*)?"
+    r"(?:工具记忆|解析记忆|解析缓存|解析结果|记忆|缓存)"
+    r"(?:\s*(?:及|和|与|、)\s*(?:工具记忆|解析记忆|解析缓存|解析结果|记忆|缓存))*"
+    r"(?=$|[\s，,。；;！!]|并|后|再|重新|重试|刷新)", re.IGNORECASE,
+)
+
+
+def analysis_reset_requested(text: str) -> bool:
+    return bool(_ANALYSIS_RESET_RE.match(text or ""))
+
+
+def analysis_request_text(text: str) -> str:
+    """Remove only a leading explicit reset command, never quoted tool data."""
+    text = (text or "").split("\n\n本轮选择的附件（路径数据）：", 1)[0]
+    match = _ANALYSIS_RESET_RE.match(text or "")
+    if match is None:
+        return text or ""
+    value = (text or "")[match.end():].lstrip(" \r\n，,。；;！!")
+    value = re.sub(r"^(?:并且|并|然后|后)\s*", "", value).lstrip(" \r\n，,。；;！!")
+    return analysis_request_text(value) if _ANALYSIS_RESET_RE.match(value) else value
+
+
+def inspection_refresh_requested(text: str) -> bool:
+    return analysis_reset_requested(text) or bool(re.search(
+        r"(?:重新|再次|重试|刷新)(?:解析|读取|检查|提取)|文件(?:已经|已)?修改",
+        text or "", re.IGNORECASE))
+
+
+def project_analysis_history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the transcript durable while honoring its last explicit reset boundary."""
+    reset = next((i for i in range(len(messages) - 1, -1, -1)
+                  if messages[i].get("role") == "user" and
+                  analysis_reset_requested(str(messages[i].get("content", "")))), None)
+    values = list(messages)
+    if reset is not None:
+        references = []
+        current = str(messages[reset].get("content", ""))
+        if not extract_vi_paths(current) and not extract_vi_folder_paths(current):
+            for previous in reversed(messages[:reset]):
+                if previous.get("role") != "user":
+                    continue
+                content = str(previous.get("content", ""))
+                paths, folders = extract_vi_paths(content), extract_vi_folder_paths(content)
+                if paths or folders:
+                    target = "\n".join(paths) if paths else "\n".join(
+                        '本地 VI 文件夹："{}"'.format(folder) for folder in folders)
+                    references.append({"role": "user", "content": "解析目标：\n" + target})
+                    break
+        values = references + values[reset:]
+    latest = next((str(item.get("content", "")) for item in reversed(values)
+                   if item.get("role") == "user"), "")
+    if inspection_refresh_requested(latest):
+        values = [item for item in values if item.get("kind") != "tool_memory"]
+    return values
+
 def requested_conversion_target(text: str) -> str | None:
     """Return an explicitly requested target; never infer one from "解析"."""
 

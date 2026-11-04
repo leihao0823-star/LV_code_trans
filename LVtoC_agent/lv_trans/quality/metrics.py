@@ -13,6 +13,8 @@ from .inline import InlineStats
 from .naming import NamingStats
 from .stmt import Stmt, is_ter_name, parse_lines
 
+from ..common.output import write_output_text
+
 _MAGIC_FLOAT_RE = re.compile(
     r"\b\d+\.\d{4,}\b",
 )
@@ -88,7 +90,7 @@ def compute_report(
 def save_quality_report(report: QualityReport | dict[str, Any], path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = report if isinstance(report, dict) else report.to_dict()
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_output_text(path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 

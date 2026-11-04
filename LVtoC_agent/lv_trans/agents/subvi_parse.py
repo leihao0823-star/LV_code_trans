@@ -23,6 +23,8 @@ from .contracts import (
     SubVIParseResult,
 )
 
+from ..common.output import write_output_text
+
 
 class SubVIParseAgent:
     """Parse one already-extracted VI without carrying chat history."""
@@ -74,7 +76,7 @@ class SubVIParseAgent:
             task_dir = self.output_root / request.context.run_id / request.context.task_id
             task_dir.mkdir(parents=True, exist_ok=True)
             ir_path = task_dir / "ir.json"
-            ir_path.write_text(
+            write_output_text(ir_path,
                 json.dumps(module_to_dict(module), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
@@ -113,7 +115,7 @@ class SubVIParseAgent:
                 result.status = AgentStatus.CANCELED
                 return result
             summary_path = task_dir / "summary.json"
-            summary_path.write_text(
+            write_output_text(summary_path,
                 json.dumps(
                     {
                         "vi_path": result.vi_path,

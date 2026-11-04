@@ -21,6 +21,7 @@ from .errors import WorkbenchError, WorkbenchErrorCode
 from .models import new_id
 
 PICKER_KINDS = frozenset({"file", "folder"})
+PROJECT_FOLDER_PURPOSE = "workspace-project-folder"
 
 
 class PickerKind(str, Enum):
@@ -45,6 +46,7 @@ class PickerResult:
     display_name: str
     conversation_id: str
     purpose: str
+    canonical_path: str = ""
 
 
 @dataclass
@@ -90,7 +92,10 @@ class NativePickerService:
                 "picker kind 必须是 file/folder",
                 details={"kind": str(kind)},
             )
-        if launch_session != self._launch_session or not conversation_id:
+        project_selection = purpose == PROJECT_FOLDER_PURPOSE
+        if (launch_session != self._launch_session or
+                (project_selection and (kind != "folder" or conversation_id)) or
+                (not project_selection and not conversation_id)):
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument, "picker 请求身份不合法"
             )
@@ -162,6 +167,16 @@ class NativePickerService:
                 WorkbenchErrorCode.picker_failed,
                 "选择的路径不可用（{}）".format(check.reason),
                 details={"kind": request.kind, "reason": check.reason},
+            )
+            outcome.event.set()
+            return
+        if request.purpose == PROJECT_FOLDER_PURPOSE:
+            # Project selection is metadata, never a conversation grant.
+            outcome.result = PickerResult(
+                request_id=request.request_id, grant_id="", kind="folder",
+                display_name=PurePath(check.canonical).name or check.canonical,
+                conversation_id="", purpose=request.purpose,
+                canonical_path=check.canonical,
             )
             outcome.event.set()
             return

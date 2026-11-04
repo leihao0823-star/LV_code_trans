@@ -27,6 +27,8 @@ from ..bridge.labview_bitness import labview_com_bitness_problem
 from ..common.exceptions import ComDisconnectedError, ComTimeoutError, ExtractError
 from ..common.polymorphic import instance_names, resolve_names_to_paths
 
+from ..common.output import write_output_text
+
 SCHEMA_VERSION = "0.2-reentrancy-audit-metadata"
 AUDIT_KIND = "CURRENT_MODE_INVENTORY"
 
@@ -998,7 +1000,7 @@ def write_reports(result: AuditResult) -> None:
     _atomic_write(result.xlsx_path, workbook.save)
     _atomic_write(
         result.json_path,
-        lambda target: target.write_text(
+        lambda target: write_output_text(target,
             json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
         ),
     )

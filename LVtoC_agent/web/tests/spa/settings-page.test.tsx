@@ -1,188 +1,196 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { delay, http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPage } from "../../src/features/settings/SettingsPage";
-import type { SettingsSnapshotDto, SettingsUpdateRequest } from "../../src/contracts/api";
+import type { ChatConnectionsDto, StorageSnapshotDto } from "../../src/contracts/api";
 import { useUiStore } from "../../src/stores/ui";
-import { API, chatSnapshot, server, settingsHandlers } from "./msw";
+import { api } from "../../src/transport/client";
+import { API, connectionsSnapshot, SETTINGS_CATALOG, server, settingsHandlers } from "./msw";
 
-function mount(cached?: SettingsSnapshotDto): QueryClient {
+function mount(cached?: ChatConnectionsDto): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
-  if (cached !== undefined) client.setQueryData(["settings", "chat"], cached);
+  if (cached) client.setQueryData(["chat-connections"], cached);
   render(<QueryClientProvider client={client}><SettingsPage /></QueryClientProvider>);
   return client;
 }
-const change = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
-const click = (name: string): void => { fireEvent.click(screen.getByRole("button", { name })); };
+const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+async function addDraft(name = "My vendor", key = "synthetic-private-key") {
+  click("添加配置"); change("配置名称", name); change("服务地址", "https://custom.example/v1"); change("API Key", key);
+  await screen.findByRole("checkbox", { name: /A Reasoner/ });
+}
 
 beforeEach(() => {
   server.use(...settingsHandlers());
-  useUiStore.setState({ page: "settings", selectedConversationId: "conv-1" });
+  useUiStore.setState({ page: "settings", selectedConversationId: "conv-1", settingsDirty: false, settingsBusy: false, pendingNavigation: null });
+});
+afterEach(() => vi.restoreAllMocks());
+
+function storageSnapshot(): StorageSnapshotDto {
+  return { revision: 1, policy: { cache_max_bytes: 536870912, cache_max_files: 2000, cache_max_units: 256,
+    cache_ttl_seconds: 604800, workspace_max_bytes: 268435456, workspace_max_files: 4000,
+    active_max_bytes: 1073741824, active_max_units: 64, orphan_grace_seconds: 86400, sweep_max_units: 64, sweep_max_seconds: 2, sweep_max_files: 256 },
+    groups: Object.fromEntries(["active", "cache", "retained", "orphan", "deleting"].map((key) => [key, { units: 1, bytes: 1024, files: 2 }])),
+    cleanup_failed: false };
+}
+
+it("edits storage policy with revision and reports real cleanup without deleting history", async () => {
+  let snapshot = storageSnapshot(); let requested = false;
+  server.use(http.get(`${API}/storage`, () => { requested = true; return HttpResponse.json(snapshot); }),
+    http.patch(`${API}/storage/policy`, async ({ request }) => {
+      const payload = await request.json() as { policy: StorageSnapshotDto["policy"]; expected_revision: number };
+      expect(payload.expected_revision).toBe(1); expect(payload.policy.cache_max_files).toBe(3000);
+      snapshot = { ...snapshot, revision: 2, policy: payload.policy }; return HttpResponse.json(snapshot);
+    }), http.post(`${API}/storage/cleanup`, () => HttpResponse.json({ freed_bytes: 1048576, freed_files: 8,
+      removed_units: 2, skipped_units: 1, failed_units: 0, pending: true })));
+  mount(); await screen.findByRole("button", { name: "添加配置" });
+  expect(requested).toBe(false); click("存储与缓存");
+  await screen.findByLabelText("缓存文件数上限"); change("缓存文件数上限", "3000");
+  expect(useUiStore.getState().settingsDirty).toBe(true);
+  expect(screen.getByRole("button", { name: "清理解析缓存" })).toBeDisabled();
+  click("保存存储配置"); await screen.findByText("存储配置已保存，空闲时按新配置自动回收。");
+  expect(useUiStore.getState().settingsDirty).toBe(false); click("清理解析缓存");
+  await screen.findByText(/已释放 1.00 MiB，8 个文件/);
+  expect(screen.getByText(/剩余回收将在任务空闲后继续/)).toBeInTheDocument();
+  expect(screen.getByText(/聊天记录、密钥、历史产物与已保留结果/)).toBeInTheDocument();
 });
 
-describe("精简设置导航", () => {
-  it("只显示外观与模型连接，保留聊天配置编辑入口", async () => {
-    mount(); await screen.findByLabelText("服务商");
-    expect(screen.getByRole("button", { name: "外观" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "模型与连接" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Agent 与技能" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "转换配置状态" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("推理强度")).toHaveValue("high");
-  });
-
-  it("聊天草稿仍拦截离开设置", async () => {
-    mount(); await screen.findByLabelText("服务商");
-    change("推理强度", "low"); click("返回工作区");
-    expect(useUiStore.getState().pendingNavigation).toEqual({ page: "workspace" });
-    act(() => useUiStore.getState().dismissNavigation());
-    expect(screen.getByLabelText("推理强度")).toHaveValue("low");
-  });
+it("keeps storage edits on conflict and requires an explicit discard", async () => {
+  const snapshot = storageSnapshot(); let changed = false;
+  server.use(http.get(`${API}/storage`, () => HttpResponse.json({ ...snapshot, revision: changed ? 2 : 1 })),
+    http.patch(`${API}/storage/policy`, () => { changed = true; return HttpResponse.json(
+      { error: { code: "stale_revision", message: "存储配置已改变", retryable: false, request_id: null } }, { status: 409 }); }));
+  mount(); click("存储与缓存"); await screen.findByLabelText("缓存文件数上限");
+  change("缓存文件数上限", "3000"); click("保存存储配置");
+  await screen.findByText("配置已在其他位置更新，请放弃本地修改后重新编辑。");
+  expect(screen.getByLabelText("缓存文件数上限")).toHaveValue(3000);
+  expect(screen.getByRole("button", { name: "保存存储配置" })).toBeDisabled();
+  click("放弃修改"); expect(screen.getByLabelText("缓存文件数上限")).toHaveValue(2000);
 });
 
-describe("一级设置中心", () => {
-  it("冷载入与已有缓存首次挂载均初始化完整的受控表单", async () => {
-    mount(chatSnapshot());
-    expect(screen.getByLabelText("服务商")).toHaveValue("GLM");
-    expect(screen.getByLabelText("模型")).toHaveValue("a-reasoner");
-    expect(screen.getByLabelText("协议")).toHaveValue("openai");
-    expect(screen.getByLabelText("推理强度")).toHaveValue("high");
-    expect(screen.getByLabelText("启用 Thinking")).toBeChecked();
-    fireEvent.click(screen.getByText(/API 密钥 ·/));
-    expect(screen.getByLabelText("新 API 密钥")).toHaveAttribute("type", "password");
-    expect(screen.getByRole("button", { name: "保存聊天配置" })).toBeDisabled();
-  });
+it("shows independent configurations and unrestricted add fields with compact navigation", async () => {
+  mount(); await screen.findByRole("button", { name: "添加配置" });
+  expect(screen.getByRole("region", { name: "GLM 配置" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Other Gateway 配置" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Agent 与技能" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "转换配置状态" })).not.toBeInTheDocument();
+  click("添加配置");
+  expect(screen.getByLabelText("配置名称").tagName).toBe("INPUT");
+  expect(screen.queryByLabelText("服务商")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password");
+});
 
-  it("从服务器目录切换服务商，联动模型、地址、协议和能力", async () => {
-    mount();
-    await screen.findByLabelText("服务商");
-    fireEvent.click(screen.getByText(/API 密钥 ·/));
-    change("服务商", "GPT");
-    expect(screen.getByLabelText("模型")).toHaveValue("b-chat");
-    expect(screen.getByLabelText("服务地址（Base URL）")).toHaveValue("https://b.example/v1");
-    expect(screen.getByLabelText("启用 Thinking")).not.toBeChecked();
-    expect(screen.getByLabelText("启用 Thinking")).toBeDisabled();
-    expect(screen.getByLabelText("新 API 密钥")).toBeDisabled();
-    click("保存聊天配置");
-    await screen.findByText(/聊天配置已保存/);
-    expect(screen.getByLabelText("新 API 密钥")).toBeEnabled();
-  });
+it("warm cache opens existing fields and keeps reasoning options in settings only", async () => {
+  mount(connectionsSnapshot());
+  fireEvent.click(within(screen.getByRole("region", { name: "GLM 配置" })).getByRole("button", { name: "编辑配置" }));
+  expect(screen.getByLabelText("配置名称")).toHaveValue("GLM");
+  expect(screen.getByLabelText("服务地址")).toHaveValue("https://a.example/v1");
+  expect(screen.getByLabelText("接口协议")).toHaveValue("openai");
+  expect(screen.getByLabelText("默认推理强度")).toHaveValue("high");
+  expect(screen.getByLabelText("启用 Thinking")).toBeChecked();
+  expect(screen.getByLabelText("API Key")).toHaveValue("");
+});
 
-  it("自定义模型与布尔、协议和effort使用正确wire类型并接纳canonical响应", async () => {
-    let submitted: SettingsUpdateRequest | undefined;
-    server.use(http.patch(`${API}/settings/chat`, async ({ request }) => {
-      submitted = await request.json() as SettingsUpdateRequest;
-      return HttpResponse.json({ ...chatSnapshot(), revision: 1, fields: { ...submitted.fields, model: "canonical-custom" } });
-    }));
-    mount(); await screen.findByLabelText("模型");
-    change("模型", "__custom__"); change("自定义模型 ID", "my-custom");
-    change("协议", "anthropic"); change("推理强度", "low");
-    fireEvent.click(screen.getByLabelText("启用 Thinking"));
-    click("保存聊天配置");
-    await screen.findByText(/聊天配置已保存/);
-    expect(submitted).toMatchObject({ expected_revision: 0, fields: { model: "my-custom", protocol: "anthropic", reasoning_effort: "low", thinking_enabled: false } });
-    expect(screen.getByLabelText("自定义模型 ID")).toHaveValue("canonical-custom");
-  });
+it("automatically discovers, requires explicit checks and saves only selected models", async () => {
+  const save = vi.spyOn(api, "saveConnection"); const client = mount();
+  await screen.findByRole("button", { name: "添加配置" }); await addDraft();
+  expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /A Basic/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /B Chat/ })); click("保存配置");
+  await screen.findByText(/配置已保存；/);
+  expect(save.mock.calls[0]![0]).toMatchObject({ name: "My vendor", base_url: "https://custom.example/v1", secret: "synthetic-private-key", expected_revision: 0, expected_chat_revision: 0 });
+  expect(save.mock.calls[0]![0].models.map((model) => model.wire_id)).toEqual(["a-basic", "b-chat"]);
+  expect(client.getQueryData<ChatConnectionsDto>(["chat-connections"])?.active_model).toBe("a-reasoner");
+  expect(within(screen.getByRole("region", { name: "My vendor 配置" })).queryByText("A Reasoner")).not.toBeInTheDocument();
+});
 
-  it("后台refetch不覆盖dirty草稿，409显式刷新后重新应用保留草稿", async () => {
-    const client = mount(); await screen.findByLabelText("服务商");
-    change("服务地址（Base URL）", "http://localhost:8123/v1");
-    server.use(http.patch(`${API}/settings/chat`, () => HttpResponse.json({ error: { code: "stale_revision", message: "版本冲突", retryable: false, request_id: null } }, { status: 409 })));
-    click("保存聊天配置"); await screen.findByText(/本地草稿已保留/);
-    const latest = { ...chatSnapshot(), revision: 2 };
-    server.use(http.get(`${API}/settings/chat`, () => HttpResponse.json(latest)));
-    await act(async () => { await client.invalidateQueries({ queryKey: ["settings", "chat"] }); });
-    expect(screen.getByLabelText("服务地址（Base URL）")).toHaveValue("http://localhost:8123/v1");
-    expect(screen.getByRole("button", { name: "重新应用草稿" })).toBeDisabled();
-    click("刷新最新配置");
-    await waitFor(() => expect(screen.getByRole("button", { name: "重新应用草稿" })).toBeEnabled());
-    click("重新应用草稿");
-    let revision = -1;
-    server.use(http.patch(`${API}/settings/chat`, async ({ request }) => {
-      const body = await request.json() as SettingsUpdateRequest; revision = body.expected_revision;
-      return HttpResponse.json({ ...latest, revision: 3, fields: body.fields });
-    }));
-    click("保存聊天配置"); await screen.findByText(/聊天配置已保存/);
-    expect(revision).toBe(2);
-  });
+it("supports separate named accounts on the same URL without changing the original key state", async () => {
+  mount(); await screen.findByRole("button", { name: "添加配置" });
+  click("添加配置"); change("配置名称", "Same endpoint second account"); change("服务地址", "https://a.example/v1"); change("API Key", "second-account-key");
+  fireEvent.click(await screen.findByRole("checkbox", { name: /A Reasoner/ })); click("保存配置");
+  await screen.findByText(/配置已保存；/);
+  expect(within(screen.getByRole("region", { name: "GLM 配置" })).getByText(/未保存 API Key/)).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Same endpoint second account 配置" })).getByText(/API Key 已保存/)).toBeInTheDocument();
+});
 
-  it("密钥隔离、CAS、清空输入，且不进入query/mutation缓存或localStorage", async () => {
-    const client = mount(); await screen.findByLabelText("服务商"); fireEvent.click(screen.getByText(/API 密钥 ·/));
-    change("新 API 密钥", "only-in-password-field"); click("保存密钥");
-    await screen.findByText("密钥已保存");
-    expect(screen.getByLabelText("新 API 密钥")).toHaveValue("");
-    await screen.findByText(/当前服务已配置密钥/);
-    expect(JSON.stringify(client.getQueryCache().getAll().map((item) => item.state))).not.toContain("only-in-password-field");
-    expect(JSON.stringify(client.getMutationCache().getAll().map((item) => item.state))).not.toContain("only-in-password-field");
-    expect(JSON.stringify(window.localStorage)).not.toContain("only-in-password-field");
-    change("服务商", "GPT");
-    expect(screen.getByRole("button", { name: "保存密钥" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "清除密钥" })).toBeDisabled();
-    click("保存聊天配置"); await screen.findByText(/聊天配置已保存/);
-    expect(screen.getByText(/当前服务未配置密钥/)).toBeInTheDocument();
-    change("服务商", "GLM"); click("保存聊天配置"); await screen.findByText(/聊天配置已保存/);
-    expect(screen.getByText(/当前服务已配置密钥/)).toBeInTheDocument();
-    click("清除密钥"); await screen.findByText("密钥已清除");
-    await screen.findByText(/当前服务未配置密钥/);
-  });
+it("keeps credentials out of query/mutation caches and browser preferences", async () => {
+  const client = mount(); await screen.findByRole("button", { name: "添加配置" }); await addDraft();
+  fireEvent.click(screen.getByRole("checkbox", { name: /A Reasoner/ })); click("保存配置"); await screen.findByText(/配置已保存；/);
+  expect(screen.queryByLabelText("API Key")).not.toBeInTheDocument();
+  const stored = JSON.stringify(client.getQueryCache().getAll().map((query) => query.state)) + JSON.stringify(client.getMutationCache().getAll()) + JSON.stringify(localStorage);
+  expect(stored).not.toContain("synthetic-private-key");
+});
 
-  it("secret请求携带已保存CAS，期间不能切范围，409不泄漏密码", async () => {
-    let revision: number | undefined;
-    server.use(http.put(`${API}/settings/chat/secret`, async ({ request }) => {
-      const body = await request.json() as { expected_revision: number };
-      revision = body.expected_revision;
-      await delay(80);
-      return HttpResponse.json({ error: { code: "stale_revision", message: "do-not-render-secret", retryable: false, request_id: null } }, { status: 409 });
-    }));
-    const client = mount(); await screen.findByLabelText("服务商"); fireEvent.click(screen.getByText(/API 密钥 ·/));
-    change("新 API 密钥", "do-not-render-secret"); click("保存密钥");
-    expect(screen.getByRole("button", { name: "外观" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "返回工作区" })).toBeDisabled();
-    await screen.findByText(/服务配置已变更，密钥未写入/);
-    expect(revision).toBe(0);
-    expect(screen.getByLabelText("新 API 密钥")).toHaveValue("");
-    expect(screen.queryByText("do-not-render-secret")).not.toBeInTheDocument();
-    expect(client.getMutationCache().getAll()).toHaveLength(0);
-  });
+it("nonsecret draft guards navigation while hiding a section clears the password", async () => {
+  mount(); await screen.findByRole("button", { name: "添加配置" }); click("添加配置");
+  change("配置名称", "Keep draft"); change("API Key", "discard-on-hide"); click("返回工作区");
+  expect(useUiStore.getState().pendingNavigation).toEqual({ page: "workspace" });
+  act(() => useUiStore.getState().dismissNavigation()); click("外观");
+  await waitFor(() => expect(screen.getByLabelText("API Key")).toHaveValue(""));
+  click("模型与连接"); expect(screen.getByLabelText("配置名称")).toHaveValue("Keep draft");
+});
 
-  it("切section保留非敏感草稿但清除密码", async () => {
-    mount(); await screen.findByLabelText("服务商");
-    fireEvent.click(screen.getByText(/API 密钥 ·/));
-    change("新 API 密钥", "unsaved-sensitive");
-    change("推理强度", "low");
-    click("外观");
-    expect(screen.getByLabelText("主题")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "保存聊天配置" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "保存密钥" })).not.toBeInTheDocument();
-    click("模型与连接");
-    expect(screen.getByLabelText("推理强度")).toHaveValue("low");
-    expect(screen.getByLabelText("新 API 密钥")).toHaveValue("");
-    click("外观"); change("主题", "dark");
-    expect(useUiStore.getState().theme).toBe("dark");
-    click("返回工作区");
-    expect(useUiStore.getState().page).toBe("settings");
-    expect(useUiStore.getState().pendingNavigation).toEqual({ page: "workspace" });
-    act(() => useUiStore.getState().dismissNavigation());
-    expect(screen.getByLabelText("主题")).toHaveValue("dark");
-    click("模型与连接");
-    expect(screen.getByLabelText("推理强度")).toHaveValue("low");
-    click("返回工作区");
-    act(() => useUiStore.getState().confirmNavigation());
-    expect(useUiStore.getState().page).toBe("workspace");
-    expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
-  });
+it("background refetch preserves local edits and stale revisions cannot save", async () => {
+  const client = mount(); await screen.findByRole("button", { name: "添加配置" });
+  fireEvent.click(within(screen.getByRole("region", { name: "GLM 配置" })).getByRole("button", { name: "编辑配置" }));
+  change("配置名称", "Local draft");
+  server.use(http.get(`${API}/settings/chat/connections`, () => HttpResponse.json({ ...connectionsSnapshot(), revision: 2 })));
+  await act(async () => { await client.invalidateQueries({ queryKey: ["chat-connections"] }); });
+  expect(screen.getByLabelText("配置名称")).toHaveValue("Local draft");
+  expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/配置已变更/);
+});
 
-  it("保存期间禁止切section或返回，提交范围固定chat", async () => {
-    server.use(http.patch(`${API}/settings/chat`, async ({ request }) => {
-      await delay(80);
-      const body = await request.json() as SettingsUpdateRequest;
-      return HttpResponse.json({ ...chatSnapshot(), revision: 1, fields: body.fields });
-    }));
-    mount(); await screen.findByLabelText("推理强度"); change("推理强度", "low"); click("保存聊天配置");
-    expect(screen.getByRole("button", { name: "外观" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "返回工作区" })).toBeDisabled();
-    await screen.findByText(/聊天配置已保存/);
-    click("外观"); expect(screen.getByLabelText("主题")).toBeInTheDocument();
-    expect(screen.queryByText(/聊天配置已保存/)).not.toBeVisible();
-  });
+it("409 uses a safe error, preserves the draft and never echoes credential text", async () => {
+  server.use(http.post(`${API}/settings/chat/connections`, () => HttpResponse.json({ error: { code: "stale_revision", message: "synthetic-private-key", retryable: false } }, { status: 409 })));
+  mount(); await screen.findByRole("button", { name: "添加配置" }); await addDraft();
+  fireEvent.click(screen.getByRole("checkbox", { name: /A Reasoner/ })); click("保存配置");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/未覆盖其他修改/);
+  expect(screen.queryByText("synthetic-private-key")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("配置名称")).toHaveValue("My vendor");
+});
+
+it("save ownership blocks section changes, cancellation and leaving until acceptance", async () => {
+  let release!: (value: ChatConnectionsDto) => void;
+  vi.spyOn(api, "saveConnection").mockReturnValue(new Promise((resolve) => { release = resolve; }));
+  mount(); await screen.findByRole("button", { name: "添加配置" }); await addDraft();
+  fireEvent.click(screen.getByRole("checkbox", { name: /A Reasoner/ })); click("保存配置");
+  expect(screen.getByRole("button", { name: "外观" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "返回工作区" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "取消" })).toBeDisabled();
+  await act(async () => { release({ ...connectionsSnapshot(), revision: 1 }); });
+  await screen.findByText(/配置已保存；/); expect(screen.getByRole("button", { name: "外观" })).toBeEnabled();
+});
+
+it("discovery failure permits manual IDs without claiming remote success", async () => {
+  server.use(http.post(`${API}/settings/chat/connections/discover`, () => HttpResponse.json({ models: [], source: "catalog", revision: 0, notice: "认证失败，请检查密钥。" })));
+  const save = vi.spyOn(api, "saveConnection"); mount(); await screen.findByRole("button", { name: "添加配置" });
+  click("添加配置"); change("配置名称", "Manual endpoint"); change("服务地址", "https://manual.example/v1");
+  await screen.findByText(/认证失败/); expect(screen.queryByText(/已获取/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("手动添加模型 ID")); change("模型 ID", "exact-custom-wire"); click("添加模型"); click("保存配置");
+  await screen.findByText(/配置已保存；/);
+  expect(save.mock.calls[0]![0].models).toEqual([{ wire_id: "exact-custom-wire", display_name: "exact-custom-wire" }]);
+});
+
+it("late discovery responses cannot replace results for a changed address", async () => {
+  let release!: (value: Awaited<ReturnType<typeof api.discoverConnection>>) => void;
+  const discovery = vi.spyOn(api, "discoverConnection").mockImplementation((payload) => payload.base_url.includes("old.example") ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({ models: [SETTINGS_CATALOG.models[2]!], source: "remote", notice: "", revision: 0 }));
+  mount(); await screen.findByRole("button", { name: "添加配置" }); click("添加配置");
+  change("配置名称", "Race"); change("服务地址", "https://old.example/v1"); change("API Key", "old-draft-key");
+  await waitFor(() => expect(discovery).toHaveBeenCalledTimes(1));
+  change("服务地址", "https://new.example/v1"); expect(screen.getByLabelText("API Key")).toHaveValue("");
+  await screen.findByRole("checkbox", { name: /B Chat/ });
+  await act(async () => { release({ models: [SETTINGS_CATALOG.models[0]!], source: "remote", notice: "", revision: 0 }); });
+  expect(screen.queryByRole("checkbox", { name: /A Reasoner/ })).not.toBeInTheDocument();
+  expect(discovery.mock.calls.at(-1)![0]).not.toHaveProperty("secret");
+});
+
+it("active configuration cannot be deleted; another configuration can be removed", async () => {
+  mount(); await screen.findByRole("button", { name: "添加配置" });
+  fireEvent.click(within(screen.getByRole("region", { name: "GLM 配置" })).getByRole("button", { name: "编辑配置" }));
+  expect(screen.getByRole("button", { name: "删除配置" })).toBeDisabled(); click("取消");
+  fireEvent.click(within(screen.getByRole("region", { name: "Other Gateway 配置" })).getByRole("button", { name: "编辑配置" }));
+  click("删除配置"); await screen.findByText(/配置已保存；/);
+  expect(screen.queryByRole("region", { name: "Other Gateway 配置" })).not.toBeInTheDocument();
 });

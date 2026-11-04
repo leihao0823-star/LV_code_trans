@@ -10,6 +10,7 @@ let window = null;
 let expectedOrigin = null;
 let closing = false;
 let ready = false;
+let workbenchSession = null;
 
 function backendPath() {
   if (!app.isPackaged && process.env.LV_AGENT_BACKEND_EXE) {
@@ -46,6 +47,7 @@ function createWindow(url) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      session: workbenchSession,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -134,7 +136,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    workbenchSession = session.fromPartition('lvagent-workbench', { cache: false });
+    workbenchSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     startBackend();
   });
   app.on('window-all-closed', () => app.quit());

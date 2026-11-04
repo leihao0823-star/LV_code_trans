@@ -7,7 +7,9 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from ..schemas import (SecretWriteRequest, SettingsUpdateRequest, SettingsSnapshotResponse,
-                       ModelDiscoveryResponse, SkillCatalogResponse, AgentSettingsUpdateRequest)
+                       ModelDiscoveryResponse, SkillCatalogResponse, AgentSettingsUpdateRequest,
+                       ConnectionDraftRequest, ConnectionSaveRequest, ConnectionSelectRequest,
+                       ChatConnectionsResponse)
 from ...model_discovery import discover_models
 from ...errors import WorkbenchError, WorkbenchErrorCode
 
@@ -31,6 +33,36 @@ def build(state: Any) -> APIRouter:
     @router.get("/settings/{scope}", response_model=SettingsSnapshotResponse, response_model_exclude_unset=True)
     def get_settings(scope: str) -> dict:
         return service.get_settings(scope).to_dto()
+
+    @router.get("/settings/chat/connections", response_model=ChatConnectionsResponse)
+    def connections() -> dict:
+        return service.settings.connections.snapshot()
+
+    def draft_values(payload):
+        dump = getattr(payload, "model_dump", payload.dict)
+        values = dump(exclude={"secret"})
+        secret = payload.secret.get_secret_value() if payload.secret is not None else None
+        return values, secret
+
+    @router.post("/settings/chat/connections/discover", response_model=ModelDiscoveryResponse)
+    def discover_connection(payload: ConnectionDraftRequest) -> dict:
+        values, secret = draft_values(payload)
+        return service.settings.connections.preview(values, secret)
+
+    @router.post("/settings/chat/connections", response_model=ChatConnectionsResponse)
+    def save_connection(payload: ConnectionSaveRequest) -> dict:
+        values, secret = draft_values(payload)
+        return service.settings.connections.save(values, secret)
+
+    @router.post("/settings/chat/connections/select", response_model=ChatConnectionsResponse)
+    def select_connection(payload: ConnectionSelectRequest) -> dict:
+        dump = getattr(payload, "model_dump", payload.dict)
+        return service.settings.connections.select(dump())
+
+    @router.delete("/settings/chat/connections/{identity}", response_model=ChatConnectionsResponse)
+    def delete_connection(identity: str, expected_revision: int = Query(..., ge=0),
+                          expected_chat_revision: int = Query(..., ge=0)) -> dict:
+        return service.settings.connections.delete(identity, expected_revision, expected_chat_revision)
 
     @router.patch("/settings/agent", response_model=SettingsSnapshotResponse, response_model_exclude_unset=True)
     def update_agent_settings(payload: AgentSettingsUpdateRequest) -> dict:

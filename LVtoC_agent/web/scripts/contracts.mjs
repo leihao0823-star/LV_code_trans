@@ -85,7 +85,7 @@ export function validateSchema(bytes) {
 async function buildTypes(schema) {
   // The API does not discover project/user Redocly configuration like its CLI.
   const { default: openapiTS, astToString, COMMENT_HEADER } = await import("openapi-typescript");
-  const ast = await openapiTS(schema);
+  const ast = await openapiTS(schema, { emptyObjectsUnknown: true });
   return Buffer.from(COMMENT_HEADER + astToString(ast), "utf8");
 }
 

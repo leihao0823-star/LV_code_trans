@@ -42,6 +42,124 @@ class FakeAdvisorClient:
         self.closed = True
 
 
+def test_new_request_rebinds_only_after_failed_sta_releases():
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+
+    class Client(FakeAdvisorClient):
+        def __init__(self):
+            super().__init__()
+            self.session_valid = True
+            self.pending = True
+
+        def resource_observation(self):
+            return OwnerResourceObservation(self.pending, self.pending, self.session_valid)
+
+        def get_vi_content(self, vi_path, need_pic=False):
+            if not self.session_valid:
+                raise RuntimeError('LV_SESSION_UNHEALTHY')
+            self.session_valid = False
+            raise RuntimeError('COM_TIMEOUT')
+
+    failed, healthy = Client(), FakeAdvisorClient()
+    created = []
+
+    def factory():
+        client = failed if not created else healthy
+        created.append(client)
+        return client
+
+    broker = ComExtractionBroker(factory)
+    first = threading.Event()
+    try:
+        with pytest.raises(RuntimeError, match='COM_TIMEOUT'):
+            broker.get_vi_content('Main.vi', cancel_event=first)
+        with pytest.raises(RuntimeError, match='LV_SESSION_UNHEALTHY'):
+            broker.get_vi_content('Main.vi', cancel_event=threading.Event())
+        assert created == [failed] and not failed.closed
+        failed.pending = False
+        # Releasing the owner never enables an in-turn automatic reattachment.
+        with pytest.raises(RuntimeError, match='LV_SESSION_UNHEALTHY'):
+            broker.get_vi_content('Main.vi', cancel_event=first)
+        canceled = threading.Event()
+        canceled.set()
+        with pytest.raises(CancelledError):
+            broker.get_vi_content('Main.vi', cancel_event=canceled)
+        assert created == [failed]
+        assert broker.get_vi_content('Main.vi', cancel_event=threading.Event()) == 'pseudo:Main.vi:False'
+        assert created == [failed, healthy] and failed.closed
+        assert broker.stats().max_active == 1
+    finally:
+        broker.close()
+
+
+def test_invalid_client_without_observable_release_is_not_replaced():
+    client = FakeAdvisorClient()
+    client.session_valid = False
+    created = []
+    broker = ComExtractionBroker(lambda: created.append(client) or client)
+    try:
+        broker.connect(cancel_event=threading.Event())
+        broker.connect(cancel_event=threading.Event())
+        assert created == [client] and not client.closed
+    finally:
+        broker.close()
+
+
+def test_failed_replacement_is_not_recreated_again_in_same_request():
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+
+    class Client(FakeAdvisorClient):
+        session_valid = True
+
+        def resource_observation(self):
+            return OwnerResourceObservation(False, False, self.session_valid)
+
+        def get_vi_content(self, *args):
+            self.session_valid = False
+            raise RuntimeError('COM_TIMEOUT')
+
+    created = []
+    def factory():
+        client = Client()
+        created.append(client)
+        return client
+    broker = ComExtractionBroker(factory)
+    try:
+        for event in [threading.Event(), threading.Event()]:
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match='COM_TIMEOUT'):
+                    broker.get_vi_content('Main.vi', cancel_event=event)
+        assert len(created) == 2
+    finally:
+        broker.close()
+
+
+def test_replacement_factory_failure_completes_future_and_next_request_can_retry():
+    from lv_trans.contracts.budgets import OwnerResourceObservation
+
+    client = FakeAdvisorClient()
+    client.session_valid = False
+    client.resource_observation = lambda: OwnerResourceObservation(False, False, False)
+    healthy = FakeAdvisorClient()
+    attempts = []
+    def factory():
+        attempts.append(True)
+        if len(attempts) == 2:
+            raise RuntimeError('reattach failed')
+        return client if len(attempts) == 1 else healthy
+    broker = ComExtractionBroker(factory)
+    try:
+        first = threading.Event()
+        with pytest.raises(RuntimeError, match='reattach failed'):
+            broker.connect(cancel_event=first)
+        assert broker.connect(cancel_event=first) == 'fake-1.0'
+        assert len(attempts) == 2
+        assert broker.connect(cancel_event=threading.Event()) == 'fake-1.0'
+        assert len(attempts) == 3
+    finally:
+        broker.close()
+
+
 def test_com_broker_serializes_calls_on_one_owner_thread():
     client = FakeAdvisorClient()
     broker = ComExtractionBroker(lambda: client)

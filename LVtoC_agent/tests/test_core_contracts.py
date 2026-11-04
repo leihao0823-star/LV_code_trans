@@ -2457,7 +2457,7 @@ def test_turn_intent_retains_supported_target_and_untrusted_candidates(target, s
             {'role': 'assistant', 'content': 'old'},
             {'role': 'user', 'content': '转换为 Python'}]
     resolver = IntentResolver(
-        extract_paths=forbidden, extract_folders=forbidden,
+        extract_paths=lambda text: [], extract_folders=lambda text: [],
         recent_paths=lambda work: ['D:/recent.vi'], recent_folders=lambda work: [],
         remembered_paths=lambda work: ['D:/child.vi'], resolve_paths=resolve_paths,
         resolve_folders=lambda *args, **kwargs: [], fallback_target=runtime.fallback_conversion_target)
@@ -2470,6 +2470,114 @@ def test_turn_intent_retains_supported_target_and_untrusted_candidates(target, s
                       {'operated_paths': ['D:/recent.vi'], 'allow_recent': True,
                        'subvi_paths': ['D:/child.vi']})]
     assert IntentResolver.latest_request_text(work) == '转换为 Python'
+
+
+@pytest.mark.parametrize('retry', ['', '重新解析', '再次解析', '重试解析'])
+def test_turn_intent_explicit_vi_overrides_attachment_folder_without_grant(retry):
+    from lv_trans.agent import runtime
+    from lv_trans.agent.host_ports import PolicyView
+    from lv_trans.agent.turn import IntentResolver
+    path = 'D:/outside/Main.vi'
+    folder = 'C:/project'
+    work = [{'role': 'user', 'content': path + '\n本轮选择的附件（路径数据）： 本地 VI 文件夹： "' + folder + '"'}]
+    if retry:
+        work.extend([{'role': 'assistant', 'content': 'VI 1/100 Child.vi'},
+                     {'role': 'user', 'content': retry}])
+    policy = PolicyView(paths=(), folders=(folder,), paths_supported=True, folders_supported=True)
+    intent = IntentResolver(
+        extract_paths=runtime.extract_vi_paths, extract_folders=runtime.extract_vi_folder_paths,
+        recent_paths=lambda work: ['C:/project/Child.vi'], recent_folders=lambda work: [folder],
+        remembered_paths=lambda work: ['C:/project/Child.vi'],
+        resolve_paths=runtime._resolved_followup_vi_paths,
+        resolve_folders=runtime._resolved_followup_folder_paths,
+        fallback_target=runtime.fallback_conversion_target).resolve(work, policy)
+    assert intent.paths == (path,) and intent.folders == ()
+    assert intent.conversation_paths == () and policy.paths == ()
+    assert policy.folders == (folder,)
+
+
+def test_pretool_failure_finishes_locally_and_retry_reads_original_vi(monkeypatch):
+    path = 'D:/fixture/Main.vi'
+    results = iter([{'ok': False, 'errors': ['COM_TIMEOUT']},
+                    {'ok': True, 'vi_path': path, 'pseudo_code': 'real fixture content', 'chars': 20}])
+    fixture = _turn_runtime_fixture(monkeypatch, [{'content': '解析完成'}], paths=(path,),
+                                    backend=lambda name, arguments: next(results))
+    work = [{'role': 'user', 'content': '解析 ' + path}]
+    try:
+        first = ''.join(fixture.core.agent_stream(work, fixture.stop, fixture.ports))
+        assert 'COM_TIMEOUT' in first and not fixture.requests
+        assert fixture.core.termination.reason.value == 'failed'
+        work.extend([{'role': 'assistant', 'content': first}, {'role': 'user', 'content': '重新解析'}])
+        second = ''.join(fixture.core.agent_stream(work, fixture.stop, fixture.ports))
+        assert second == '解析完成' and len(fixture.requests) == 1
+        assert fixture.calls == [('inspect_vi', {'vi_path': path})] * 2
+    finally:
+        fixture.core.close_scope()
+
+
+def test_failed_batch_finishes_without_model_and_mixed_batch_explains_only_success(monkeypatch):
+    fixture = _turn_runtime_fixture(monkeypatch, [{'content': '成功 VI 的解释'}])
+    failed = [{'vi_path': 'D:/failed{}.vi'.format(i), 'ok': False,
+               'errors': ['COM_TIMEOUT' if i == 0 else 'SKIPPED_LABVIEW_UNSTABLE']} for i in range(560)]
+    try:
+        first = ''.join(fixture.core._stream_batch_reports(
+            [{'ok': False, 'results': failed}], '重新解析', fixture.stop, None))
+        assert '560 项' in first and 'COM_TIMEOUT' in first and len(first) < 1500
+        assert 'VI 1/' not in first and not fixture.requests
+        assert fixture.core.termination.reason.value == 'failed'
+        second = ''.join(fixture.core._stream_batch_reports(
+            [{'ok': False, 'results': failed + [{'vi_path': 'D:/Good.vi', 'ok': True}]}],
+            '解析', fixture.stop, None))
+        assert 'VI 1/1' in second and 'Good.vi' in second and '成功 VI 的解释' in second
+        assert len(fixture.requests) == 1
+        assert 'failed0.vi' not in str(fixture.requests)
+    finally:
+        fixture.core.close_scope()
+
+
+@pytest.mark.parametrize('command', ['删除记忆，重新解析', '清除记忆及缓存后再次解析',
+                                   '请先清空解析缓存并重新解析', '重置记忆，重试解析',
+                                   '清理历史记忆，清理缓存，重新解析'])
+def test_clear_analysis_history_retries_original_target_without_old_material(monkeypatch, command):
+    path = 'D:/fixture/Main.vi'
+    fixture = _turn_runtime_fixture(monkeypatch, [{'content': 'fresh explanation'}], paths=(path,))
+    messages = [{'role': 'user', 'content': '解析 ' + path},
+                {'role': 'system', 'kind': 'tool_memory', 'tool_name': 'inspect_vi',
+                 'local_path': path, 'ok': True, 'content': 'stale pseudo',
+                 'logic_tree_file': 'D:/stale/tree.json', 'subvi_paths': ['D:/old/Child.vi']},
+                {'role': 'assistant', 'content': 'stale explanation'},
+                {'role': 'user', 'content': command}]
+    try:
+        text = ''.join(fixture.core.agent_stream(messages, fixture.stop, fixture.ports))
+        assert '已清除本会话' in text and 'fresh explanation' in text
+        assert fixture.calls == [('inspect_vi', {'vi_path': path})]
+        assert len(fixture.requests) == 1 and 'stale' not in str(fixture.requests)
+        assert 'D:/old/Child.vi' not in str(fixture.requests)
+        assert messages[1]['content'] == 'stale pseudo'
+    finally:
+        fixture.core.close_scope()
+
+
+@pytest.mark.parametrize('suffix', ['', '\n\n本轮选择的附件（路径数据）：\n本地 VI 文件夹："D:/source"'])
+def test_clear_analysis_only_finishes_without_tools_or_model(monkeypatch, suffix):
+    fixture = _turn_runtime_fixture(monkeypatch, [])
+    try:
+        text = ''.join(fixture.core.agent_stream(
+            [{'role': 'user', 'content': '删除记忆及缓存' + suffix}], fixture.stop, fixture.ports))
+        assert '已清除本会话' in text and not fixture.calls and not fixture.requests
+        assert fixture.core.termination.reason.value == 'completed'
+    finally:
+        fixture.core.close_scope()
+
+
+@pytest.mark.parametrize('text', ['不要删除记忆', '“删除记忆”是什么意思', '删除记忆的按钮在哪里',
+                                '说明清除缓存的影响', 'D:/删除记忆/Main.vi'])
+def test_analysis_reset_requires_explicit_leading_command(text):
+    from lv_trans.agent.intent import analysis_reset_requested, project_analysis_history
+    messages = [{'role': 'system', 'kind': 'tool_memory', 'content': 'keep'},
+                {'role': 'user', 'content': text}]
+    assert not analysis_reset_requested(text)
+    assert project_analysis_history(messages) == messages
 
 
 def test_turn_coverage_keeps_live_work_notes_and_observes_each_decision():

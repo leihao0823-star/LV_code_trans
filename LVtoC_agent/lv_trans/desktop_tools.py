@@ -21,6 +21,7 @@ from .agent.intent import (
     _MAX_MODEL_TOOL_TEXT, _VERBATIM_MODEL_KEYS, extract_vi_paths,
     extract_vi_folder_paths, requested_conversion_target, _trim_text,
     _compact_model_value, tool_result_text,
+    analysis_reset_requested, inspection_refresh_requested, project_analysis_history,
 )
 from .agents import AgentCoordinator, RecursiveParseCoordinator, RecursiveParseRequest
 from .agent.ports import CallableToolExecutor, ToolExecutor, ToolExecutorProvider
@@ -410,6 +411,16 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
     def authorize_from_messages(self, messages: Iterable[Dict[str, object]]) -> None:
         """Allow only paths both present in context and explicitly approved."""
 
+        messages = project_analysis_history(list(messages))
+        latest = next((str(item.get("content", "")) for item in reversed(messages)
+                       if item.get("role") == "user"), "")
+        if inspection_refresh_requested(latest):
+            self._clear_analysis_cache()
+        elif any(item.get("role") == "user" and analysis_reset_requested(
+                str(item.get("content", ""))) for item in messages):
+            # Shared on-disk signatures remain available to other conversations.
+            self._sdk.subvi_signatures.clear()
+            self._sig_mtimes.clear()
         # Called once on entry to a new turn, not for each tool invocation.
         self._failure_ledger.clear()
         self._request_folder_targets.clear()
@@ -453,7 +464,8 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                     role == "user" and not self._user_approvals_configured
                 )
                 if (
-                    key in self._approved_vi_paths or implicitly_approved
+                    key in self._approved_vi_paths or implicitly_approved or
+                    (role == "user" and self._approved_folder_contains(Path(raw)))
                 ) and key not in allowed:
                     allowed.add(key)
                     allowed_values.append(str(Path(raw).resolve()))
@@ -487,13 +499,32 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             latest_user_content
         )
 
+    def _clear_analysis_cache(self) -> None:
+        """Invalidate request-owned values, preserving grants and delivery files."""
+        for cache in (self._inspect_cache, self._pseudo_source_cache, self._subvi_info_cache,
+                      self._logic_tree_pseudo_by_path, self._logic_tree_record_by_path,
+                      self._logic_tree_file_by_path, self._pseudo_total_chars,
+                      self._pseudo_coverage, self._inspected_source_identities,
+                      self._main_to_subvis, self._sig_mtimes):
+            cache.clear()
+        for values in (self._inspected_paths, self._conversation_inspected_paths,
+                       self._discovered_subvi_paths):
+            values.clear()
+        self._sdk.subvi_signatures.clear()
+        self._failure_ledger.clear()
+
+    def _contains_analysis_path(self, path: Path) -> bool:
+        try:
+            return os.path.commonpath([str(self.output_root), str(path.resolve())]) == str(self.output_root)
+        except ValueError:
+            return False
+
+    def _write_output_text(self, path: Path, text: str, *, encoding: str = "utf-8") -> int:
+        return path.write_text(text, encoding=encoding)
+
     def restore_logic_tree(self, raw_path: str) -> bool:
         """Restore verified extraction records reachable from an explicitly approved root."""
-        def contained(path: Path) -> bool:
-            try:
-                return os.path.commonpath([str(self.output_root), str(path.resolve())]) == str(self.output_root)
-            except ValueError:
-                return False
+        contained = self._contains_analysis_path
 
         try:
             tree_path = Path(raw_path).resolve()
@@ -586,7 +617,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             if fingerprint.get("mtime_ns") != stat.st_mtime_ns or fingerprint.get("size") != stat.st_size:
                 return
             node["analysis_status"] = status
-            path.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._write_output_text(path, json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             return
 
@@ -1248,6 +1279,16 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         log_event("DesktopTools resolved subVI alias: {}".format(entry))
         return resolved
 
+    def _approved_folder_contains(self, path: Path) -> bool:
+        key = _path_key(path)
+        for folder in self._approved_vi_folders:
+            try:
+                if os.path.commonpath([key, folder]) == folder:
+                    return True
+            except ValueError:
+                continue
+        return False
+
     def _validated_vi_path(self, raw: object) -> Path:
         value = str(raw or "").strip()
         if not value:
@@ -1263,10 +1304,11 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 raise FileNotFoundError("VI 文件不存在：{}".format(path))
             path = recovered
         if _path_key(path) not in self._allowed_vi_paths:
-            if not self._grant_approved_main_subvi(path):
+            if not self._approved_folder_contains(path) and not self._grant_approved_main_subvi(path):
                 if not self._grant_agent_initiated(path):
                     raise PermissionError(
-                        "VI 路径未获用户审批，或未出现在当前对话及 subVI 记忆中"
+                        "目标 VI 未获当前会话授权：{}。请通过附件选择该 VI 或其所在源文件夹；"
+                        "消息中的路径与所选附件必须对应。清除记忆不会更改路径授权。".format(path)
                     )
         return path
 
@@ -1971,7 +2013,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         record_path = records_dir / "{:05d}_{}.json".format(
             index + 1, bounded_path_component(safe_stem, hash_source=str(vi_path)),
         )
-        record_path.write_text(
+        self._write_output_text(record_path,
             json.dumps(record, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -2167,7 +2209,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             ),
         )
         parse_report_path = batch_dir / "agent_parse_report.json"
-        parse_report_path.write_text(
+        self._write_output_text(parse_report_path,
             json.dumps(
                 {
                     "aggregate": aggregate.to_dict(),
@@ -2290,7 +2332,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
             ]
         report_path = batch_dir / "batch_inspect_report.json"
-        report_path.write_text(
+        self._write_output_text(report_path,
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -2513,7 +2555,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
             ]
         report_path = batch_dir / "batch_conversion_report.json"
-        report_path.write_text(
+        self._write_output_text(report_path,
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -2584,7 +2626,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
             ]
         report_path = batch_dir / "batch_conversion_report.json"
-        report_path.write_text(
+        self._write_output_text(report_path,
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -2763,7 +2805,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 for node in nodes.values():
                     if _path_key(Path(node["vi_path"])) == _path_key(vi_path):
                         node["conversion_status"][target] = "failed"
-        tree_file.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_output_text(tree_file, json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
         failed = sum(not item.get("ok") for item in results)
         degraded = sum(bool(item.get("degraded")) for item in results)
         root_result.update(
@@ -2780,17 +2822,17 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         output_dir.mkdir(parents=True, exist_ok=True)
         report = output_dir / "dependency_conversion.json"
         root_result["report_file"] = str(report)
-        report.write_text(json.dumps(root_result, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_output_text(report, json.dumps(root_result, ensure_ascii=False, indent=2), encoding="utf-8")
         return root_result
 
 
 
     def _inspect_vi_folder(self, folder: Path, recursive: bool) -> Dict[str, Any]:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        batch_dir = self.output_root / "folder_{}_{}".format(
+        batch_dir = self.output_root / bounded_path_component("folder_{}_{}".format(
             re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
             stamp,
-        )
+        ))
         records_dir = batch_dir / "extract"
         records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)
@@ -2951,7 +2993,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         """Persist signatures + mtimes; never let a write failure block conversion."""
         try:
             self._sdk_cache_dir.mkdir(parents=True, exist_ok=True)
-            (self._sdk_cache_dir / "subvi_signatures.json").write_text(
+            self._write_output_text(self._sdk_cache_dir / "subvi_signatures.json",
                 json.dumps(
                     {k: asdict(v) for k, v in self._sdk.subvi_signatures.items()},
                     ensure_ascii=False,
@@ -2959,7 +3001,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 ),
                 encoding="utf-8",
             )
-            (self._sdk_cache_dir / "sig_mtimes.json").write_text(
+            self._write_output_text(self._sdk_cache_dir / "sig_mtimes.json",
                 json.dumps(self._sig_mtimes, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
@@ -3021,9 +3063,9 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", vi_path.stem).strip("_") or "vi"
-        output_dir = output_dir or self.output_root / "{}_{}".format(
+        output_dir = output_dir or self.output_root / bounded_path_component("{}_{}".format(
             bounded_path_component(safe_stem, 40, hash_source=str(vi_path)), stamp,
-        )
+        ))
         if pseudo is None:
             failure = self._failure_ledger.lookup(ConversionTask(vi_path))
             if failure is not None:
@@ -3370,7 +3412,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 index + 1,
                 safe_stem,
             )
-            record_path.write_text(
+            self._write_output_text(record_path,
                 json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                 encoding="utf-8",
             )
@@ -3446,10 +3488,10 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         if normalized_target not in {"python", "c"}:
             raise ValueError("target 必须是 python 或 c")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        batch_dir = self.output_root / "folder_conversion_{}_{}".format(
+        batch_dir = self.output_root / bounded_path_component("folder_conversion_{}_{}".format(
             re.sub(r"[^A-Za-z0-9_-]+", "_", folder.name).strip("_") or "vi",
             stamp,
-        )
+        ))
         records_dir = batch_dir / "extract"
         records_dir.mkdir(parents=True, exist_ok=True)
         vi_paths = self._folder_vi_paths(folder, recursive)

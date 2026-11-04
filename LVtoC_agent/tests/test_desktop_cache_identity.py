@@ -594,6 +594,52 @@ def test_inspect_vi_skips_precached_failure_and_reextracts():
         assert payload["ok"] is True  # 跳过陈旧失败 → 重新提取成功
         assert reg._inspect_cache[key]["ok"] is True
 
+@pytest.mark.parametrize('command', ['重新解析', '删除记忆，重新解析'])
+def test_explicit_refresh_invalidates_success_cache_and_old_discovery(tmp_path, command):
+    from lv_trans.desktop_client import persisted_tool_memory
+    vi = tmp_path / 'Main.vi'
+    vi.write_bytes(b'unchanged source')
+    reg = DesktopToolRegistry(output_root=tmp_path / 'out')
+    reg.set_stop_event(threading.Event())
+    initial = {'role': 'user', 'content': str(vi)}
+    reg.authorize_from_messages([initial])
+    values = [SimpleNamespace(pseudo_code=value, subvi_info='info', errors=[], error_codes=[])
+              for value in ['old = 1', 'fresh = 2']]
+    with patch('lv_trans.desktop_tools.LvTransAgent', _fake_agent_factory(values)):
+        first = reg.execute('inspect_vi', {'vi_path': str(vi)})
+        reg._logic_tree_pseudo_by_path['old'] = 'old tree'
+        reg._logic_tree_record_by_path['old'] = 'old record'
+        reg._logic_tree_file_by_path['old'] = 'old tree file'
+        reg._sdk.subvi_signatures['old'] = object()
+        reg._sig_mtimes['old'] = 1.0
+        reg.authorize_from_messages([initial, persisted_tool_memory('inspect_vi', first),
+                                     {'role': 'user', 'content': command}])
+        assert not reg._inspect_cache and not reg._pseudo_source_cache and not reg._pseudo_coverage
+        assert not reg._logic_tree_pseudo_by_path and not reg._logic_tree_record_by_path
+        assert not reg._logic_tree_file_by_path and not reg._sdk.subvi_signatures
+        assert not reg._main_to_subvis and not reg._sig_mtimes
+        second = reg.execute('inspect_vi', {'vi_path': str(vi)})
+    assert second['pseudo_code'] == 'fresh = 2' and first['pseudo_code'] == 'old = 1'
+    assert vi.read_bytes() == b'unchanged source'
+
+
+def test_explicit_vi_in_approved_folder_does_not_require_folder_scan(tmp_path):
+    folder = tmp_path / 'selected'
+    folder.mkdir()
+    vi = folder / 'Main.vi'
+    vi.write_bytes(b'source')
+    outside = tmp_path / 'selected-copy' / 'Main.vi'
+    outside.parent.mkdir()
+    outside.write_bytes(b'other')
+    reg = DesktopToolRegistry(output_root=tmp_path / 'out')
+    reg.set_user_approved_paths([], [str(folder)])
+    reg.authorize_from_messages([{'role': 'user', 'content': str(vi)}])
+    assert reg._validated_vi_path(str(vi)) == vi.resolve()
+    with pytest.raises(PermissionError, match='附件选择'):
+        reg._validated_vi_path(str(outside))
+    assert reg._approved_vi_paths == set()
+
+
 def test_inspect_vi_still_caches_success():
     ok = SimpleNamespace(
         pseudo_code="def Demo(x):\n    return x\n", subvi_info="info", errors=[], error_codes=[]

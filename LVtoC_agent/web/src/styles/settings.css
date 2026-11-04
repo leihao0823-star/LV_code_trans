@@ -23,6 +23,22 @@
 .wb-settings-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .wb-settings-conflict { margin-block: var(--space-4); padding: var(--space-4); border: 1px solid var(--status-warning); border-radius: var(--radius-md); }
 .wb-settings-sources { padding-left: var(--space-5); line-height: 1.8; overflow-wrap: anywhere; }
+.wb-connection-list { display: grid; gap: 12px; margin-block: 14px; }
+.wb-connection-card, .wb-connection-editor { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 16px; background: var(--surface-panel); }
+.wb-connection-editor { margin-top: 16px; }
+.wb-connection-card h3, .wb-connection-editor h3 { display: inline; margin: 0; font-size: 13px; }
+.wb-connection-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-block: 12px; }
+.wb-connection-active { margin-left: 8px; color: var(--text-secondary); font-size: 11px; }
+.wb-connection-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.wb-connection-tags span { background: var(--surface-inset); border-radius: var(--radius-sm); padding: 3px 7px; font-size: 11px; overflow-wrap: anywhere; }
+.wb-connection-url { overflow-wrap: anywhere; }
+.wb-connection-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.wb-connection-models { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 0 12px; margin-block: 12px; }
+.wb-connection-model { display: flex; gap: 10px; align-items: center; padding: 10px 0; }
+.wb-connection-model span { min-width: 0; overflow-wrap: anywhere; }
+.wb-connection-model small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 11px; }
+.wb-connection-editor details { margin-block: 14px; }
+.wb-connection-editor summary { cursor: pointer; color: var(--text-secondary); }
 @media (max-width: 880px) {
   .wb-settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .wb-settings-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border-subtle); }
@@ -30,6 +46,7 @@
   .wb-settings-content, .wb-settings-header { padding: var(--space-4); }
 }
 @media (max-width: 480px) {
+  .wb-connection-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .wb-settings-nav { gap: var(--space-1); }
   .wb-settings-nav button { padding: var(--space-2); }
 }

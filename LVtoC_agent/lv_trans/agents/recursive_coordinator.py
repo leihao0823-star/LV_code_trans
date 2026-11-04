@@ -32,6 +32,8 @@ from .contracts import (
 )
 from .coordinator import AgentCoordinator
 
+from ..common.output import write_output_text
+
 DEFAULT_TOTAL_VI_CAP = 32
 ExtractFn = Callable[[Path], Any]
 ProgressFn = Callable[[int, int, ViCallNode], None]
@@ -498,8 +500,8 @@ class RecursiveParseCoordinator:
         markdown_path = logic_tree_markdown_path(self.output_root, artifact_stem)
         json_path.parent.mkdir(parents=True, exist_ok=True)
         tree.artifact_path = str(json_path)
-        json_path.write_text(
+        write_output_text(json_path,
             json.dumps(tree.to_dict(), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        markdown_path.write_text(tree.compact_text() + "\n", encoding="utf-8")
+        write_output_text(markdown_path, tree.compact_text() + "\n", encoding="utf-8")

@@ -1817,6 +1817,35 @@ def test_streamed_history_projection_preserves_memory_order_and_copies(page_size
     assert quote["source"]["nested"] == [1]
 
 
+@pytest.mark.parametrize('page_size', [1, 2, 200])
+@pytest.mark.parametrize('current_reset', [True, False])
+def test_history_reset_boundary_persists_across_later_requests_without_deleting_facts(page_size, current_reset):
+    from copy import deepcopy
+    from lv_trans.workbench.models import MessageRecord
+    from lv_trans.workbench.service import _project_model_request_pages, project_model_request
+
+    def row(ordinal, role, kind, payload):
+        return MessageRecord(str(ordinal), 'fixture', ordinal, '', role, kind, 1, payload)
+    records = [
+        row(1, 'user', 'message', {'content': '分析 D:/source/Main.vi\n本地 VI 文件夹："C:/copy"'}),
+        row(2, 'system', 'tool_memory', {'memory_key': 'old', 'content': 'old pseudo'}),
+        row(3, 'assistant', 'message', {'content': 'old explanation'}),
+    ]
+    if not current_reset:
+        records += [row(4, 'user', 'message', {'content': '删除记忆，重新解析'}),
+                    row(5, 'system', 'tool_memory', {'memory_key': 'fresh', 'content': 'fresh pseudo'}),
+                    row(6, 'assistant', 'message', {'content': 'fresh explanation'})]
+    original = deepcopy(records)
+    text = '删除记忆，重新解析' if current_reset else '继续说明'
+    expected = project_model_request(records, text)
+    pages = (records[i:i + page_size] for i in range(0, len(records), page_size))
+    result = _project_model_request_pages(pages, text)
+    assert result == expected and records == original
+    assert 'old pseudo' not in str(result) and 'old explanation' not in str(result)
+    assert 'D:/source/Main.vi' in str(result) and 'C:/copy' not in str(result)
+    assert ('fresh pseudo' in str(result)) is (not current_reset)
+
+
 @pytest.mark.parametrize("count", [1000, 10000])
 def test_submit_bounds_raw_history_to_page_and_latest_memories(count):
     import weakref

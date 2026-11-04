@@ -10,6 +10,7 @@ from typing import Callable, List
 from ..compat.normalizer import InternalFormat
 from ..registry.hashing import sha256_text
 from .rule_frontend import SemanticBinding, analyze_rules
+from ..common.output import write_output_text
 
 SEMANTIC_VERSION = 1
 
@@ -130,7 +131,7 @@ def build_semantic_document(
 
 def save_semantic_json(doc: SemanticDocument, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(doc), ensure_ascii=False, indent=2), encoding="utf-8")
+    write_output_text(path, json.dumps(asdict(doc), ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
@@ -176,6 +177,7 @@ _NATIVE_BUILD_SEMANTIC_DOCUMENT_CODE = build_semantic_document.__code__
 
 
 from ..common.native_snapshot import capture_native_namespace as _capture_producer_records
+
 
 _PRODUCER_RECORDS_NATIVE = _capture_producer_records({
     "__name__": __name__,

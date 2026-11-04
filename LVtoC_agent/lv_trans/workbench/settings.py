@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from functools import wraps
 from dataclasses import dataclass
-from .model_settings import canonical_fields, chat_catalog, service_identity
+from .model_settings import canonical_fields, canonical_provider, chat_catalog, default_fields, service_identity
 
 
 def _serialized(method):
@@ -55,6 +55,7 @@ SETTINGS_FIELDS: Dict[str, frozenset] = {
         {"provider", "model", "base_url", "protocol"}
     ),
 }
+CHAT_PROFILE_PREFIX = "chat-provider:"
 
 
 @dataclass(frozen=True)
@@ -66,9 +67,10 @@ class SettingsSnapshot:
     provenance: List[Dict[str, Any]]
     has_secret: bool
     catalog: Optional[Dict[str, Any]] = None
+    provider_profiles: Optional[Dict[str, Dict[str, Any]]] = None
 
     def to_dto(self) -> Dict[str, Any]:
-        return {
+        result = {
             "scope": self.scope,
             "revision": self.revision,
             "fields": dict(self.fields),
@@ -77,6 +79,9 @@ class SettingsSnapshot:
             "has_secret": self.has_secret,
             "catalog": self.catalog,
         }
+        if self.provider_profiles is not None:
+            result["provider_profiles"] = {name: dict(fields) for name, fields in self.provider_profiles.items()}
+        return result
 
 
 class SettingsService:
@@ -95,6 +100,8 @@ class SettingsService:
         # 环境来源映射：字段名 → 环境变量名；默认空，真实清单随转换侧
         # 适配落地（D5），不在本层猜测。
         self._conversion_env = dict(conversion_env or {})
+        from .chat_connections import ChatConnections
+        self.connections = ChatConnections(self)
         # Bind migration before any provider update can occur.
         self.get("chat")
 
@@ -139,7 +146,7 @@ class SettingsService:
             migrate = getattr(self._secret_store, "migrate_legacy", None)
             if callable(migrate):
                 migrate(service_identity(fields))
-            has_secret = self._secret_store.load(service_identity(fields)) is not None
+            has_secret = self._secret_store.load(self.connections.active_identity(fields)) is not None
         return SettingsSnapshot(
             scope=scope,
             revision=revision,
@@ -151,13 +158,55 @@ class SettingsService:
             provenance=provenance,
             has_secret=has_secret,
             catalog=chat_catalog() if scope == "chat" else None,
+            provider_profiles=self._chat_profiles(fields) if scope == "chat" else None,
         )
+
+    def _chat_profiles(self, current: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        rows = self._store.execute(lambda connection: connection.execute(
+            "SELECT scope, metadata_json FROM settings_metadata WHERE scope LIKE ?",
+            (CHAT_PROFILE_PREFIX + "%",),
+        ).fetchall())
+        profiles: Dict[str, Dict[str, Any]] = {}
+        for scope, encoded in rows:
+            provider = canonical_provider(scope[len(CHAT_PROFILE_PREFIX):])
+            fields = canonical_fields(json.loads(encoded))
+            if fields["provider"] != provider:
+                raise WorkbenchError(WorkbenchErrorCode.internal, "服务商配置记录不一致")
+            profiles[provider] = {key: fields[key] for key in SETTINGS_FIELDS["chat"]}
+        profiles[current["provider"]] = {key: current[key] for key in SETTINGS_FIELDS["chat"]}
+        return profiles
+
+    @staticmethod
+    def _write_chat_profile(connection: sqlite3.Connection, fields: Dict[str, Any]) -> None:
+        document = {key: fields[key] for key in SETTINGS_FIELDS["chat"]}
+        connection.execute(
+            "INSERT INTO settings_metadata (scope, revision, metadata_json, updated_at) VALUES (?, 1, ?, ?)"
+            " ON CONFLICT(scope) DO UPDATE SET revision = settings_metadata.revision + 1,"
+            " metadata_json = excluded.metadata_json, updated_at = excluded.updated_at",
+            (CHAT_PROFILE_PREFIX + fields["provider"],
+             json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")), utc_now_iso()),
+        )
+
+    @staticmethod
+    def _merge_chat_profile(connection: sqlite3.Connection, patch: Dict[str, Any],
+                            current: Dict[str, Any]) -> Dict[str, Any]:
+        provider = canonical_provider(patch.get("provider", current["provider"]))
+        if provider == current["provider"]:
+            return canonical_fields(patch, current)
+        row = connection.execute(
+            "SELECT metadata_json FROM settings_metadata WHERE scope = ?",
+            (CHAT_PROFILE_PREFIX + provider,),
+        ).fetchone()
+        selected = canonical_fields(json.loads(row[0])) if row is not None else default_fields(provider)
+        if selected["provider"] != provider:
+            raise WorkbenchError(WorkbenchErrorCode.internal, "服务商配置记录不一致")
+        return canonical_fields(patch, selected)
 
     @_serialized
     def runtime_chat(self):
         """Capture configuration and credential under the same identity lock."""
         snapshot = self.get("chat")
-        key = self._secret_store.load(service_identity(snapshot.fields)) if self._secret_store is not None else None
+        key = self._secret_store.load(self.connections.active_identity(snapshot.fields)) if self._secret_store is not None else None
         return snapshot, key or ""
 
 
@@ -203,7 +252,7 @@ class SettingsService:
                 raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "技能选择无效") from error
 
         def load_credential(chat):
-            return self._secret_store.load(service_identity(chat)) if self._secret_store is not None else None
+            return self._secret_store.load(self.connections.active_identity(chat)) if self._secret_store is not None else None
 
         return ConfigurationService.capture_workbench(
             rows, policy, skill_ids, capture_type=_CapturedRunConfig,
@@ -274,7 +323,8 @@ class SettingsService:
                         "设置不存在，expected revision 应为 0",
                         details={"expected": int(expected_revision)},
                     )
-                merged = (canonical_fields(cleaned) if scope == "chat" else
+                previous_chat = canonical_fields({}) if scope == "chat" else None
+                merged = (self._merge_chat_profile(connection, cleaned, previous_chat) if scope == "chat" else
                           self._agent_fields(cleaned) if scope == "agent" else cleaned)
                 new_revision = 1
             else:
@@ -290,7 +340,8 @@ class SettingsService:
                     )
                 merged = dict(json.loads(row[1]))
                 if scope == "chat":
-                    merged = canonical_fields(cleaned, canonical_fields(merged))
+                    previous_chat = canonical_fields(merged)
+                    merged = self._merge_chat_profile(connection, cleaned, previous_chat)
                 elif scope == "agent":
                     merged = self._agent_fields(cleaned, merged)
                 else:
@@ -303,6 +354,11 @@ class SettingsService:
                 raise WorkbenchError(
                     WorkbenchErrorCode.request_too_large, "settings 元数据过大"
                 )
+            if scope == "chat":
+                self.connections.reconcile(connection, merged)
+                if previous_chat["provider"] != merged["provider"]:
+                    self._write_chat_profile(connection, previous_chat)
+                self._write_chat_profile(connection, merged)
             connection.execute(
                 "INSERT INTO settings_metadata (scope, revision, metadata_json,"
                 " updated_at) VALUES (?, ?, ?, ?)"
@@ -336,7 +392,7 @@ class SettingsService:
             )
         snapshot = self.get(scope)
         self._check_secret_revision(snapshot, expected_revision)
-        self._secret_store.save(service_identity(snapshot.fields), value)
+        self._secret_store.save(self.connections.active_identity(snapshot.fields), value)
 
     @_serialized
     def clear_secret(self, scope: str, expected_revision: Optional[int] = None) -> None:
@@ -349,7 +405,7 @@ class SettingsService:
             )
         snapshot = self.get(scope)
         self._check_secret_revision(snapshot, expected_revision)
-        self._secret_store.clear(service_identity(snapshot.fields))
+        self._secret_store.clear(self.connections.active_identity(snapshot.fields))
 
     @staticmethod
     def _check_secret_revision(snapshot, expected_revision):

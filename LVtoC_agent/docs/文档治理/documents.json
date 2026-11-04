@@ -1,9 +1,34 @@
 {
   "documents": {
+    "AGENTS.md": {
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+    },
+    "CLAUDE.md": {
+      "acceptance": "目录/当前状态/记录分区及原生便携规则同步；仅文档静态核对，不提高产品、实机、性能或发布资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 current docs and synchronized project-change workflow"
+    },
+    "README.md": {
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+    },
+    "docs/README.md": {
+      "acceptance": "默认桌面统一运行文件、配额/租约/回收及设置入口已接线；旧数据不自动迁移，外部进程写入按阶段核对；验证、完整门禁及包字节以更新记录为准，不提升既有未验资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 managed storage lifecycle and shared producer output port"
+    },
     "docs/专利/最小对照实验与补证数据清单.md": {
       "acceptance": "待实施实验设计：真实样本资格、S/G生成对照、同候选K/R影子重放、14条挑战、27/45次逻辑请求预算及补证清单；确认AddTwo.vi为占位，未运行VI、生成代码或模型，不预填技术效果或创造性结论",
       "status": "proposed",
       "version": "lv-trans 0.3.0; 2026-11-02 minimum controlled experiment design; not executed"
+    },
+    "docs/专利/权利要求及技术交底草案.md": {
+      "acceptance": "第三稿16项权利要求：主项限实际取得Python候选，以AST局部规范化、数值词法文本、注释出现次数及三指标字典序具体限定；系统及从属项同步，仍有创造性风险",
+      "status": "proposed",
+      "version": "lv-trans 0.3.0; 2026-11-01 patent claims revision 3"
     },
     "docs/专利/独立权利要求1新颖性与创造性评估.md": {
       "acceptance": "对第二稿F1至F9与8组专利逐项对照，补充非专利组合启示；未形成单篇完整新颖性破坏证据，创造性风险偏高；保留原项及摘要，非正式法律意见或授权结论",
@@ -15,31 +40,6 @@
       "status": "proposed",
       "version": "lv-trans 0.3.0; 2026-11-01 patent landscape revision 3"
     },
-    "docs/专利/权利要求及技术交底草案.md": {
-      "acceptance": "第三稿16项权利要求：主项限实际取得Python候选，以AST局部规范化、数值词法文本、注释出现次数及三指标字典序具体限定；系统及从属项同步，仍有创造性风险",
-      "status": "proposed",
-      "version": "lv-trans 0.3.0; 2026-11-01 patent claims revision 3"
-    },
-    "AGENTS.md": {
-      "acceptance": "历史/设计/局部验收按原文；不代表整项或真实环境资格",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; source snapshot 2026-10-17; historical statements retain their original date"
-    },
-    "CLAUDE.md": {
-      "acceptance": "历史/设计/局部验收按原文；不代表整项或真实环境资格",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; source snapshot 2026-10-17; historical statements retain their original date"
-    },
-    "README.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
-    },
-    "docs/README.md": {
-      "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",
-      "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-30 docs consolidation; product implementation through section 123"
-    },
     "docs/历史验收/2026-10/更新记录-01.md": {
       "acceptance": "完整原字节离线重建夹具，不是现行状态或新验收",
       "frozen_sha256": "10c5b0fa9da8def04dba067e728b6825f757a02f5abdad091f8002aa848cbf68",
@@ -49,24 +49,24 @@
       "version": "原日志混合日期；2026-10-30五段无损合一；路径仅为检查器兼容"
     },
     "docs/文档治理/skills/prepare-project-commit/SKILL.md": {
-      "acceptance": "新增finalize及Windows探测已撤回；本轮只做静态核验，保留原8项准备合同；历史strict失败不变，最终源码未重跑；真实双版本锁/安装未完成",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-30 withdraw added finalize; retain independent preparation"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/文档治理/skills/project-architecture-workflow/SKILL.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/文档治理/运行与开发.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目更新文档.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
+      "acceptance": "目录/当前状态/记录分区及原生便携规则同步；仅文档静态核对，不提高产品、实机、性能或发布资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 current docs and synchronized project-change workflow"
     },
     "docs/项目架构文档/VIRobotics解析与激活逆向.md": {
       "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",
@@ -84,34 +84,24 @@
       "version": "lv-trans 0.3.0; 2026-10-31 local desktop exe scope and preparation"
     },
     "docs/项目架构文档/前后端工作台开发设计.md": {
-      "acceptance": "本机桌面exe目标；构建准备/冻结入口/导入失败定向合同，不代表实际构建安装或高级生成代码行为资格；VM非本期前置",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-31 local desktop exe scope and preparation"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目架构文档/当前项目代码流程.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目架构文档/当前项目代码说明.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
-    },
-    "docs/项目架构文档/架构优化W2可执行详细设计.md": {
-      "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-30 docs consolidation; product implementation through section 123"
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目架构文档/架构优化阶段总结与剩余工作.md": {
-      "acceptance": "Python38 AMD64运行依赖17项隔离安装/pip check；真实HTTP/8资源/认证/正常退出33项通过，首轮线程异常失败原件保留；发行/退出回归13项strict0/guard0。完整UI/VI业务/应用安装包/exe未验。",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 isolated runtime and HTTP lifecycle"
-    },
-    "docs/项目架构文档/项目架构级审计与升级方案.md": {
-      "acceptance": "Python38 AMD64定向9+16+37通过，strict0/guard0；首轮缺uvicorn跳过/exit5保留，真实桌面HTTP/实际exe未验；无32位专项或双版本验收",
-      "status": "accepted",
-      "version": "lv-trans 0.3.0; 2026-10-31 x64 local desktop target"
+      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "status": "implemented",
+      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "web/README.md": {
       "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",

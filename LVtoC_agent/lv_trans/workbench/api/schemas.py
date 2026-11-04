@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Literal, Union
 
-from pydantic import BaseModel, Field, StrictStr, conint, constr
+from pydantic import BaseModel, Field, StrictStr, SecretStr, conint, constr
 
 from ..models import DB_SCHEMA_VERSION, EVENT_SCHEMA_VERSION
 
@@ -161,6 +161,32 @@ class GrantRedeemRequest(_Strict):
     purpose: str = Field(min_length=1, max_length=64)
 
 
+class ProjectFolderResponse(_Strict):
+    selection_id: str
+    display_name: str
+
+
+class ProjectCreateRequest(_Strict):
+    name: str = Field(min_length=1, max_length=200)
+    selection_id: str = Field(min_length=1, max_length=128)
+
+
+class ProjectResponse(_Strict):
+    id: str
+    name: str
+    folder: str
+    conversation_ids: List[str]
+
+
+class ProjectListResponse(_Strict):
+    items: List[ProjectResponse]
+
+
+class ProjectConversationResponse(_Strict):
+    conversation: ConversationSummaryResponse
+    attachment: Dict[str, str]
+
+
 # -- runs ---------------------------------------------------------------------------
 
 
@@ -240,6 +266,49 @@ class ArtifactResponse(_Strict):
     display_name: str
     revision: int
     updated_at: str
+    storage_state: Literal['legacy', 'active', 'cache', 'retained', 'orphan', 'expired']
+
+
+class StoragePolicyFields(_Strict):
+    cache_max_bytes: conint(strict=True, ge=1, le=2 ** 50)
+    cache_max_files: conint(strict=True, ge=1, le=2 ** 50)
+    cache_max_units: conint(strict=True, ge=1, le=2 ** 50)
+    cache_ttl_seconds: conint(strict=True, ge=1, le=2 ** 50)
+    workspace_max_bytes: conint(strict=True, ge=1, le=2 ** 50)
+    workspace_max_files: conint(strict=True, ge=1, le=2 ** 50)
+    active_max_bytes: conint(strict=True, ge=1, le=2 ** 50)
+    active_max_units: conint(strict=True, ge=1, le=2 ** 50)
+    orphan_grace_seconds: conint(strict=True, ge=1, le=2 ** 50)
+    sweep_max_units: conint(strict=True, ge=1, le=2 ** 50)
+    sweep_max_seconds: conint(strict=True, ge=1, le=2 ** 50)
+    sweep_max_files: conint(strict=True, ge=1, le=2 ** 50)
+
+
+class StoragePolicyRequest(_Strict):
+    expected_revision: conint(strict=True, ge=1)
+    policy: StoragePolicyFields
+
+
+class StorageGroupResponse(_Strict):
+    units: int
+    bytes: int
+    files: int
+
+
+class StorageSnapshotResponse(_Strict):
+    revision: int
+    policy: StoragePolicyFields
+    groups: Dict[Literal['active', 'cache', 'retained', 'orphan', 'deleting'], StorageGroupResponse]
+    cleanup_failed: bool
+
+
+class StorageCleanupResponse(_Strict):
+    freed_bytes: int
+    freed_files: int
+    removed_units: int
+    skipped_units: int
+    failed_units: int
+    pending: bool
 
 
 class ArtifactListResponse(_Strict):
@@ -392,7 +461,7 @@ class SecretWriteRequest(_Strict):
 
 
 SettingsScope = Literal["chat", "agent", "conversion"]
-ChatProvider = Literal["GLM", "GPT", "DeepSeek"]
+ChatProvider = Literal["GLM", "GPT", "DeepSeek", "Custom"]
 ChatProtocol = Literal["openai", "anthropic"]
 ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
@@ -486,6 +555,57 @@ class SettingsSnapshotResponse(_Strict):
     capabilities: SettingsCapabilities
     provenance: List[SettingsProvenance]
     has_secret: bool
+    provider_profiles: Optional[Dict[ChatProvider, ChatFields]] = None
+
+
+class ConnectionModel(_Strict):
+    wire_id: constr(strict=True, min_length=1, max_length=256)
+    display_name: constr(strict=True, min_length=1, max_length=200)
+
+
+class ConnectionRevision(_Strict):
+    expected_revision: conint(strict=True, ge=0)
+    expected_chat_revision: conint(strict=True, ge=0)
+
+
+class ConnectionDraftRequest(ConnectionRevision):
+    id: Optional[constr(strict=True, min_length=1, max_length=128)] = None
+    base_url: constr(strict=True, min_length=1, max_length=2048)
+    protocol: ChatProtocol
+    secret: Optional[SecretStr] = Field(default=None, repr=False)
+    clear_secret: bool = False
+
+
+class ConnectionSaveRequest(ConnectionDraftRequest):
+    name: constr(strict=True, min_length=1, max_length=80)
+    models: List[ConnectionModel] = Field(min_items=1, max_items=200)
+    reasoning_effort: ReasoningEffort = "off"
+    thinking_enabled: bool = False
+
+
+class ConnectionSelectRequest(ConnectionRevision):
+    id: constr(strict=True, min_length=1, max_length=128)
+    model: constr(strict=True, min_length=1, max_length=256)
+
+
+class ChatConnectionResponse(_Strict):
+    id: str
+    name: str
+    base_url: str
+    protocol: ChatProtocol
+    reasoning_effort: ReasoningEffort
+    thinking_enabled: bool
+    models: List[ModelOption]
+    has_secret: bool
+
+
+class ChatConnectionsResponse(_Strict):
+    revision: int
+    chat_revision: int
+    active_connection_id: str
+    active_model: str
+    secret_write: bool
+    items: List[ChatConnectionResponse]
 
 
 # -- lifecycle -----------------------------------------------------------------------------

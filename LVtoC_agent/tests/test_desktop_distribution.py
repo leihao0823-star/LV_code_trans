@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import runpy
 import sys
+import shutil
+import subprocess
 
 import pytest
 
@@ -39,6 +41,54 @@ def _assert_launcher_released(launcher):
     lock = SingleInstanceLock(launcher.data_dir / "workbench.lock")
     assert lock.acquire()
     lock.release()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is required for the Electron host contract")
+def test_electron_uses_one_memory_session_for_the_window_and_permission_policy(tmp_path):
+    program = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+const path = require('node:path');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+let selected, options, permission, preferences;
+const memory = { setPermissionRequestHandler(callback) { permission = callback; } };
+const sessions = { fromPartition(name, values) { selected = name; options = values; return memory; } };
+Object.defineProperty(sessions, 'defaultSession', { get() { throw new Error('persistent default session used'); } });
+const app = new EventEmitter();
+Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
+  getPath: () => process.argv[2], isPackaged: true });
+const child = new EventEmitter();
+child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
+child.stderr = { resume() {} }; child.stdin = { write() {} };
+class Window extends EventEmitter {
+  constructor(values) { super(); preferences = values.webPreferences;
+    this.webContents = new EventEmitter(); this.webContents.setWindowOpenHandler = () => {}; }
+  loadURL() { return Promise.resolve(); }
+}
+const electron = { app, session: sessions, BrowserWindow: Window, Menu: { setApplicationMenu() {} }, dialog: {} };
+const dependencies = { electron, 'node:child_process': { spawn: () => child },
+  'node:fs': { mkdirSync() {} }, 'node:path': path };
+vm.runInNewContext(source, { require: (name) => dependencies[name],
+  process: { env: {}, resourcesPath: '/owned/resources' }, __dirname: '/owned/app', URL });
+(async () => {
+  await Promise.resolve();
+  child.stdout.emit('data', 'LVAGENT_READY http://127.0.0.1:8312/#bootstrap=synthetic_nonce\n');
+  assert.equal(selected, 'lvagent-workbench');
+  assert.equal(selected.startsWith('persist:'), false);
+  assert.equal(options.cache, false);
+  assert.equal(preferences.session, memory);
+  assert.equal(preferences.sandbox, true);
+  assert.equal(preferences.nodeIntegration, false);
+  let allowed = true; permission(null, 'clipboard-read', (value) => { allowed = value; });
+  assert.equal(allowed, false);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([shutil.which("node"), "-e", program,
+        str(Path(__file__).resolve().parents[1] / "desktop/main.cjs"), str(tmp_path)],
+        capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 def test_launcher_places_tool_artifacts_in_user_data_dir(tmp_path, monkeypatch):

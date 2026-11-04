@@ -282,6 +282,10 @@ class RunRepository:
                 ),
             )
             if user_text is not None:
+                first_user_message = connection.execute(
+                    "SELECT 1 FROM messages WHERE conversation_id = ? AND role = 'user' LIMIT 1",
+                    (input.conversation_id,),
+                ).fetchone() is None
                 body = {"role": "user", "content": user_text}
                 if quoted_message is not None:
                     body["quoted_message"] = quoted_message
@@ -300,6 +304,16 @@ class RunRepository:
                                    (request_id, message_id))
                 connection.execute("UPDATE conversations SET updated_at = ? WHERE id = ?",
                                    (now, input.conversation_id))
+                if first_user_message:
+                    # Server display metadata must not invalidate the accepted policy/draft revision.
+                    text = user_text.split("\n\n本轮选择的附件（路径数据）：", 1)[0]
+                    title = " ".join(text.split())
+                    if title:
+                        title = title[:24].rstrip() + ("…" if len(title) > 24 else "")
+                        connection.execute(
+                            "UPDATE conversations SET title = ? WHERE id = ? AND title = '新对话'",
+                            (title, input.conversation_id),
+                        )
             record = self._get_record_in(connection, request_id)
             return CreatedRun(record=record, created=True, envelope=envelope)
 

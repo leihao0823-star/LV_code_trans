@@ -15,7 +15,7 @@ PROTOCOLS = ("openai", "anthropic")
 EFFORTS = tuple(item.value for item in EffortLevel)
 PROVIDERS = {"glm": "GLM", "zhipu": "GLM", "bigmodel": "GLM", "智谱": "GLM",
              "gpt": "GPT", "openai": "GPT", "chatgpt": "GPT",
-             "deepseek": "DeepSeek", "深度求索": "DeepSeek"}
+             "deepseek": "DeepSeek", "深度求索": "DeepSeek", "custom": "Custom"}
 
 
 def invalid(field: str) -> None:
@@ -30,6 +30,9 @@ def canonical_provider(value: Any) -> str:
 
 
 def default_fields(provider: str = "GLM") -> Dict[str, Any]:
+    if provider == "Custom":
+        return {"provider": provider, "model": "custom-model", "base_url": "http://127.0.0.1:11434/v1",
+                "protocol": "openai", "reasoning_effort": "off", "thinking_enabled": False}
     preset = MODEL_PROVIDER_PRESETS[provider]
     return {"provider": provider, "model": resolve_model_descriptor(preset.default_model).wire_id,
             "base_url": preset.base_url, "protocol": DEFAULT_MODEL_FIELDS["api_protocol"],
@@ -58,7 +61,7 @@ def normalize_url(provider: str, value: Any) -> str:
     if port is not None and port != (443 if parsed.scheme == "https" else 80):
         authority += ":{}".format(port)
     normalized = urlunsplit((parsed.scheme, authority, parsed.path.rstrip("/"), "", ""))
-    if _is_internal_forwarding_base_url(normalized):
+    if provider == "Custom" or _is_internal_forwarding_base_url(normalized):
         return normalized
     allowed = [MODEL_PROVIDER_PRESETS[provider].base_url]
     if provider == "GLM":
@@ -85,10 +88,12 @@ def canonical_fields(fields: Dict[str, Any], current: Optional[Dict[str, Any]] =
     model = result["model"]
     if not isinstance(model, str) or not model.strip() or len(model) > 256 or any(ord(c) < 32 for c in model):
         invalid("model")
+    if provider == "DeepSeek" and model.strip().lower() == "deepseek-v4-flash":
+        model = "deepseek-flash"
     descriptor = resolve_model_descriptor(model.strip())
-    if descriptor.provider != ProviderType.CUSTOM and descriptor.provider.value != provider.lower():
+    if provider != "Custom" and descriptor.provider != ProviderType.CUSTOM and descriptor.provider.value != provider.lower():
         invalid("model")
-    result["model"] = descriptor.wire_id
+    result["model"] = model.strip() if provider == "Custom" else descriptor.wire_id
     result["base_url"] = normalize_url(provider, result["base_url"])
     if result["protocol"] not in PROTOCOLS:
         invalid("protocol")
@@ -115,6 +120,6 @@ def chat_catalog() -> Dict[str, Any]:
                     "supported_efforts": [effort.value for effort in model.supported_efforts],
                     "supports_thinking": model.supports_thinking, "supports_tools": model.supports_tools,
                     "capabilities_known": True}
-                   for model in KNOWN_MODELS.values()],
+                   for model in KNOWN_MODELS.values() if model.wire_id != "deepseek-v4-flash"],
         "protocols": list(PROTOCOLS), "reasoning_efforts": list(EFFORTS),
     }

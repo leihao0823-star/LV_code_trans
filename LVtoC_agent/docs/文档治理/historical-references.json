@@ -655,6 +655,22 @@
       "replacement": "../../项目更新文档.md#history",
       "disposition": "historical-unavailable",
       "reason": "原时点字节不改；旧路径/锚点或本机材料不作现行入口，当前摘要及完整外部原件通过changelog与清理索引定位；不升级原资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/架构优化W2可执行详细设计.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 555,
+      "replacement": "../../归档/本轮清理索引.json",
+      "disposition": "historical-unavailable",
+      "reason": "2026-11-03用户要求清理架构中间方案；原件已校验备份，当前约束由双导读与现状计划承接，完整恢复见docs_policy_cleanup_20261103；不改冻结原文或提升资格。"
+    },
+    "docs/历史验收/2026-10/更新记录-01.md|项目架构文档/项目架构级审计与升级方案.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 1000,
+      "replacement": "../../归档/本轮清理索引.json",
+      "disposition": "historical-unavailable",
+      "reason": "2026-11-03用户要求清理架构中间方案；原件已校验备份，当前约束由双导读与现状计划承接，完整恢复见docs_policy_cleanup_20261103；不改冻结原文或提升资格。"
     }
   }
 }

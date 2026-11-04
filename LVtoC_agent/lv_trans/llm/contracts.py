@@ -72,6 +72,13 @@ KNOWN_MODELS: Dict[str, ModelDescriptor] = {
         provider=ProviderType.GLM,
         supports_thinking=True,
     ),
+    "deepseek-flash": ModelDescriptor(
+        display_name="DeepSeek-V4.1-Flash",
+        wire_id="deepseek-flash",
+        provider=ProviderType.DEEPSEEK,
+        supported_efforts=[EffortLevel.OFF, EffortLevel.LOW, EffortLevel.HIGH, EffortLevel.MAX],
+        supports_thinking=True,
+    ),
     "deepseek-V4-flash": ModelDescriptor(
         display_name="DeepSeek-V4-Flash",
         wire_id="deepseek-v4-flash",
@@ -104,7 +111,7 @@ MODEL_ALIASES: Dict[str, str] = {
     "deepseek-v4-flash": "deepseek-V4-flash",
     "deepseek-chat": "deepseek-V4-flash",
     "deepseek-v3": "deepseek-V4-flash",
-    "deepseek-flash": "deepseek-V4-flash",
+    "deepseek-flash": "deepseek-flash",
     # DeepSeek Pro aliases
     "deepseek-v4-pro": "deepseek-V4-pro",
     "deepseek-reasoner": "deepseek-V4-pro",
@@ -121,6 +128,12 @@ MODEL_ALIASES: Dict[str, str] = {
 
 def resolve_model_descriptor(raw_name: str, provider_hint: Optional[str] = None) -> ModelDescriptor:
     """Resolve a raw model string or alias to a concrete ModelDescriptor."""
+    if provider_hint and provider_hint.strip().lower() == "custom":
+        for descriptor in KNOWN_MODELS.values():
+            if descriptor.wire_id == raw_name:
+                return descriptor
+        return ModelDescriptor(display_name=raw_name, wire_id=raw_name, provider=ProviderType.CUSTOM,
+                               supports_thinking=None, supports_tools=None)
     cleaned = (raw_name or "").strip().lower()
     canonical_key = MODEL_ALIASES.get(cleaned)
     if canonical_key and canonical_key in KNOWN_MODELS:

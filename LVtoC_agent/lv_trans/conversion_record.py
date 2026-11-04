@@ -15,6 +15,8 @@ from .bridge.agent import TargetLanguage
 from .output_layout import ensure_reports_dir, report_path
 from .types.naming import vi_to_function_name
 
+from .common.output import write_output_text
+
 
 @dataclass
 class ConversionRecord:
@@ -100,7 +102,7 @@ class ConversionRecordBook:
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "records": [asdict(r) for r in self.records],
         }
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_output_text(out, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return out
 
     @classmethod

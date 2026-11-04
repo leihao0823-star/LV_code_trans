@@ -231,6 +231,10 @@
 .wb-sidebar-list { padding-inline: 8px; gap: 2px; }
 .wb-sidebar-project-name { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .wb-sidebar-project-name:hover { background: var(--surface-hover); }
+.wb-sidebar-project-head { display: flex; align-items: center; }
+.wb-sidebar-project-head .wb-sidebar-project-name { flex: 1; min-width: 0; }
+.wb-sidebar-project-name[aria-current="page"] { background: var(--surface-hover); }
+.wb-sidebar-project-head .wb-sidebar-action { opacity: 1; }
 .wb-sidebar-project-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-sidebar-project .wb-sidebar-item { margin-left: 19px; }
 .wb-sidebar-item { min-height: 32px; border: 0; }
