@@ -227,7 +227,17 @@ class ChatConnections:
                 record = records.get(payload["id"])
                 if not record or not any(item["wire_id"] == payload["model"] for item in record["models"]):
                     _invalid("请选择已配置的模型")
-                fields = canonical_fields(dict(record["fields"], model=payload["model"]))
+                option = next(item for item in record["models"] if item["wire_id"] == payload["model"])
+                parameters = {key: payload[key] for key in ("reasoning_effort", "thinking_enabled")
+                              if payload.get(key) is not None}
+                if option.get("capabilities_known"):
+                    if ("reasoning_effort" in parameters and parameters["reasoning_effort"] != "off"
+                            and parameters["reasoning_effort"] not in option["supported_efforts"]):
+                        _invalid("当前模型不支持所选推理程度")
+                    if parameters.get("thinking_enabled") is True and not option["supports_thinking"]:
+                        _invalid("当前模型不支持Thinking")
+                fields = canonical_fields(dict(record["fields"], model=payload["model"], **parameters))
+                record["fields"] = fields
                 self._write(connection, "chat", chat_revision + 1, fields)
                 self._write(connection, CONNECTION_SCOPE, revision + 1,
                             {"items": list(records.values()), "active_id": record["id"]})

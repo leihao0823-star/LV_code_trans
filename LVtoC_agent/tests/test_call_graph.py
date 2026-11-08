@@ -59,6 +59,35 @@ def test_extract_vi_paths_quoted_paths_still_win():
     assert graph.callee_paths == ["C:/My Project/Lib Tool.vi"]
 
 
+def test_absolute_index_paths_never_match_another_drive_or_same_name():
+    from pathlib import Path
+    from lv_trans.graph.discovery import ViIndex
+    from lv_trans.graph.call_graph import CallGraph, resolve_callees
+    from lv_trans.graph.deps_first import CalleeRank, resolve_callee_paths
+
+    first, second = Path("C:/copies/Main.vi"), Path("D:/source/Main.vi")
+    index = ViIndex(Path("."), by_path={str(p).lower(): p for p in (first, second)})
+    assert index.resolve_path_string(r'D:\source\Main.vi') == second
+    assert index.resolve_path_string("E:/missing/Main.vi") is None
+    assert index.resolve_path_string("Main.vi") is None
+    assert index.resolve_by_name("Main") is None
+    assert resolve_callees(CallGraph(["E:/missing/Main.vi"]), index) == []
+    ranks = resolve_callee_paths([CalleeRank("E:/missing/Main.vi", 1, "Main")], index)
+    assert ranks[0].resolved_path is None
+
+
+def test_relative_index_path_requires_unique_match(tmp_path):
+    from lv_trans.graph.discovery import discover_vis
+    for folder in ("one", "two"):
+        path = tmp_path / folder / "Child.vi"
+        path.parent.mkdir()
+        path.write_bytes(b"RSRC")
+    index = discover_vis(tmp_path)
+    assert index.resolve_path_string("one/Child.vi") == (tmp_path / "one/Child.vi").resolve()
+    assert index.resolve_path_string("Child.vi") is None
+    assert index.resolve_by_name("Child") is None
+
+
 @pytest.mark.parametrize("count, extra_edges", [(1200, False), (10000, True)])
 def test_dependency_graph_deep_chain_without_recursion_overflow(count, extra_edges):
     """A05: deep chains/DAGs retain every node and leaf-first order."""

@@ -13,6 +13,8 @@ README/运行说明、配置/API 合同及现状计划，文档增删维护目�
 - 提交准备：使用[提交准备工作流](docs/文档治理/skills/prepare-project-commit/SKILL.md)；未获明确授权不 commit/push。
 
 具体一致性、测试和临时文件规则以 [AGENTS.md](AGENTS.md) 为单一规范来源。
+开发验证/打包中间文件按每轮完成且实际占用释放及时清理，交付前核对保留清单和回收结果；
+不能只写入output后长期遗留，不能盲删未知资料或用Temp转存代替清理。
 不得用 shell、委派或历史 loop 指令绕过流程与权限拒绝。当前没有自动检查 Hook，
 不能宣称 Skills 已实现工具级强制拦截；未被客户端发现时直接阅读对应 Skill 执行步骤。
 

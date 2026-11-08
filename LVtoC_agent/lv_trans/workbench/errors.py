@@ -40,6 +40,7 @@ class WorkbenchErrorCode(str, Enum):
     grant_expired = "grant_expired"
     grant_already_consumed = "grant_already_consumed"
     grant_path_changed = "grant_path_changed"
+    attachment_path_mismatch = "attachment_path_mismatch"
     picker_canceled = "picker_canceled"
     picker_failed = "picker_failed"
     picker_closed = "picker_closed"

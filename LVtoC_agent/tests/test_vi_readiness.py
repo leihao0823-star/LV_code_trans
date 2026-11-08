@@ -10,6 +10,7 @@ import pytest
 
 from lv_trans.bridge.agent import ConversionTask, LvTransAgent
 from lv_trans.bridge.client import OperationCanceledError, PolymorphicViError, ViAdvisorClient
+from lv_trans.bridge.modal_observer import classify_blocker
 from lv_trans.common.exceptions import ComTimeoutError, ExtractError, ExtractErrorCode
 
 
@@ -58,7 +59,10 @@ def fake_context(tmp_path, monkeypatch, fake_sta_binding):
         path = tmp_path / (name + ".vi")
         path.write_bytes(b"fake Advisor")
         paths[name] = path
-    def reference(path):
+    def reference(path, password="", reserved=False, options=None):
+        assert password == "" and reserved is False
+        if options is not None:
+            assert options == 0x20
         refs.append((path, threading.get_ident()))
         return target_vi if path == str(target.resolve()) else tool
     lv = SimpleNamespace(GetVIReference=reference)
@@ -95,6 +99,236 @@ def test_same_advisor_context_idle_target_is_accepted(fake_context):
     assert vi.runs == vi.aborts == 0
     assert len({thread for _, thread in refs}) == 1
     assert refs[0][1] != threading.get_ident()
+
+
+@pytest.mark.parametrize("case", ["exact", "same_name", "ambiguous", "wrong_tool"])
+def test_pinned_advisor_uses_only_a_unique_exact_open_project(fake_context, monkeypatch, case):
+    client, target, vi, tool, main_refs, _ = fake_context
+    client._pinned_application = True
+    monkeypatch.setenv("LV_TRANS_VITYPE_PROBE", "1")
+    vi.Path = str(target)
+    project_refs = []
+
+    def project_reference(path, password, reserved, options):
+        assert (password, reserved, options) == ("", False, 0x20)
+        project_refs.append((path, threading.get_ident()))
+        if path == str(target):
+            return vi
+        tool.Path = str(target.parent / "wrong.vi") if case == "wrong_tool" else path
+        return tool
+
+    def project(name, member):
+        def descendants(kind, exclude_dependencies, exclude_builds, exclude_targets):
+            assert (kind, exclude_dependencies, exclude_builds, exclude_targets) == ("VI", False, True, True)
+            return [SimpleNamespace(Path=str(member))]
+        return SimpleNamespace(
+            Path=str(target.parent / name),
+            MyComputer=SimpleNamespace(_FlagAsMethod=lambda _: None, GetAllDescendents=descendants),
+            Application=SimpleNamespace(GetVIReference=project_reference),
+        )
+
+    main = client._sta_session._bind(checkpoint=lambda: None).application
+    main.AllProjects = [project("First.lvproj", target.parent / "copy" / target.name if case == "same_name" else target)]
+    if case == "ambiguous":
+        main.AllProjects.append(project("Second.lvproj", target))
+
+    if case == "wrong_tool":
+        with pytest.raises(ExtractError) as caught:
+            client.get_vi_content(target)
+        assert caught.value.code == ExtractErrorCode.COM_BINDING_MISMATCH
+        assert caught.value.details["stage"] == "tool_reference_identity"
+        assert not main_refs and tool.runs == 0
+    else:
+        tool.Path = str(client._tool_vis["get_labview_vi_content"])
+        assert client.get_vi_content(target) == "pseudo"
+        selected, unused = (project_refs, main_refs) if case == "exact" else (main_refs, project_refs)
+        assert not unused
+        assert [path for path, _ in selected] == [str(target), str(target), tool.Path]
+        assert len({thread_id for _, thread_id in selected}) == 1
+        assert selected[0][1] != threading.get_ident()
+        assert tool.runs == 1 and vi.runs == 0
+
+
+@pytest.mark.parametrize("title,body,disabled_owner,kind", [
+    ("Save changes before closing?", "", False, "save_changes"),
+    ("Save changes? (Close Project)", "", False, "save_changes"),
+    ("", "Error 74 at Unflatten From String in get_subvi_info.vi", True, "advisor_error_74"),
+    ("", "Resetting VI: get_subvi_info.vi", True, "advisor_resetting"),
+    ("", "", True, "untitled_modal"),
+    ("Target.vi Block Diagram", "", False, ""),
+])
+def test_identify_labview_blocker_without_interacting(title, body, disabled_owner, kind):
+    assert classify_blocker(title, body, disabled_owner=disabled_owner) == kind
+
+
+def test_existing_save_prompt_does_not_start_com(fake_context):
+    client, target, _, tool, refs, _ = fake_context
+    client._sta_session._observe_blocker = lambda: "save_changes"
+    with pytest.raises(ExtractError) as error:
+        client.get_subvi_info(target)
+    assert error.value.code == ExtractErrorCode.LV_BLOCKING_DIALOG
+    assert error.value.details["stage"] == "dialog_preflight"
+    assert not client.session_valid and client.resource_observation().released
+    assert not refs and tool.runs == tool.aborts == tool.outputs == 0
+
+
+def test_save_prompt_during_com_discards_late_output_and_keeps_owner_pending(fake_context):
+    client, target, _, tool, refs, finished = fake_context
+    shown, release = threading.Event(), threading.Event()
+    client._sta_session._observe_blocker = lambda: "save_changes" if shown.is_set() else ""
+
+    def run(_):
+        shown.set()
+        assert release.wait(5)
+
+    tool.Run = run
+    try:
+        with pytest.raises(ExtractError) as error:
+            client.get_vi_content(target)
+        assert error.value.code == ExtractErrorCode.LV_BLOCKING_DIALOG
+        assert error.value.details["stage"] == "run"
+        assert client.resource_observation().pending
+        calls = list(refs)
+        shown.clear()
+        with pytest.raises(ExtractError) as next_error:
+            client.get_subvi_info(target)
+        assert next_error.value.code == ExtractErrorCode.LV_SESSION_UNHEALTHY
+        assert refs == calls
+    finally:
+        release.set()
+    assert finished.wait(2)
+    assert tool.outputs == tool.aborts == 0
+
+
+def test_advisor_extraction_leaves_existing_front_panel_open(fake_context):
+    client, target, _, tool, _, _ = fake_context
+    tool.FPWinOpen = True
+    try:
+        assert client.get_vi_content(target) == "pseudo"
+        assert tool.FPWinOpen is True
+    finally:
+        client.close()
+
+
+def test_busy_advisor_rejects_input_writes_after_modal_is_gone(fake_context):
+    client, target, _, tool, _, _ = fake_context
+    tool.state = 2
+    writes = []
+    tool.on_set = lambda: writes.append(True)
+    try:
+        with pytest.raises(ExtractError) as error:
+            client.get_subvi_info(target)
+        assert error.value.code == ExtractErrorCode.LV_BUSY
+        assert error.value.details["stage"] == "tool_readiness"
+        assert not writes and tool.runs == tool.outputs == 0
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("method,async_flag", [("get_subvi_info", True), ("get_vi_content", False)])
+def test_content_advisor_uses_synchronous_run_on_the_owner_sta(fake_context, method, async_flag):
+    client, target, vi, tool, refs, _ = fake_context
+    calls = []
+    def run(value):
+        calls.append((value, threading.get_ident()))
+        tool.runs += 1
+    tool.Run = run
+    assert getattr(client, method)(target) == "pseudo"
+    assert calls == [(async_flag, refs[0][1])]
+    assert calls[0][1] != threading.get_ident()
+    assert tool.outputs == 1 and vi.runs == vi.aborts == 0
+
+
+@pytest.mark.parametrize("subject", ["target", "tool"])
+def test_pinned_reference_rejects_same_name_copy_before_run(fake_context, subject):
+    client, target, vi, tool, _, _ = fake_context
+    client._pinned_application = True
+    vi.Path = str(target.resolve())
+    tool.Path = str(client._tool_vis["get_subvi_info"].resolve())
+    wrong = target.parent / "another-copy" / (target.name if subject == "target" else "get_subvi_info.vi")
+    (vi if subject == "target" else tool).Path = str(wrong)
+    with pytest.raises(ExtractError) as caught:
+        client.get_subvi_info(target)
+    assert caught.value.code == ExtractErrorCode.COM_BINDING_MISMATCH
+    assert caught.value.details["stage"] == subject + "_reference_identity"
+    assert caught.value.details["actual_path"] == str(wrong)
+    assert vi.runs == vi.aborts == tool.runs == tool.outputs == 0
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_pinned_reference_requires_readable_path_and_accepts_exact_target(fake_context, readable):
+    client, target, vi, tool, _, _ = fake_context
+    client._pinned_application = True
+    tool.Path = str(client._tool_vis["get_subvi_info"].resolve())
+    if readable:
+        vi.Path = str(target.resolve())
+        assert client.get_subvi_info(target) == "pseudo"
+        assert tool.runs == 1 and vi.runs == vi.aborts == 0
+    else:
+        with pytest.raises(ExtractError) as caught:
+            client.get_subvi_info(target)
+        assert caught.value.details["actual_path"] is None
+        assert tool.runs == vi.runs == 0
+        assert not client.session_valid
+
+
+@pytest.mark.parametrize("method", ["probe_vi_type", "probe_source_state", "probe_reentrancy", "run_vi"])
+def test_pinned_non_extraction_entries_reject_wrong_target_before_use(fake_context, method):
+    client, target, vi, tool, _, _ = fake_context
+    client._pinned_application = True
+    vi.Path = str(target.parent / "another-copy" / target.name)
+    kwargs = {"output_terminals": ["result"]} if method == "run_vi" else {}
+    with pytest.raises(ExtractError) as caught:
+        getattr(client, method)(target, **kwargs)
+    assert caught.value.code == ExtractErrorCode.COM_BINDING_MISMATCH
+    assert vi.runs == vi.aborts == tool.runs == tool.outputs == 0
+
+
+@pytest.mark.parametrize("method", ["get_subvi_info", "get_vi_content"])
+def test_newly_loaded_advisor_waits_for_idle_before_run(fake_context, method):
+    client, target, vi, tool, _, _ = fake_context
+    states = [0, 0, 1]
+    observed = []
+    def state():
+        value = states.pop(0) if states else 1
+        observed.append(value)
+        return value
+    tool.state = state
+    original_run = tool.Run
+    def run(async_flag):
+        assert observed[-1] == 1
+        original_run(async_flag)
+    tool.Run = run
+    assert getattr(client, method)(target) == "pseudo"
+    assert observed[:3] == [0, 0, 1]
+    assert tool.runs == 1 and tool.outputs == 1
+    assert vi.runs == vi.aborts == 0
+
+
+def test_persistently_broken_advisor_remains_blocked_and_names_the_tool(fake_context):
+    client, target, vi, tool, _, _ = fake_context
+    client.readiness_timeout_seconds = 0.2
+    tool.state = 0
+    with pytest.raises(ExtractError) as error:
+        client.get_subvi_info(target)
+    assert error.value.code == ExtractErrorCode.LV_BROKEN
+    assert error.value.details["subject"] == "tool"
+    assert error.value.details["readiness_probes"] >= 2
+    assert error.value.details["loading_settle_exhausted"] is True
+    assert error.value.vi_path == str(client._tool_vis["get_subvi_info"])
+    assert "解析工具" in str(error.value) and "目标 VI 损坏" in str(error.value)
+    assert tool.runs == tool.outputs == vi.runs == vi.aborts == 0
+
+
+def test_cancel_during_advisor_loading_never_runs_any_vi(fake_context):
+    client, target, vi, tool, _, _ = fake_context
+    def state():
+        client.request_cancel()
+        return 0
+    tool.state = state
+    with pytest.raises(OperationCanceledError):
+        client.get_subvi_info(target)
+    assert tool.runs == tool.outputs == vi.runs == vi.aborts == 0
 
 
 def test_polymorphic_type_is_not_misreported_as_broken(fake_context):
@@ -191,6 +425,58 @@ def test_abandoned_output_exception_does_not_try_next_indicator(fake_context):
     assert finished.wait(1)
     assert tool.outputs == 1
     assert vi.runs == vi.aborts == 0
+
+
+@pytest.mark.parametrize("reason", ["timeout", "cancel"])
+def test_blocked_synchronous_advisor_retains_owner_and_drops_late_outputs(fake_context, reason):
+    client, target, vi, tool, _, finished = fake_context
+    release, entered = threading.Event(), threading.Event()
+    def run(async_flag):
+        assert async_flag is False
+        tool.runs += 1
+        entered.set()
+        release.wait(5)
+    tool.Run = run
+    canceler = None
+    if reason == "cancel":
+        def cancel():
+            if entered.wait(1):
+                client.request_cancel()
+        canceler = threading.Thread(target=cancel)
+        canceler.start()
+    try:
+        expected = ComTimeoutError if reason == "timeout" else OperationCanceledError
+        with pytest.raises(expected):
+            client._invoke_tool("get_labview_vi_content", {"vi_path": str(target)},
+                                timeout_seconds=0.01 if reason == "timeout" else 3)
+        assert entered.is_set()
+        assert not client.session_valid
+        assert client.resource_observation().pending
+        assert not client.resource_observation().released
+        assert tool.outputs == tool.aborts == vi.runs == vi.aborts == 0
+        with pytest.raises(ExtractError):
+            client.connect()
+    finally:
+        release.set()
+        if canceler is not None:
+            canceler.join(1)
+    assert finished.wait(1)
+    assert client.resource_observation().released
+    assert tool.runs == 1 and tool.outputs == tool.aborts == 0
+
+
+@pytest.mark.parametrize("state", [0, 2, 99])
+def test_synchronous_advisor_must_finish_idle_before_reading_outputs(fake_context, state):
+    client, target, vi, tool, _, _ = fake_context
+    def run(async_flag):
+        assert async_flag is False
+        tool.runs += 1
+        tool.state = state
+    tool.Run = run
+    with pytest.raises(ExtractError) as caught:
+        client.get_vi_content(target)
+    assert caught.value.details["stage"] == "tool_completion"
+    assert tool.runs == 1 and tool.outputs == vi.runs == vi.aborts == 0
 
 
 def test_broken_tool_does_not_read_stale_output(fake_context):
@@ -563,7 +849,7 @@ def test_late_vitype_does_not_read_state_or_callees(fake_context, vi_type):
     application = client._sta_session._bind
     def bind(**kwargs):
         bound = application(**kwargs)
-        bound.application.GetVIReference = lambda path: BlockedVi()
+        bound.application.GetVIReference = lambda path, *args: BlockedVi()
         return bound
     client._sta_session._bind = bind
     client.readiness_timeout_seconds = 0.03

@@ -22,6 +22,7 @@ from .agent.intent import (
     extract_vi_folder_paths, requested_conversion_target, _trim_text,
     _compact_model_value, tool_result_text,
     analysis_reset_requested, inspection_refresh_requested, project_analysis_history,
+    recursive_vi_analysis_enabled,
 )
 from .agents import AgentCoordinator, RecursiveParseCoordinator, RecursiveParseRequest
 from .agent.ports import CallableToolExecutor, ToolExecutor, ToolExecutorProvider
@@ -336,6 +337,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         self._authorized_vi_path_values: List[str] = []
         self._authorized_vi_folder_values: List[str] = []
         self._request_folder_targets: Dict[str, List[Path]] = {}
+        self._recursive_analysis_enabled = True
         self._allowed_conversion_target: str | None = None
         self._permission_mode = VI_PERMISSION_ASK
         self._auto_granted_log: List[str] = []
@@ -358,6 +360,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         self._inspected_source_identities: Dict[str, SourceIdentity] = {}
         self._conversation_inspected_paths: List[str] = []
         self._discovered_subvi_paths: List[str] = []
+        self._explicit_vi_path_keys: Set[str] = set()
         # 已审批主 VI(_path_key) → 其经真实 inspect 得到的子 VI(_path_key 集合)。
         # 仅在 _record_inspection / authorize_from_messages 从真实 subvi_paths 填充；
         # 授权时据此对"已审批主 VI 的子 VI"免二次审批。无父→子归属，故单独建表。
@@ -414,6 +417,8 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         messages = project_analysis_history(list(messages))
         latest = next((str(item.get("content", "")) for item in reversed(messages)
                        if item.get("role") == "user"), "")
+        self._recursive_analysis_enabled = recursive_vi_analysis_enabled(latest)
+        self._explicit_vi_path_keys.clear()
         if inspection_refresh_requested(latest):
             self._clear_analysis_cache()
         elif any(item.get("role") == "user" and analysis_reset_requested(
@@ -440,6 +445,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             if role == "user":
                 latest_user_content = content
                 candidate_paths.extend(extract_vi_paths(content))
+                self._explicit_vi_path_keys.update(_path_key(Path(raw)) for raw in candidate_paths)
                 candidate_folders.extend(extract_vi_folder_paths(content))
             if message.get("kind") == "tool_memory":
                 local_path = str(message.get("local_path") or "").strip()
@@ -519,6 +525,9 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         except ValueError:
             return False
 
+    def _analysis_history_path(self, path: Path) -> Path:
+        return path
+
     def _write_output_text(self, path: Path, text: str, *, encoding: str = "utf-8") -> int:
         return path.write_text(text, encoding=encoding)
 
@@ -527,7 +536,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         contained = self._contains_analysis_path
 
         try:
-            tree_path = Path(raw_path).resolve()
+            tree_path = self._analysis_history_path(Path(raw_path)).resolve()
             if not contained(tree_path):
                 return False
             tree = json.loads(tree_path.read_text(encoding="utf-8"))
@@ -556,7 +565,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                     stat = path.stat()
                     if fingerprint.get("mtime_ns") != stat.st_mtime_ns or fingerprint.get("size") != stat.st_size:
                         continue
-                    record_path = Path(ref["path"]).resolve()
+                    record_path = self._analysis_history_path(Path(ref["path"])).resolve()
                     if not contained(record_path):
                         continue
                     data = record_path.read_bytes()
@@ -689,7 +698,15 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             self._com_broker.close(wait=True, cancel_pending=True)
 
     def resource_owner(self):
-        return self._com_broker if isinstance(self._com_broker, ComExtractionBroker) else None
+        if not isinstance(self._com_broker, ComExtractionBroker):
+            return None
+        # The facade identifies the same physical broker, but freezes this
+        # request's cancellation event before a queued COM call has started.
+        # A bare broker has no request-scoped cancellation callback.
+        _, event = self._capture_execution()
+        owner = BrokeredAdvisorClient(self._com_broker)
+        owner.set_cancel_event(event)
+        return owner
 
     def requires_resource(self, name):
         # A poisoned extraction session only replays its terminal failure facts;
@@ -1297,7 +1314,8 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         if path.suffix.lower() != ".vi":
             raise ValueError("桌面工具只接受 .vi 文件")
         if not path.is_file():
-            recovered = self._resolve_discovered_vi_alias(path)
+            recovered = (None if _path_key(path) in self._explicit_vi_path_keys
+                         else self._resolve_discovered_vi_alias(path))
             if recovered is None:
                 # Check existence before granting: never record a read that cannot
                 # happen, and never let a typo widen the approved set.
@@ -1541,6 +1559,12 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         if not payload.get("ok"):
             return {**payload, "tool": "read_vi_section", "section_text": "",
                     "total_chars": 0, "offset": start, "next_offset": 0, "eof": True}
+        session_diagnostics = [row for row in payload.get("diagnostics", []) or []
+                               if isinstance(row, dict) and row.get("session_valid") is False]
+        degraded = {"degraded": True,
+                    "errors": list(payload.get("errors", [])),
+                    "error_codes": list(payload.get("error_codes", [])),
+                    "diagnostics": session_diagnostics} if session_diagnostics else {}
         self._require_inspection_revision(vi_path, revision)
         pseudo = self._pseudo_source_cache.get(
             revision,
@@ -1559,6 +1583,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 "next_offset": total,
                 "eof": True,
                 "note": "offset 已越过伪代码末尾",
+                **degraded,
             }
         chunk = pseudo[start:start + window]
         next_offset = start + len(chunk)
@@ -1576,6 +1601,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             "next_offset": next_offset,
             "eof": next_offset >= total,
             "coverage": coverage,
+            **degraded,
         }
 
     def _record_inspection(
@@ -1645,12 +1671,16 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         *,
         revision: tuple,
         authorized_root: bool = False,
+        progress_tool: str = "inspect_vi",
     ) -> Dict[str, Any] | None:
         """Parse reachable children through bounded local subagents when allowed."""
 
         if not result.pseudo_code or (not authorized_root and not self._should_build_logic_tree(vi_path)):
             return None
         self._require_inspection_revision(vi_path, revision)
+        if progress_tool == "inspect_vi":
+            self._progress(progress_tool, len(result.pseudo_code), 0, vi_path, stage="root_read")
+        self._progress(progress_tool, 0, 0, vi_path, stage="recursive")
 
         max_restarts = _batch_max_restarts()
         recovery = DesktopRecursiveRecovery(max_restarts)
@@ -1686,6 +1716,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 return artifact
             def attempt():
                 try:
+                    self._progress(progress_tool, 0, 0, path, stage="read_subvi")
                     artifact = self._failure_ledger.extract(
                         ConversionTask(
                             vi_path=path,
@@ -1757,6 +1788,8 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                     record_by_path=self._logic_tree_record_by_path,
                 ),
                 stop_event=self._capture_execution()[1],
+                on_progress=lambda current, total, node: self._progress(
+                    progress_tool, current, total, Path(node.vi_path), stage="parse_tree"),
             )
         except Exception as exc:
             log_event(
@@ -1775,6 +1808,14 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             self._main_to_subvis.setdefault(_path_key(Path(parent)), set()).update(
                 _path_key(Path(child)) for child in children
             )
+        blocker = next((row for node in tree.nodes_by_path.values()
+                        for row in getattr(node, "extraction_diagnostics", ())
+                        if isinstance(row, dict) and row.get("code") == ExtractErrorCode.LV_BLOCKING_DIALOG.value), None)
+        if progress_tool == "inspect_vi":
+            if blocker and blocker.get("vi_path"):
+                self._progress(progress_tool, 0, 0, Path(blocker["vi_path"]), stage="tree_blocked")
+            self._progress(progress_tool, tree.succeeded + tree.degraded, tree.total,
+                           vi_path, stage="tree_ready")
         return {
             "logic_tree_file": tree.artifact_path,
             "logic_tree_summary": tree.compact_text(),
@@ -1791,6 +1832,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
                 "skipped": tree.skipped,
                 "truncated_reason": tree.truncated_reason,
             },
+            **({"blocking_dialog": blocker} if blocker else {}),
         }
 
     def _register_tree_extraction(
@@ -1854,11 +1896,12 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         cached = self._inspect_cache.get(cache_key)
         # This cache remains success-only. RequestFailureLedger owns nonretryable
         # failures and is reset for a new request or explicit session generation.
-        if cached is not None and cached.get("ok"):
+        expand_tree = self._recursive_analysis_enabled and self._should_build_logic_tree(vi_path)
+        if cached is not None and cached.get("ok") and (not expand_tree or cached.get("logic_tree")):
             self._record_inspection(vi_path, cached, revision=cache_key)
             self._require_inspection_revision(vi_path, cache_key)
             return dict(cached)
-        if cached is not None:
+        if cached is not None and not cached.get("ok"):
             # 清掉陈旧失败缓存（含本次修复前残留的同 key 失败），确保下面重新提取。
             self._inspect_cache.pop(cache_key, None)
 
@@ -1867,18 +1910,31 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         owns_agent = agent is None
         active_agent = agent or LvTransAgent(BrokeredAdvisorClient(self._com_broker))
         def inspect():
-            result = self._failure_ledger.extract(
-                ConversionTask(
-                    vi_path=vi_path,
-                    target=TargetLanguage.PYTHON,
-                    output_dir=self.output_root,
-                    need_pic=False,
-                ),
-                self._tracked_extractor(active_agent.extract, active_agent.client),
-            )
+            source = self._cached_extraction(vi_path) if cached and cached.get("ok") else None
+            if source is not None:
+                result = SimpleNamespace(
+                    pseudo_code=source[0], subvi_info=source[1],
+                    errors=list(cached.get("errors", [])),
+                    error_codes=list(cached.get("error_codes", [])),
+                    diagnostics=list(cached.get("diagnostics", [])),
+                )
+            else:
+                self._progress("inspect_vi", 1, 1, vi_path, stage="extract")
+                result = self._failure_ledger.extract(
+                    ConversionTask(
+                        vi_path=vi_path,
+                        target=TargetLanguage.PYTHON,
+                        output_dir=self.output_root,
+                        need_pic=False,
+                    ),
+                    self._tracked_extractor(active_agent.extract, active_agent.client),
+                )
             if result.pseudo_code:
                 self._require_inspection_revision(vi_path, cache_key)
-            logic_tree = self._build_logic_tree(vi_path, result, active_agent, revision=cache_key)
+                if not expand_tree:
+                    self._progress("inspect_vi", len(result.pseudo_code), 0, vi_path, stage="root_read")
+            logic_tree = (self._build_logic_tree(vi_path, result, active_agent, revision=cache_key)
+                          if expand_tree else None)
             return result, logic_tree
 
         result, logic_tree = DesktopClientCall(DesktopClientPorts(
@@ -1886,11 +1942,16 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             release=lambda: self._release_client(active_agent.client),
             close_owned=lambda: active_agent.client.close(),
         )).run(inspect, owns_client=owns_agent)
+        tree_stats = (logic_tree or {}).get("logic_tree_stats", {})
+        blocker = (logic_tree or {}).get("blocking_dialog")
+        incomplete_tree = any(tree_stats.get(key) for key in (
+            "degraded", "failed", "skipped", "truncated_reason",
+        ))
         payload = {
             "tool": "inspect_vi",
             "vi_path": str(vi_path),
             "ok": bool(result.pseudo_code),
-            "degraded": bool(result.pseudo_code and result.errors),
+            "degraded": bool(result.pseudo_code and (result.errors or incomplete_tree)),
             "subvi_paths": discover_existing_subvi_paths(
                 vi_path,
                 result.pseudo_code,
@@ -1903,9 +1964,9 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             "pseudo_code": _trim_text(result.pseudo_code),
             "subvi_info": _trim_text(result.subvi_info),
             "logic_tree": logic_tree or {},
-            "errors": list(result.errors),
-            "error_codes": list(result.error_codes),
-            "diagnostics": list(getattr(result, "diagnostics", []) or []),
+            "errors": list(result.errors) + ([blocker["message"]] if blocker else []),
+            "error_codes": list(result.error_codes) + ([blocker["code"]] if blocker else []),
+            "diagnostics": list(getattr(result, "diagnostics", []) or []) + ([blocker] if blocker else []),
             "terminal_failure": bool(not result.pseudo_code and _terminal_extract_failure(
                 {"diagnostics": getattr(result, "diagnostics", [])})),
             "canceled": self._stopped(),
@@ -2327,10 +2388,20 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             "labview_circuit_open": labview_unstable,
         }
         if labview_unstable:
-            report["error_codes"] = ["COM_TIMEOUT"]
+            cause = self._failure_ledger.session_failure
+            cause_code = (cause or {}).get("code")
+            report["error_codes"] = ([cause_code] if cause_code else next((
+                row["error_codes"] for row in summaries
+                if row.get("transient") and not row.get("skipped_due_to_labview_instability")
+                and row.get("error_codes")
+            ), [ExtractErrorCode.LV_SESSION_UNHEALTHY.value]))
             report["errors"] = [
                 "LabVIEW 会话不稳定：批量提前中止，剩余 VI 已跳过"
             ]
+            if cause:
+                report["diagnostics"] = [cause]
+                if cause.get("message"):
+                    report["errors"].append(cause["message"])
         report_path = batch_dir / "batch_inspect_report.json"
         self._write_output_text(report_path,
             json.dumps(report, ensure_ascii=False, indent=2, default=str),
@@ -2652,7 +2723,8 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         )
         if root.pseudo_code:
             self._require_inspection_revision(vi_path, revision)
-        tree_info = self._build_logic_tree(vi_path, root, agent, revision=revision, authorized_root=True)
+        tree_info = self._build_logic_tree(vi_path, root, agent, revision=revision,
+                                           authorized_root=True, progress_tool="convert_vi")
         if not tree_info:
             work.result = {"tool": "convert_vi", "vi_path": str(vi_path), "target": target,
                     "ok": False, "degraded": False, "output_dir": str(output_dir),

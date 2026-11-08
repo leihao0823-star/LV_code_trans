@@ -44,6 +44,7 @@ class EventType(str, Enum):
     run_status = "run.status"
     run_terminal = "run.terminal"
     assistant_delta = "assistant.delta"
+    assistant_progress = "assistant.progress"
     assistant_reasoning_delta = "assistant.reasoning_delta"
     tool_started = "tool.started"
     tool_progress = "tool.progress"
@@ -65,6 +66,7 @@ PAYLOAD_SPECS: Dict[EventType, Dict[str, Tuple[str, ...]]] = {
     EventType.run_status: {"status": ("str",), "phase": ("str",)},
     EventType.run_terminal: {"status": ("str",), "error": ("str",)},
     EventType.assistant_delta: {"text": ("str",)},
+    EventType.assistant_progress: {"text": ("str",)},
     EventType.assistant_reasoning_delta: {"text": ("str",)},
     EventType.tool_started: {"tool_call_id": ("str",), "tool_name": ("str",)},
     EventType.tool_progress: {"tool_call_id": ("str",), "phase": ("str",)},
@@ -281,6 +283,8 @@ def apply_event(projection: Dict[str, Any], envelope: EventEnvelope) -> Dict[str
         state["terminal"] = True
     elif envelope.type is EventType.assistant_delta:
         state["text"] = state.get("text", "") + payload["text"]
+    elif envelope.type is EventType.assistant_progress:
+        state.setdefault("progress", []).append(payload["text"])
     elif envelope.type is EventType.assistant_reasoning_delta:
         state["reasoning"] = state.get("reasoning", "") + payload["text"]
     elif envelope.type is EventType.tool_started:

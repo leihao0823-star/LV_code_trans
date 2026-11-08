@@ -42,6 +42,7 @@ def extract_vi_paths(text: str) -> List[str]:
                 found.append(raw)
     return found
 
+
 def extract_vi_folder_paths(text: str) -> List[str]:
     """Extract folders inserted by the desktop folder selector."""
 
@@ -84,6 +85,27 @@ def inspection_refresh_requested(text: str) -> bool:
     return analysis_reset_requested(text) or bool(re.search(
         r"(?:重新|再次|重试|刷新)(?:解析|读取|检查|提取)|文件(?:已经|已)?修改",
         text or "", re.IGNORECASE))
+
+
+def recursive_vi_analysis_enabled(text: str) -> bool:
+    """Expand discovered dependencies unless this turn limits the scope."""
+    value = analysis_request_text(text)
+    for pattern in (_QUOTED_VI_PATH_RE, _BARE_VI_PATH_RE, _QUOTED_VI_FOLDER_RE):
+        value = pattern.sub(" ", value)
+    matches = list(re.finditer(
+        r"(?P<main_only>(?:仅|只)(?:需要|需)?\s*(?:解析|分析|读取|读|检查)\s*"
+        r"(?:指定(?:的)?|主)\s*VI|子\s*VI\s*按需(?:解析|分析|读取)?)|"
+        r"(?P<negative>不需要|不要|无需|不必|禁止|不|非|do\s+not|don't|without|no)?\s*"
+        r"(?:(?:自动|逐个)\s*)?(?:(?:构建|生成|展开|解析|分析|读取|遍历|进行|做|"
+        r"build|parse|read|analy[sz]e|expand)\s*)?"
+        r"(?:递归|(?:完整|全部|所有|整个)(?:的)?\s*调用树|"
+        r"(?:所有|全部)(?:的)?\s*子\s*VI(?![A-Za-z0-9_])|"
+        r"\b(?:recursiv(?:e|ely)|(?:full|entire)\s+call\s+tree|all\s+subvis?)\b)",
+        value, re.IGNORECASE,
+    ))
+    if not matches:
+        return True
+    return not (matches[-1].group("main_only") or matches[-1].group("negative"))
 
 
 def project_analysis_history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -1053,6 +1053,10 @@ export interface components {
             id: string;
             /** Model */
             model: string;
+            /** Reasoning Effort */
+            reasoning_effort?: ("off" | "low" | "medium" | "high" | "xhigh" | "max") | null;
+            /** Thinking Enabled */
+            thinking_enabled?: boolean | null;
         };
         /** ConversationCreateRequest */
         ConversationCreateRequest: {
@@ -1087,6 +1091,8 @@ export interface components {
             has_pending_approval: boolean;
             /** Id */
             id: string;
+            /** Project Id */
+            project_id?: string | null;
             /** Revision */
             revision: number;
             /** Title */
@@ -1547,6 +1553,8 @@ export interface components {
              * @default
              */
             phase: string;
+            /** Progress */
+            progress?: string[];
             /**
              * Reasoning
              * @default

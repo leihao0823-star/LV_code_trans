@@ -106,6 +106,11 @@
 .wb-model-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 0 1 auto; }
 .wb-model-group-name { margin: 8px 10px 4px; color: var(--text-secondary); font-size: 11px; }
 .wb-model-picker-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--border-subtle); margin-top: 12px; padding-top: 8px; }
+.wb-model-effort-badge { font-size: 11px; color: var(--action-primary); border-left: 1px solid var(--border-subtle); padding-left: 6px; white-space: nowrap; }
+.wb-model-choice { position: relative; }
+.wb-model-choice[data-selected="true"] .wb-selection-copy { padding-right: 42px; }
+.wb-model-choice-effort { position: absolute; right: 36px; top: 50%; transform: translateY(-50%); color: var(--action-primary); font-size: 11px; pointer-events: none; }
+.wb-model-controls .wb-model-effort-badge { min-width: calc(2em + 7px); flex-shrink: 0; text-align: center; }
 .wb-model-controls > .wb-composer-summary:first-child { min-width: 80px; max-width: 280px; }
 .wb-model-controls > .wb-composer-summary:first-child > span:first-child { flex: 1; }
 .wb-mode-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; flex: none; }
@@ -139,6 +144,14 @@
 .wb-effort-labels button[aria-pressed="true"] { color: var(--action-primary); font-weight: 600; }
 .wb-effort-labels button:disabled { opacity: .45; cursor: default; }
 .wb-effort-control .wb-hint { font-size: 11px; margin: 6px 0; }
+.wb-model-reasoning .wb-effort-heading output { color: var(--action-primary); font-size: 16px; font-weight: 600; }
+.wb-model-reasoning .wb-effort-track { height: 28px; margin-top: 10px; }
+.wb-model-reasoning .wb-effort-dots { top: 4px; height: 20px; border-radius: 999px; }
+.wb-model-reasoning .wb-effort-track input { height: 28px; }
+.wb-model-reasoning input::-webkit-slider-thumb { width: 22px; height: 22px; background: var(--surface-raised); border: 1px solid var(--border-subtle); box-shadow: 0 1px 4px #0002; }
+.wb-model-reasoning input::-moz-range-thumb { width: 20px; height: 20px; background: var(--surface-raised); border: 1px solid var(--border-subtle); box-shadow: 0 1px 4px #0002; }
+.wb-model-reasoning .wb-settings-check { font-size: 12px; }
+.wb-model-reasoning .wb-model-save-status { min-height: 18px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wb-composer-notices { min-height: 0; max-height: 140px; overflow-y: auto; overscroll-behavior: contain; flex-shrink: 1; }
 .wb-composer-notices p { margin: 0; }
 .wb-composer-chips { min-height: 0; max-height: 96px; overflow-y: auto; flex-shrink: 1; }

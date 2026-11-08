@@ -617,6 +617,8 @@ def test_round_exhaustion_retains_bounded_synthesis_but_is_not_success(monkeypat
     assert any(event.kind == 'tool' for event in events)
     assert any(event.kind == 'memory_update' for event in events)
     assert any(event.kind == 'text' and event.text == text for event in events)
+    phases = [event.data['phase'] for event in events if event.kind == 'phase']
+    assert phases[0] == 'planning' and phases[-1] == 'responding'
     assert all('choices' not in event.data for event in events)
 
 

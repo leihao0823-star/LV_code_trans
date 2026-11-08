@@ -451,6 +451,54 @@ def test_profile_roots_are_explicit_and_isolated(tmp_path, monkeypatch):
     assert default_storage_root(one, isolated=True) == one / "runtime"
 
 
+def test_existing_runtime_moves_with_its_catalog_and_old_references(tmp_path, monkeypatch):
+    from lv_trans.workbench.locking import SingleInstanceLock
+    from lv_trans.workbench.models import CreateRunInput
+    from lv_trans.workbench.service import WorkbenchService
+    from lv_trans.workbench.storage import legacy_storage_root, relocate_storage_root
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    profile = tmp_path / "roaming" / "LVAgent"
+    profile.mkdir(parents=True)
+    db_path = profile / "workbench.db"
+    legacy = legacy_storage_root(profile)
+    old = ManagedStorage(legacy)
+    wb = WorkbenchService.open(db_path, launch_session="before", storage=old)
+    try:
+        conversation = wb.create_conversation()
+        run = wb.runs.create_run(CreateRunInput(conversation_id=conversation.id,
+            idempotency_key="before", request_digest="before")).record
+        unit = old.begin(run.request_id)
+        previous_path = unit.path / "report.txt"
+        unit.write_text(previous_path, "kept")
+        artifact = wb.artifacts.register(run.request_id, output_root=str(unit.path),
+            backend_path=str(previous_path), target="", kind="report")
+        old.finish(unit.unit_id, retained=True)
+    finally:
+        wb.close()
+        old.close()
+
+    lock = SingleInstanceLock(profile / "workbench.lock")
+    assert lock.acquire()
+    try:
+        for _ in range(2):  # Opening again after the move keeps old references valid.
+            root, previous = relocate_storage_root(profile, lock)
+            assert root == profile / "runtime"
+            assert previous == legacy and not legacy.exists()
+            current = ManagedStorage(root, previous_root=previous)
+            wb = WorkbenchService.open(db_path, launch_session="after", storage=current)
+            try:
+                path = current.resolve_history_path(previous_path)
+                assert wb.artifacts.get(artifact.artifact_id).canonical_path == str(path)
+                assert wb.artifacts.preview(artifact.artifact_id).text == "kept"
+                assert current.artifact_binding(path, run.request_id) == unit.unit_id
+            finally:
+                wb.close()
+                current.close()
+    finally:
+        lock.release()
+
+
 def test_producer_modules_do_not_bypass_the_shared_output_port():
     import ast
     root = Path(__file__).resolve().parents[1] / "lv_trans"

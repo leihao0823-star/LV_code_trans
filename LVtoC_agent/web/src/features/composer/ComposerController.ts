@@ -15,6 +15,7 @@ export interface ComposerSubmission {
   skillVersion: number;
   status: "submitting" | "uncertain" | "failed" | "accepted";
   error: string;
+  attachmentMismatch?: boolean;
   userMessage: MessageRecordDto | null;
   requestId: string | null;
 }
@@ -243,9 +244,11 @@ export class ComposerController {
     } catch (error) {
       if (this.runtimes.get(id) !== runtime || this.entry(id).submission?.key !== submission.key) return;
       const uncertain = !(error instanceof ApiError) || error.code === "protocol_error" || error.status === 0 || error.status >= 500;
-      this.patch(id, { submission: { ...submission, status: uncertain ? "uncertain" : "failed", error: errorMessage(error) } });
+      const attachmentMismatch = error instanceof ApiError && error.code === "attachment_path_mismatch";
+      this.patch(id, { submission: { ...submission, status: uncertain ? "uncertain" : "failed", error: errorMessage(error),
+        ...(attachmentMismatch ? { attachmentMismatch: true } : {}) } });
       if (uncertain) await this.reconcile(id);
-      else { // A failed grant-bearing POST may have consumed grants: require fresh selection.
+      else if (!attachmentMismatch) { // Other failures may have consumed grants: require fresh selection.
         const sent = new Set(submission.attachments.map((chip) => chip.grant_id));
         this.patch(id, { attachments: this.entry(id).attachments.filter((chip) => !sent.has(chip.grant_id)) });
       }

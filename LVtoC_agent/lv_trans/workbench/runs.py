@@ -483,7 +483,9 @@ class RunRepository:
                 )
                 if event_type is EventType.run_status:
                     target = RunStatus(payload["status"])
-                    ensure_transition(current, target)
+                    if not (current is target is RunStatus.running and payload["phase"]
+                            and payload["phase"] != phase):
+                        ensure_transition(current, target)
                     current = target
                     phase = payload["phase"]
                 elif event_type is EventType.run_terminal:

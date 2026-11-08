@@ -42,6 +42,29 @@ class FakeAdvisorClient:
         self.closed = True
 
 
+def test_success_is_not_published_until_cancel_binding_cleanup_finishes():
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowCleanup(FakeAdvisorClient):
+        def set_cancel_event(self, event):
+            if event is None:
+                entered.set()
+                assert release.wait(5)
+            super().set_cancel_event(event)
+
+    broker = ComExtractionBroker(SlowCleanup)
+    try:
+        future = broker.submit('get_vi_content', Path('fixture.vi'), cancel_event=threading.Event())
+        assert entered.wait(2)
+        assert not future.done()
+        release.set()
+        assert future.result(timeout=2) == 'pseudo:fixture.vi:False'
+        assert broker.stats().active == 0
+    finally:
+        release.set()
+        broker.close()
+
+
 def test_new_request_rebinds_only_after_failed_sta_releases():
     from lv_trans.contracts.budgets import OwnerResourceObservation
 

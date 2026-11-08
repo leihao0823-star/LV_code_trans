@@ -109,6 +109,7 @@ class WorkbenchLauncher:
         stop_requested: Optional[threading.Event] = None,
         stop_is_final: Optional[threading.Event] = None,
         stop_busy: Optional[Callable[[], None]] = None,
+        failure_reporter: Optional[Callable[[str], None]] = None,
         stderr: Any = None,
     ) -> None:
         self._data_dir_override = data_dir
@@ -118,6 +119,7 @@ class WorkbenchLauncher:
         self._stop_requested = stop_requested
         self._stop_is_final = stop_is_final
         self._stop_busy = stop_busy
+        self._failure_reporter = failure_reporter
         self._stderr = stderr or sys.stderr
         # 运行期状态（start 后可观测，供测试断言线程回收/端口等）。
         self.service: Any = None
@@ -224,9 +226,11 @@ class WorkbenchLauncher:
             self.com_broker = ComExtractionBroker()
             self.scheduler = DesktopRequestScheduler(max_concurrent=3)
             self.secret_store = DpapiSecretStore(self.data_dir)
-            from .storage import ManagedStorage, default_storage_root
-            self.storage = ManagedStorage(default_storage_root(
-                self.data_dir, isolated=self._data_dir_override is not None))
+            from .storage import ManagedStorage, default_storage_root, relocate_storage_root
+            storage_root, previous_root = (relocate_storage_root(self.data_dir, self.lock)
+                                           if self._data_dir_override is None
+                                           else (default_storage_root(self.data_dir), None))
+            self.storage = ManagedStorage(storage_root, previous_root=previous_root)
             # 工厂闭包只在 open 完成后的首次 run 取用 service。
             cell: dict = {}
 
@@ -261,7 +265,8 @@ class WorkbenchLauncher:
         except KeyboardInterrupt:
             code = EXIT_OK
         except Exception as error:
-            self._fail("{}失败：{}".format(stage, error))
+            self._fail("{}失败：{}".format(stage, error),
+                       public_message="{}失败。".format(stage.split("（")[0]))
         finally:
             self._teardown()
         return EXIT_ERROR if self._cleanup_failed else code
@@ -374,7 +379,8 @@ class WorkbenchLauncher:
                         for task in pending:
                             if not task.cancelled() and task.exception() is not None:
                                 self._cleanup_failed = True
-                                self._fail("HTTP 异步任务关闭失败：{}".format(task.exception()))
+                                self._fail("HTTP 异步任务关闭失败：{}".format(task.exception()),
+                                           public_message="退出时未能释放本地服务任务。")
                     loop.run_until_complete(loop.shutdown_asyncgens())
                     shutdown_executor = getattr(loop, "shutdown_default_executor", None)
                     if shutdown_executor is not None:
@@ -388,7 +394,8 @@ class WorkbenchLauncher:
             # A worker exception must not become a successful launcher exit.
             self._cleanup_failed = True
             server.should_exit = True
-            self._fail("HTTP 服务线程失败：{}: {}".format(type(error).__name__, error))
+            self._fail("HTTP 服务线程失败：{}: {}".format(type(error).__name__, error),
+                       public_message="本地服务运行或退出时发生异常。")
 
     def _picker_loop(self) -> int:
         """owner thread 服务 picker 队列；原生模态对话框自行处理 Windows 消息。"""
@@ -428,7 +435,8 @@ class WorkbenchLauncher:
                 action()
             except Exception as error:
                 self._cleanup_failed = True
-                self._fail("关闭 {} 失败；请检查残留进程后重启：{}".format(name, error))
+                self._fail("关闭 {} 失败；请检查残留进程后重启：{}".format(name, error),
+                           public_message="退出时未能释放后台组件（{}）。".format(name))
 
         if self.service is not None:
             cleanup("service", lambda: self.service.shutdown(
@@ -469,8 +477,13 @@ class WorkbenchLauncher:
         if self._picker_runtime is not None:
             cleanup("Windows picker STA", self._picker_runtime.close)
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, *, public_message: str = "本地后台未能完成操作，请检查运行环境。") -> None:
         print("LV Agent 工作台启动失败：{}".format(message), file=self._stderr)
+        if self._failure_reporter is not None:
+            try:
+                self._failure_reporter(public_message)
+            except Exception:
+                pass  # Failure reporting cannot replace the original exit status.
 
 
 def _os_reveal(path: str) -> None:

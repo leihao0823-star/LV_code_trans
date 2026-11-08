@@ -30,6 +30,7 @@ from .models import (
     utc_now_iso,
 )
 from .store import WorkbenchStore
+from .projects import inherit_project_policy
 
 DEFAULT_LIST_LIMIT = 50
 MAX_LIST_LIMIT = 200
@@ -282,7 +283,7 @@ class ConversationRepository:
 
     def get_state(self, conversation_id: str) -> Optional[ConversationState]:
         def _op(connection: sqlite3.Connection) -> Optional[Tuple[Any, ...]]:
-            return connection.execute(
+            row = connection.execute(
                 "SELECT s.draft_json, s.attachment_refs_json,"
                 " s.vi_permission_mode, s.approved_vi_paths_json,"
                 " s.approved_vi_folders_json, s.legacy_extras_json, c.revision, s.agent_mode"
@@ -290,6 +291,11 @@ class ConversationRepository:
                 " ON c.id = s.conversation_id WHERE s.conversation_id = ?",
                 (conversation_id,),
             ).fetchone()
+            if row is not None:
+                row = list(row)
+                mode, folders = inherit_project_policy(connection, json.loads(row[5]), str(row[2]), json.loads(row[4]))
+                row[2], row[4] = mode, _dump_json(folders)
+            return row
 
         row = self._store.execute(_op)
         if row is None:

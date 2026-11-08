@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const READY_PREFIX = 'LVAGENT_READY ';
+const FAILURE_PREFIX = 'LVAGENT_FAILURE ';
 const MAX_LINE = 8192;
 let backend = null;
 let window = null;
@@ -11,6 +12,7 @@ let expectedOrigin = null;
 let closing = false;
 let ready = false;
 let workbenchSession = null;
+let failureMessage = '';
 
 function backendPath() {
   if (!app.isPackaged && process.env.LV_AGENT_BACKEND_EXE) {
@@ -28,8 +30,8 @@ function parseReadyUrl(value) {
   return url;
 }
 
-function showFailure(message) {
-  dialog.showErrorBox('LV Agent 启动失败', message);
+function showFailure(message, title = 'LV Agent 启动失败') {
+  dialog.showErrorBox(title, message);
   app.quit();
 }
 
@@ -72,7 +74,15 @@ function createWindow(url) {
 }
 
 function handleLine(line) {
-  if (line.startsWith(READY_PREFIX) && !ready) {
+  if (line.startsWith(FAILURE_PREFIX)) {
+    try {
+      const value = JSON.parse(line.slice(FAILURE_PREFIX.length));
+      if (typeof value.message === 'string' && value.message.length <= 512 &&
+          !/[\r\n\x00-\x1f]/.test(value.message)) failureMessage = value.message;
+    } catch (_) {
+      // Only the bounded public failure protocol is eligible for display.
+    }
+  } else if (line.startsWith(READY_PREFIX) && !ready) {
     try {
       const url = parseReadyUrl(line.slice(READY_PREFIX.length));
       ready = true;
@@ -118,7 +128,9 @@ function startBackend() {
     backend = null;
     if (window && !window.isDestroyed()) window.destroy();
     if (!ready || code !== 0) {
-      showFailure('后台进程已退出，退出码：' + String(code));
+      const title = !ready ? 'LV Agent 启动失败' : closing ? 'LV Agent 退出未完成' : 'LV Agent 运行中断';
+      const message = failureMessage || (closing ? '后台退出时未能完成资源清理。' : '后台进程已退出。');
+      showFailure(message + '\n退出码：' + String(code), title);
     } else {
       app.quit();
     }

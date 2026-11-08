@@ -834,6 +834,47 @@ def test_agent_stream_forces_final_synthesis_after_direct_draft():
     assert "配置声明只能表述为声明" in final_request
 
 
+def test_explicit_main_only_analysis_does_not_fan_out_or_nudge_discovered_children():
+    class Registry(_FakeToolRegistry):
+        permission_mode = "auto"
+        def may_analyze_discovered_subvis(self): return True
+        def pending_subvi_paths(self): return [r"D:\Child.vi"]
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = Registry()
+    turns = []
+    with patch.object(client, "_run_subvi_analysis_phase") as phase, patch.object(
+        client, "_stream_turn", side_effect=_call_log_stream_turn(
+            [{"role": "assistant", "content": "已整理主 VI 的已读逻辑"}], turns)):
+        chunks = list(client.agent_stream(
+            [{"role": "user", "content": "只完整解析主 VI，不要递归"},
+             {"role": "system", "kind": "tool_memory", "local_path": r"D:\Main.vi",
+              "subvi_paths": [r"D:\Child.vi"], "content": "主 VI 已读"}],
+            threading.Event(), registry))
+    assert "已整理主 VI 的已读逻辑" in "".join(chunks)
+    assert len(turns) == 1
+    phase.assert_not_called()
+    assert not any(call[1].get("vi_path") == r"D:\Child.vi" for call in registry.executed)
+
+
+def test_dialog_during_recursion_shows_child_path_without_model_repeating_it():
+    main, child = r"D:\Project\Main.vi", r"D:\Project\Child.vi"
+
+    class Registry(_FakeToolRegistry):
+        def execute(self, name, arguments):
+            return {"tool": name, "vi_path": main, "ok": True, "degraded": True,
+                    "pseudo_code": "result = 1", "diagnostics": [
+                        {"code": "LV_BLOCKING_DIALOG", "vi_path": child, "session_valid": False},
+                    ]}
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    with patch.object(client, "_stream_turn", side_effect=_fake_stream_turn(
+            [{"role": "assistant", "content": "主 VI 结果已整理"}], [])):
+        text = "".join(client.agent_stream(
+            [{"role": "user", "content": "解析 `{}`".format(main)}], threading.Event(), Registry()))
+    assert child in text and main not in text
+    assert text.index(child) < text.index("主 VI 结果已整理")
+
+
 def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     client = CompatibleChatClient(ModelSettings(api_key="session-only"))
     registry = _FakeToolRegistry()
@@ -1250,7 +1291,9 @@ def test_agent_stream_keeps_recursive_logic_tree_in_current_tool_memory():
     ):
         text = "".join(
             client.agent_stream(
-                [{"role": "user", "content": "分析 `{}`".format(main)}],
+                [{"role": "system", "kind": "tool_memory", "tool_name": "inspect_vi",
+                  "local_path": main, "ok": True, "subvi_paths": [child], "content": "主 VI 已读"},
+                 {"role": "user", "content": "分析 `{}`".format(main)}],
                 threading.Event(),
                 registry,
             )

@@ -29,6 +29,7 @@ from ..desktop_client import (
 from ..desktop_secrets import protect_secret, unprotect_secret
 from ..desktop_tools import DesktopToolRegistry, _path_key
 from .execution import CancelHooks, ToolExecutionContext
+from .authorization import PathValidator
 from .errors import WorkbenchError, WorkbenchErrorCode
 from .model_settings import canonical_fields
 from .tool_results import adapt_tool_result
@@ -214,6 +215,48 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
                     raise OSError("Request output root changed")
             return self.output_root
 
+    def _request_path_access(self, raw: object, *, kind: str) -> Path:
+        validator = PathValidator()
+        check = validator.check(str(raw or "").strip(), kind=kind)
+        if not check.ok:
+            raise FileNotFoundError("目标路径不存在或类型不匹配")
+        path = Path(check.canonical)
+        if kind == "file" and path.suffix.lower() != ".vi":
+            raise ValueError("桌面工具只接受 .vi 文件")
+        execution = self._wb_execution
+        approver = getattr(execution, "request_approval", None)
+        key = "vi_path" if kind == "file" else "folder_path"
+        tool = "inspect_vi" if kind == "file" else "inspect_vi_folder"
+        if (not callable(approver) or execution.is_cancelled()
+                or not approver("path", tool, {key: check.canonical, "access": "read", "scope": "本轮运行"})):
+            raise PermissionError("用户未批准目标路径访问：{}".format(path))
+        current = validator.check(str(raw or "").strip(), kind=kind)
+        if execution.is_cancelled() or not current.ok or current.fingerprint != check.fingerprint:
+            raise PermissionError("审批后目标路径已变化或请求已取消")
+        if kind == "file":
+            self._allowed_vi_paths.add(_path_key(path))
+            self._approved_vi_paths.add(_path_key(path))
+            if str(path) not in self._authorized_vi_path_values:
+                self._authorized_vi_path_values.append(str(path))
+        else:
+            self._allowed_vi_folders.add(_path_key(path))
+            self._approved_vi_folders.add(_path_key(path))
+            if str(path) not in self._authorized_vi_folder_values:
+                self._authorized_vi_folder_values.append(str(path))
+        return path
+
+    def _validated_vi_path(self, raw: object) -> Path:
+        try:
+            return super()._validated_vi_path(raw)
+        except PermissionError:
+            return self._request_path_access(raw, kind="file")
+
+    def _validated_vi_folder(self, raw: object) -> Path:
+        try:
+            return super()._validated_vi_folder(raw)
+        except PermissionError:
+            return self._request_path_access(raw, kind="folder")
+
     def _load_sdk_cache(self) -> None:
         if self._storage is not None:
             destination = self._sdk_cache_dir
@@ -280,6 +323,9 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
                 and record.request_id == self._wb_execution.context.request_id
                 and record.manifest.get("storage_unit") == self._storage_workspace.unit_id):
             self._storage_retained = True
+
+    def _analysis_history_path(self, path: Path) -> Path:
+        return self._storage.resolve_history_path(path) if self._storage is not None else path
 
     def _contains_analysis_path(self, path: Path) -> bool:
         if super()._contains_analysis_path(path):

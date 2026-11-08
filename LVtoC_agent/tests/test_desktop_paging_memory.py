@@ -574,7 +574,8 @@ def test_recursive_logic_tree_autobuild_is_gated_by_permission_and_root(
         def __init__(self, _output_root):
             pass
 
-        def parse_recursively(self, request, *, stop_event=None):
+        def parse_recursively(self, request, *, stop_event=None, on_progress=None):
+            assert callable(on_progress)
             calls.append((request, stop_event))
             return FakeTree()
 

@@ -13,6 +13,7 @@ export type RunEventType =
   | "run.status"
   | "run.terminal"
   | "assistant.delta"
+  | "assistant.progress"
   | "assistant.reasoning_delta"
   | "tool.started"
   | "tool.progress"
@@ -47,6 +48,7 @@ export interface EventPayloads {
   "run.status": { status: string; phase: string };
   "run.terminal": { status: string; error: string };
   "assistant.delta": { text: string };
+  "assistant.progress": { text: string };
   "assistant.reasoning_delta": { text: string };
   "tool.started": { tool_call_id: string; tool_name: string };
   "tool.progress": { tool_call_id: string; phase: string };
@@ -137,6 +139,7 @@ export function isEventEnvelope(value: unknown): value is AnyEventEnvelope {
     "run.status": { status: "string", phase: "string" },
     "run.terminal": { status: "string", error: "string" },
     "assistant.delta": { text: "string" },
+    "assistant.progress": { text: "string" },
     "assistant.reasoning_delta": { text: "string" },
     "tool.started": { tool_call_id: "string", tool_name: "string" },
     "tool.progress": { tool_call_id: "string", phase: "string" },

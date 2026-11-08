@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .call_graph import _extract_vi_paths
 from .discovery import ViIndex, discover_vis
@@ -87,7 +87,7 @@ def rank_external_callees(
 def resolve_callee_paths(ranks: list[CalleeRank], search_index: ViIndex) -> list[CalleeRank]:
     for rank in ranks:
         hit = search_index.resolve_path_string(rank.path)
-        if hit is None:
+        if hit is None and not Path(rank.path).is_absolute() and not PureWindowsPath(rank.path).is_absolute():
             hit = search_index.resolve_by_name(rank.stem)
         rank.resolved_path = hit
     return ranks

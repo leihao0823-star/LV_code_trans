@@ -81,6 +81,12 @@ def verify_bundle(output: Path) -> dict:
                if not (data_root / relative).is_file()]
     if missing:
         raise ValueError("built desktop resources missing: " + ", ".join(missing))
+    for item in distribution.rglob("*"):
+        name = item.name.casefold()
+        if item.is_file() and (item.suffix.casefold() in (".db", ".sqlite", ".sqlite3") or
+                name in ("settings.json", "secrets.json") or
+                name.startswith(("conversations.", "workbench-chat-"))):
+            raise ValueError("user data must not be embedded in desktop bundle")
     digest = hashlib.sha256()
     with executable.open("rb") as stream:
         for block in iter(lambda: stream.read(1048576), b""):
@@ -88,7 +94,7 @@ def verify_bundle(output: Path) -> dict:
     return dict(status="bundle_files_verified", built=True, installed_verified=False,
                 executable=executable.relative_to(output).as_posix(),
                 executable_sha256=digest.hexdigest(),
-                resources=list(REQUIRED_BUNDLE_FILES))
+                resources=list(REQUIRED_BUNDLE_FILES), user_data_embedded=False)
 
 
 def main(argv=None) -> int:

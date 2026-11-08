@@ -131,6 +131,17 @@
   font-family: var(--font-mono);
 }
 
+.wb-progress-notes {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-inline-start: 2px solid var(--border-subtle);
+  list-style: none;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .wb-tool-row {
   display: flex;
   align-items: center;

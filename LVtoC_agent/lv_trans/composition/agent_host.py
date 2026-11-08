@@ -275,6 +275,7 @@ class LegacyAgentHostAdapter:
         return freeze(payload if isinstance(payload, dict) else {})
 
     def read_tree(self, path):
+        path = self._analysis_history_path(path)
         result = self.read_record(path)
         if os.path.normcase(os.path.abspath(path)) in self._record_paths:
             return result
@@ -295,6 +296,7 @@ class LegacyAgentHostAdapter:
 
     def restore(self, path):
         self._check_active()
+        path = self._analysis_history_path(path)
         method = getattr(self.registry, 'restore_logic_tree', None)
         result = bool(method(path)) if callable(method) else False
         self._check_active()
@@ -302,6 +304,10 @@ class LegacyAgentHostAdapter:
             self._record_paths.pop(os.path.normcase(os.path.abspath(path)), None)
             self._capture_record(path)
         return result
+
+    def _analysis_history_path(self, path):
+        resolver = getattr(self.registry, '_analysis_history_path', None)
+        return str(resolver(Path(path))) if callable(resolver) else path
 
     def _current_identity(self, path):
         reader = getattr(self.registry, '_inspection_cache_key', None)

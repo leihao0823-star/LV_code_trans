@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ..types.naming import normalize_key
 
@@ -20,19 +20,28 @@ class ViIndex:
         return list(self.by_path.values())
 
     def resolve_by_name(self, name: str) -> Path | None:
-        return self.by_name_key.get(normalize_key(name))
+        key = normalize_key(name)
+        matches = {path for path in self.by_path.values() if normalize_key(path.stem) == key}
+        if matches:
+            return next(iter(matches)) if len(matches) == 1 else None
+        return self.by_name_key.get(key)
 
     def resolve_path_string(self, text: str) -> Path | None:
         """Match a .vi path string found in pseudo-code to an indexed VI."""
-        text_lower = text.replace("\\", "/").lower()
-        for key, path in self.by_path.items():
-            if key in text_lower or text_lower.endswith(path.name.lower()):
-                return path
-        return None
+        text_lower = text.strip().strip("'\"").replace("\\", "/").casefold()
+        exact = {path for path in self.by_path.values()
+                 if str(path).replace("\\", "/").casefold() == text_lower}
+        if exact:
+            return next(iter(exact)) if len(exact) == 1 else None
+        if Path(text_lower).is_absolute() or PureWindowsPath(text_lower).is_absolute():
+            return None
+        matches = {path for path in self.by_path.values()
+                   if str(path).replace("\\", "/").casefold().endswith("/" + text_lower)}
+        return next(iter(matches)) if len(matches) == 1 else None
 
 
 def discover_vis(root: Path, *, recursive: bool = True) -> ViIndex:
-    """扫描目录建立 VI 索引；同名 VI 后写入覆盖先写入（按 sorted 路径）。"""
+    """扫描目录建立 VI 索引；同名文件保留各自路径，不按名称猜测。"""
     root = root.resolve()
     index = ViIndex(root=root)
 

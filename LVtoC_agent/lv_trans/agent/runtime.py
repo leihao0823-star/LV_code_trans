@@ -18,6 +18,7 @@ from lv_trans.agent.intent import (
     analysis_request_text, analysis_reset_requested, extract_vi_folder_paths,
     extract_vi_paths, inspection_refresh_requested, project_analysis_history,
     requested_conversion_target, tool_result_text,
+    recursive_vi_analysis_enabled,
 )
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
@@ -140,7 +141,7 @@ VI_ACCESS_INSTRUCTIONS = {
     "ask": (
         "本轮访问策略为“请求批准”：只能读取宿主已授权的 VI。"
         "已批准 VI 通过真实依赖关系发现的子 VI 属于同一解析任务，宿主会按父子关系再次校验；"
-        "发现后应直接读取和分析，不要要求用户再次提供子 VI 路径、批准或解释内部代码。"
+        "仅在回答当前问题需要其内部逻辑时按需读取，不要要求用户再次提供子 VI 路径、批准或解释内部代码。"
         "只有与已批准 VI 无真实依赖关系的其他文件才需要另行批准。"
     ),
     "auto": (
@@ -931,6 +932,8 @@ def _explicit_refresh_requested(text: str) -> bool:
 def _has_reusable_inspection_memory(
     messages: Iterable[Dict[str, object]],
     vi_path: str,
+    *,
+    require_recursive: bool = False,
 ) -> bool:
     normalized = os.path.normcase(os.path.normpath(vi_path))
     for message in messages:
@@ -941,6 +944,8 @@ def _has_reusable_inspection_memory(
                 and str(message.get("tool_name")) == "inspect_vi"
                 and bool(message.get("ok"))
             ):
+                if require_recursive and message.get("subvi_paths") and not message.get("logic_tree_file"):
+                    return False
                 return True
         content = str(message.get("content") or "")
         if content.startswith(_TOOL_MEMORY_HEADER):
@@ -1058,6 +1063,8 @@ class RuntimeCore(SubtaskCoordinator):
     def _stream_turn(self, *args, **kwargs):
         if self._active_run:
             self._turn_machine.move('model_wait')
+            phase = 'analyzing' if kwargs.get('emit_content') is False else 'responding'
+            self._publish_event(AgentEvent('phase', data={'phase': phase}))
         return (yield from self.model_calls.stream_turn(*args, **kwargs))
 
     def _new_child_client(self, profile):
@@ -1200,7 +1207,9 @@ class RuntimeCore(SubtaskCoordinator):
             latest = next((str(item.get('content') or '') for item in reversed(messages)
                            if item.get('role') == 'user'), '')
             complete = requests_complete_vi_analysis(latest)
-            nested = complete and not _latest_logic_tree_file(messages) and _core_agent_may_analyze_discovered_subvis(tool_registry)
+            nested = (complete and recursive_vi_analysis_enabled(latest)
+                      and not _latest_logic_tree_file(messages)
+                      and _core_agent_may_analyze_discovered_subvis(tool_registry))
             hard_rounds = self.phase_budgets(complete, nested).agent_rounds
             deadline = time.monotonic() + max(1.0, float(self.profile.timeout_seconds)) * (hard_rounds + _MAX_LENGTH_CONTINUATIONS)
         lifecycle = RunLifecycle.start(
@@ -1235,6 +1244,7 @@ class RuntimeCore(SubtaskCoordinator):
             lifecycle.close()
             self._turn_machine.finish(self.termination)
             self._publish_event(AgentEvent('termination', data={'reason': self.termination.reason.value}))
+            self._event_callback = None
         notices = [thaw(item) for item in tool_registry.dialogs.notices_since(checkpoint)]
         if notices:
                 unique = list(dict.fromkeys(str(value) for value in notices))
@@ -1258,6 +1268,7 @@ class RuntimeCore(SubtaskCoordinator):
         work = [dict(message) for message in messages]
         machine = self._turn_machine
         machine.move('planning')
+        self._publish_event(AgentEvent('phase', data={'phase': 'planning'}))
         responses = FinalResponseAssembler(
             work, compose=_final_synthesis_message,
             begin_synthesis=lambda: machine.move('synthesizing'))
@@ -1265,6 +1276,7 @@ class RuntimeCore(SubtaskCoordinator):
         complete_analysis_requested = requests_complete_vi_analysis(
             latest_request_text
         )
+        recursive_analysis_enabled = recursive_vi_analysis_enabled(latest_request_text)
         complete_coverage_enforced = (
             complete_analysis_requested
             and tool_registry.coverage.snapshot().supported
@@ -1304,7 +1316,8 @@ class RuntimeCore(SubtaskCoordinator):
         AgentMode.parse(policy.mode)
         registry_mode = AgentMode(self.run_configuration.agent_mode)
         # Skills only narrow the registry's actual capabilities. PLAN retains reads.
-        initial_nested = bool(complete_analysis_requested and not _latest_logic_tree_file(work)
+        initial_nested = bool(complete_analysis_requested and recursive_analysis_enabled
+                              and not _latest_logic_tree_file(work)
                               and _core_agent_may_analyze_discovered_subvis(tool_registry))
         run_budgets = self.phase_budgets(complete_analysis_requested, initial_nested)
         current_target = requested_conversion_target(latest_request_text)
@@ -1332,8 +1345,11 @@ class RuntimeCore(SubtaskCoordinator):
             0,
             {
                 "role": "system",
-                "content": "{}\n{}\n{}".format(
+                "content": "{}\n{}\n{}\n{}".format(
                     TOOL_SYSTEM_INSTRUCTION,
+                    ("本轮默认包含子 VI。宿主会按授权和预算递归解析真实调用关系，优先使用树中已有结果，"
+                     "如实说明失败、跳过和未覆盖的部分。" if recursive_analysis_enabled
+                     else "本轮按用户指定范围读取，不自动递归解析子 VI。"),
                     vi_access_instruction(
                         policy.permission
                     ),
@@ -1370,6 +1386,7 @@ class RuntimeCore(SubtaskCoordinator):
 
         batch_reports: List[Dict[str, Any]] = []
         local_action_completed = False
+        reported_blockers = set()
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
             target = intent.target
@@ -1442,11 +1459,12 @@ class RuntimeCore(SubtaskCoordinator):
                     arguments = {"vi_path": vi_path, "target": target}
                     local_result_label = "本地 VI 转换"
                 elif (
-                    _has_reusable_inspection_memory(work, vi_path)
+                    _has_reusable_inspection_memory(work, vi_path, require_recursive=recursive_analysis_enabled)
                     and not _explicit_refresh_requested(latest_content)
                 ):
                     local_tool = ""
                     arguments = {}
+                    self._publish_event(AgentEvent('phase', data={'phase': 'reuse_vi'}))
                     latest_user["content"] = (
                         latest_content
                         + "\n\n[桌面宿主已复用本对话中保存的该 VI 真实解析结果，"
@@ -1475,6 +1493,10 @@ class RuntimeCore(SubtaskCoordinator):
                         self.termination = TurnTermination(TerminationReason.FAILED, "VI 读取失败")
                         yield self._inspection_failure_notice([result])
                         return
+                    notice = self._blocking_dialog_notice(result)
+                    if notice:
+                        reported_blockers.add(notice)
+                        yield notice
 
             for folder in folders:
                 if stop_event.is_set():
@@ -1566,7 +1588,7 @@ class RuntimeCore(SubtaskCoordinator):
             on_tool,
             complete_analysis_requested=complete_analysis_requested,
             execute_turn_tool=execute_turn_tool,
-        )
+        ) if recursive_analysis_enabled else ""
 
         executed_any_tool = False
         has_logic_tree = any(
@@ -1577,6 +1599,7 @@ class RuntimeCore(SubtaskCoordinator):
         )
         nested_descent = bool(
             complete_analysis_requested
+            and recursive_analysis_enabled
             and not has_logic_tree
             and _core_agent_may_analyze_discovered_subvis(tool_registry)
         )
@@ -1595,7 +1618,7 @@ class RuntimeCore(SubtaskCoordinator):
             pending_subvis=lambda: _core_pending_subvi_reads(tool_registry, work),
             pending_coverage=lambda: _core_pending_pseudocode_coverage(tool_registry),
             query_failed=lambda: _coverage_query_failed(tool_registry),
-            may_analyze=lambda: _core_agent_may_analyze_discovered_subvis(tool_registry),
+            may_analyze=lambda: recursive_analysis_enabled and _core_agent_may_analyze_discovered_subvis(tool_registry),
         )
         coverage_notes_pending = coverage.notes_pending
         turn_tools.begin_model_phase()
@@ -1849,6 +1872,7 @@ class RuntimeCore(SubtaskCoordinator):
                     return
                 content = str(assistant.get("content", ""))
                 if content and defer_content:
+                    self._publish_event(AgentEvent('phase', data={'phase': 'responding'}))
                     yield content
                 assistant = yield from self._continue_after_length(
                     work,
@@ -1872,6 +1896,10 @@ class RuntimeCore(SubtaskCoordinator):
                     exposed_tools=lambda: {schema['function']['name'] for schema in available_tools},
                     call_limit=tool_call_limit,
                 )
+                notice = self._blocking_dialog_notice(decision.result)
+                if notice and notice not in reported_blockers:
+                    reported_blockers.add(notice)
+                    yield notice
                 result = decision.result
                 budget_reached = budget_reached or decision.budget_reached
                 executed_any_tool = True
@@ -1895,7 +1923,7 @@ class RuntimeCore(SubtaskCoordinator):
                     and bool(result.get("ok"))
                 ):
                     subvi_inputs_changed = True
-            if subvi_inputs_changed and complete_analysis_requested:
+            if subvi_inputs_changed and complete_analysis_requested and recursive_analysis_enabled:
                 # 首次 inspect 主 VI 后，递归树/子 VI 伪代码才进入 registry 与
                 # tool_memory；同轮立即执行隔离分析，避免把子 VI 逻辑留到下一次请求。
                 refreshed_digest = self._run_subvi_analysis_phase(
@@ -1916,8 +1944,10 @@ class RuntimeCore(SubtaskCoordinator):
                 or bool(turn_tools.state.circuit_reason)
                 or exhausted
             ):
+                blocked = bool(turn_tools.state.circuit_reason and reported_blockers)
                 self.termination = TurnTermination(
-                    TerminationReason.FAILED if exhausted else TerminationReason.TOOL_BUDGET,
+                    TerminationReason.FAILED if exhausted or blocked else TerminationReason.TOOL_BUDGET,
+                    "LabVIEW 弹窗阻塞，后续 VI 未读取" if blocked else
                     "VI 状态不可提取；基于已有诊断收尾" if exhausted else "",
                 )
                 available_tools = []
@@ -1942,7 +1972,25 @@ class RuntimeCore(SubtaskCoordinator):
         return
 
     @staticmethod
-    def _inspection_failure_notice(failures: List[Dict[str, Any]]) -> str:
+    def _blocking_dialog_notice(result: Dict[str, Any]) -> str:
+        for row in result.get("diagnostics") or []:
+            if isinstance(row, dict) and row.get("code") == "LV_BLOCKING_DIALOG":
+                path = row.get("vi_path") or result.get("vi_path")
+                if path:
+                    details = row.get("details")
+                    message = ("LabVIEW 出现保存提示，已停止后续 VI 读取。当时正在解析的 VI 路径为"
+                               if isinstance(details, dict) and details.get("dialog_kind") == "save_changes"
+                               else "LabVIEW 弹窗出现时，正在解析的 VI 路径为")
+                    return "\n\n{}\n\n    {}\n\n".format(message, path)
+        return ""
+
+    @staticmethod
+    def _inspection_failure_notice(failures: List[Dict[str, Any]], reports=()) -> str:
+        tool_failure = any(
+            isinstance(diagnostic, dict) and isinstance(diagnostic.get("details"), dict) and
+            str(diagnostic["details"].get("stage", "")).startswith("tool_")
+            for result in failures for diagnostic in (result.get("diagnostics") or [])
+        )
         reasons = []
         for result in failures:
             values = result.get("errors") or [result.get("error") or "没有取得 VI 解析内容"]
@@ -1956,9 +2004,15 @@ class RuntimeCore(SubtaskCoordinator):
                     break
             if len(reasons) >= 3:
                 break
-        return ("\nVI 读取失败或跳过 {} 项。\n{}\n"
-                "请核对目标路径、授权范围和 LabVIEW 错误列表，处理后重新解析。\n").format(
-                    len(failures), "\n".join("- " + reason for reason in reasons))
+        blockers = "".join(dict.fromkeys(filter(None, (
+            RuntimeCore._blocking_dialog_notice(result) for result in [*failures, *reports]
+            if isinstance(result, dict)
+        ))))
+        hint = blockers.strip("\n") if blockers else (
+            "请检查上述解析工具 VI 的加载状态和依赖后重新解析；工具故障不能用于判定目标 VI 损坏。"
+            if tool_failure else "请核对目标路径、授权范围和 LabVIEW 错误列表，处理后重新解析。")
+        return ("\nVI 读取失败或跳过 {} 项。\n{}\n{}\n").format(
+            len(failures), "\n".join("- " + reason for reason in reasons), hint)
 
     def _full_batch_results(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
         results = report.get("results")
@@ -2000,7 +2054,7 @@ class RuntimeCore(SubtaskCoordinator):
             else:
                 jobs.append((report, []))
         if failures:
-            yield self._inspection_failure_notice(failures)
+            yield self._inspection_failure_notice(failures, reports)
         if not jobs:
             self.termination = TurnTermination(TerminationReason.FAILED, "没有成功读取的 VI")
             if not failures:
@@ -2096,7 +2150,8 @@ class RuntimeCore(SubtaskCoordinator):
                 "失败性质必须按 transient/error_codes 区分：transient=true 或 error_codes 含 "
                 "COM_TIMEOUT/SKIPPED_LABVIEW_UNSTABLE ⇒「LabVIEW 会话超时/不稳定，尚不能确认 VI 本身状态；"
                 "请检查 LabVIEW 状态和错误列表后重新发起」，不得声称 VI 文件本身没问题，也不得猜成损坏；"
-                "LV_BROKEN ⇒ 已确认 ExecState=eBad，但不能推造具体缺失节点；LV_BUSY ⇒ 运行/占用中；"
+                "LV_BROKEN ⇒ 按diagnostics.details.stage区分：tool_*表示解析工具自身未就绪，不能判定目标VI损坏；"
+                "target_*才是目标ExecState=eBad，不能推造具体缺失节点；LV_BUSY ⇒ 运行/占用中；"
                 "LV_STATE_UNKNOWN/LV_STATE_PROBE_FAILED ⇒ 状态未知或检查失败，不能当作 idle。error_codes 含 "
                 "VI_NOT_FOUND/VI_NOT_AUTHORIZED ⇒「文件不存在/路径错误/未授权」（永久性，非超时）。\n\n"
                 "任务元数据：\n{}\n\n"

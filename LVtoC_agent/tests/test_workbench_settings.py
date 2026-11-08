@@ -85,6 +85,51 @@ def test_connections_arbitrary_endpoint_accounts_and_frozen_credential_roundtrip
     assert "credential_ref" not in str(selected)
 
 
+def test_connection_picker_parameters_persist_without_replacing_credentials_or_frozen_runs(store):
+    from lv_trans.workbench.conversations import ConversationRepository
+    secrets = FakeSecretStore()
+    service = SettingsService(store, secret_store=secrets)
+    saved = service.connections.save(_connection_payload(service.connections.snapshot(),
+        models=[{"wire_id": "glm-5.3", "display_name": "Reasoner"}]), "saved-key")
+    identity = saved["items"][-1]["id"]
+    payload = dict(id=identity, model="glm-5.3", reasoning_effort="low", thinking_enabled=True,
+                   expected_revision=saved["revision"], expected_chat_revision=saved["chat_revision"])
+    selected = service.connections.select(payload)
+    conversation = ConversationRepository(store).create()
+    captured = service.capture_run(conversation.id, [])
+    changed = service.connections.select(dict(payload, reasoning_effort="high", thinking_enabled=False,
+        expected_revision=selected["revision"], expected_chat_revision=selected["chat_revision"]))
+    reopened = SettingsService(store, secret_store=secrets)
+    snapshot, key = reopened.runtime_chat()
+    assert snapshot.fields["reasoning_effort"] == "high"
+    assert snapshot.fields["thinking_enabled"] is False
+    assert key == "saved-key" and len(secrets.values) == 1 and secrets.cleared == []
+    record = next(item for item in reopened.connections.snapshot()["items"] if item["id"] == identity)
+    assert record["reasoning_effort"] == "high" and record["thinking_enabled"] is False
+    assert captured.chat_fields["reasoning_effort"] == "low" and captured.chat_fields["thinking_enabled"] is True
+    from lv_trans.workbench.production import make_client_factory
+    client = make_client_factory(settings_reader=lambda: pytest.fail("frozen request must not reread settings"),
+        secret_store=secrets)(captured)
+    payload_body = client._chat_payload([{"role": "user", "content": "hello"}], stream=False)
+    assert payload_body["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    with pytest.raises(WorkbenchError) as error:
+        service.connections.select(payload)
+    assert error.value.code.value == "stale_revision"
+    assert service.connections.snapshot() == changed
+
+
+def test_connection_picker_rejects_unsupported_effort_without_changing_binding(store):
+    service = SettingsService(store, secret_store=FakeSecretStore())
+    saved = service.connections.save(_connection_payload(service.connections.snapshot(),
+        models=[{"wire_id": "deepseek-flash", "display_name": "DeepSeek"}]), "saved-key")
+    identity = saved["items"][-1]["id"]
+    with pytest.raises(WorkbenchError) as error:
+        service.connections.select(dict(id=identity, model="deepseek-flash", reasoning_effort="medium",
+            expected_revision=saved["revision"], expected_chat_revision=saved["chat_revision"]))
+    assert error.value.code.value == "invalid_argument"
+    assert service.connections.snapshot() == saved
+
+
 def test_connection_draft_discovery_is_read_only_and_does_not_rebind_saved_key(store, monkeypatch):
     from lv_trans.workbench import model_discovery
     secrets = FakeSecretStore()

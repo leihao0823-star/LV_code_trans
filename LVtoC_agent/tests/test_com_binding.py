@@ -18,7 +18,7 @@ def binding(monkeypatch, tmp_path):
     exe = tmp_path / "LabVIEW.exe"
     exe.write_bytes(b"fake PE; parsed by a separate test")
     observation = module.ProcessObservation(41, 123, str(exe.resolve()))
-    application = SimpleNamespace(Version="20.0", ApplicationDirectory=str(tmp_path))
+    application = SimpleNamespace(Version="20.0", ApplicationDirectory=str(tmp_path), AutomaticClose=True)
 
     class Active:
         def QueryInterface(self, iid):
@@ -66,6 +66,7 @@ def test_attach_wraps_existing_interface_without_makepy(binding):
     assert bound.metadata["binding_mode"] == "attach_existing_only"
     assert bound.metadata["process_identity_verified"] is False
     assert [entry[0] for entry in calls] == ["attach", "query", "wrap"]
+    assert application.AutomaticClose is True  # Strict attachment stays read-only.
 
 
 def test_attach_resolves_progid_without_nonexistent_pythoncom_api(binding, monkeypatch):
@@ -580,6 +581,7 @@ def test_explicit_activation_keeps_reference_on_owner_sta(binding, monkeypatch, 
         assert metadata["same_reference"]
     finally:
         client.close()
+    assert application.AutomaticClose is False  # Never restore auto-quit on release.
     assert [item[0] for item in calls].count("activate") == 1
     assert not any(item[0] == "attach" for item in calls)
     owner_id = next(item[-1] for item in calls if item[0] == "init")
@@ -639,7 +641,8 @@ def test_explicit_activation_preserves_post_start_identity_checks(binding, monke
     assert [item[0] for item in calls].count("activate") == 1
 
 
-def test_activation_failure_is_sticky_without_rot_fallback(binding, monkeypatch):
+@pytest.mark.parametrize("pinned", [False, True])
+def test_activation_failure_is_sticky_without_rot_fallback(binding, monkeypatch, pinned):
     from pathlib import Path
     from lv_trans.bridge.client import ViAdvisorClient
     module, _, _, observation, calls = binding
@@ -650,13 +653,14 @@ def test_activation_failure_is_sticky_without_rot_fallback(binding, monkeypatch)
         calls.append(("activate", threading.get_ident()))
         raise Denied("access denied")
     monkeypatch.setattr(dispatch, "Dispatch", fail)
-    client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable))
+    client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable),
+                             pinned_application=pinned)
     try:
         with pytest.raises(ExtractError) as caught:
             client.connect()
         assert caught.value.details["stage"] == "activate"
         assert caught.value.details["hresult_hex"] == "0x80070005"
-        assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+        assert caught.value.details["binding_mode"] == (module.PINNED_ACTIVATION_MODE if pinned else module.ACTIVATION_MODE)
         with pytest.raises(ExtractError):
             client.connect()
     finally:
@@ -664,7 +668,8 @@ def test_activation_failure_is_sticky_without_rot_fallback(binding, monkeypatch)
     assert [item[0] for item in calls].count("activate") == 1
 
 
-def test_activation_timeout_drops_late_reference_without_rebind(binding, monkeypatch):
+@pytest.mark.parametrize("pinned", [False, True])
+def test_activation_timeout_drops_late_reference_without_rebind(binding, monkeypatch, pinned):
     from pathlib import Path
     from lv_trans.bridge.client import ViAdvisorClient
     module, _, application, observation, calls = binding
@@ -677,12 +682,12 @@ def test_activation_timeout_drops_late_reference_without_rebind(binding, monkeyp
         return application
     monkeypatch.setattr(dispatch, "Dispatch", blocked)
     client = ViAdvisorClient(allow_com_activation=True, expected_executable=Path(observation.executable),
-                             readiness_timeout_seconds=0.03)
+                             readiness_timeout_seconds=0.03, pinned_application=pinned)
     try:
         with pytest.raises(ComTimeoutError) as caught:
             client.connect()
         assert entered.is_set()
-        assert caught.value.details["binding_mode"] == module.ACTIVATION_MODE
+        assert caught.value.details["binding_mode"] == (module.PINNED_ACTIVATION_MODE if pinned else module.ACTIVATION_MODE)
         assert client.resource_observation().pending
         with pytest.raises(ExtractError):
             client.connect()
@@ -710,7 +715,7 @@ def test_client_activation_requires_named_installation():
 def test_agent_and_broker_default_clients_use_verified_activation(monkeypatch, tmp_path):
     from lv_trans.bridge.agent import LvTransAgent
     from lv_trans.bridge.client import ViAdvisorClient
-    from lv_trans.bridge.com_binding import ACTIVATION_MODE, BINDING_MODE
+    from lv_trans.bridge.com_binding import PINNED_ACTIVATION_MODE, BINDING_MODE
     from lv_trans.concurrency.com_broker import _default_client_factory
 
     executable = tmp_path / "LabVIEW.exe"
@@ -718,9 +723,77 @@ def test_agent_and_broker_default_clients_use_verified_activation(monkeypatch, t
     clients = [LvTransAgent().client, _default_client_factory(), ViAdvisorClient()]
     try:
         assert [client._sta_session._binding_mode for client in clients] == [
-            ACTIVATION_MODE, ACTIVATION_MODE, BINDING_MODE,
+            PINNED_ACTIVATION_MODE, PINNED_ACTIVATION_MODE, BINDING_MODE,
         ]
         assert all(client._expected_executable == executable for client in clients[:2])
     finally:
         for client in clients:
             client.close()
+
+
+def test_pinned_client_reuses_verified_interface_without_global_process_gate(binding, monkeypatch):
+    from pathlib import Path
+    from lv_trans.bridge.client import ViAdvisorClient
+    module, _, application, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    monkeypatch.setattr(module, "labview_process_inventory",
+                        lambda: pytest.fail("Unrelated process inventory is not COM object identity"))
+    bound_values = []
+    activate = module.activate_pinned_application
+    def capture(**kwargs):
+        bound = activate(**kwargs)
+        bound_values.append(bound.metadata)
+        return bound
+    monkeypatch.setattr(module, "activate_pinned_application", capture)
+    client = ViAdvisorClient(allow_com_activation=True, pinned_application=True,
+                             expected_executable=Path(observation.executable))
+    try:
+        client.connect()
+        client.connect()
+        metadata = bound_values[0]
+        assert metadata["binding_mode"] == module.PINNED_ACTIVATION_MODE
+        assert metadata["observed_pid"] is None
+        assert metadata["process_identity_verified"] is False
+        assert application.AutomaticClose is False
+    finally:
+        client.close()
+    assert [item[0] for item in calls].count("activate") == 1
+
+
+def test_pinned_interface_metadata_drift_stops_without_rebinding(binding, monkeypatch):
+    from pathlib import Path
+    from lv_trans.bridge.client import ViAdvisorClient
+    module, _, application, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    client = ViAdvisorClient(allow_com_activation=True, pinned_application=True,
+                             expected_executable=Path(observation.executable))
+    try:
+        client.connect()
+        application.Version = "21.0"
+        with pytest.raises(ExtractError) as caught:
+            client.connect()
+        assert caught.value.details["stage"] == "pinned_recheck"
+        assert not caught.value.session_valid
+        with pytest.raises(ExtractError):
+            client.connect()
+    finally:
+        client.close()
+    assert [item[0] for item in calls].count("activate") == 1
+
+
+@pytest.mark.parametrize("problem", ["directory", "bits", "isolated"])
+def test_pinned_activation_rejects_unverified_installation(binding, monkeypatch, problem, tmp_path):
+    from pathlib import Path
+    module, _, application, observation, calls = binding
+    _allow_fake_activation(binding, monkeypatch)
+    if problem == "directory":
+        application.ApplicationDirectory = str(tmp_path / "other")
+    elif problem == "bits":
+        monkeypatch.setattr(module, "executable_bitness", lambda path: 32)
+    else:
+        monkeypatch.setenv("LV_TRANS_ISOLATED_COM", "1")
+    with pytest.raises(ExtractError) as caught:
+        module.activate_pinned_application(expected_executable=Path(observation.executable))
+    assert caught.value.code == ExtractErrorCode.COM_BINDING_MISMATCH
+    assert not caught.value.session_valid
+    assert not any(item[0] == "attach" for item in calls)

@@ -199,6 +199,67 @@ def test_terminal_broken_target_finishes_without_another_tool_round(pre_read):
     assert registry.executed == [("inspect_vi", {"vi_path": r"D:\broken.vi"})]
     assert client.termination.reason == TerminationReason.FAILED
 
+def test_tool_readiness_failure_notice_does_not_blame_target_vi():
+    from lv_trans.agent.runtime import RuntimeCore
+
+    notice = RuntimeCore._inspection_failure_notice([{
+        "errors": ["Advisor ExecState=eBad"],
+        "diagnostics": [{"details": {"stage": "tool_readiness", "subject": "tool"}}, {"details": None}],
+    }])
+    assert "解析工具 VI" in notice and "不能用于判定目标 VI 损坏" in notice
+    assert "核对目标路径、授权范围" not in notice
+    target = RuntimeCore._inspection_failure_notice([{
+        "errors": ["target ExecState=eBad"], "diagnostics": [{"details": {"stage": "target_readiness"}}],
+    }])
+    assert "LabVIEW 错误列表" in target and "核对目标路径、授权范围" in target
+
+
+def test_blocking_dialog_failure_notice_preserves_full_path_before_binding():
+    from lv_trans.agent.runtime import RuntimeCore
+
+    path = "D:\\" + "Nested Directory\\" * 19 + "Main.vi"
+    notice = RuntimeCore._inspection_failure_notice([{
+        "vi_path": path,
+        "errors": ["Save prompt"],
+        "diagnostics": [{"code": "LV_BLOCKING_DIALOG", "vi_path": ""}],
+    }])
+    assert path in notice
+
+
+def test_page_preserves_known_save_blocker_and_stops_followup_batch():
+    from lv_trans.agent.contracts import TerminationReason
+    from lv_trans.common.exceptions import ExtractError, ExtractErrorCode
+
+    main, child = r"D:\Project\Main.vi", r"D:\Project\Resolver.vi"
+    blocker = ExtractError(ExtractErrorCode.LV_BLOCKING_DIALOG, "保存提示", child,
+                           details={"dialog_kind": "save_changes"}).to_dict()
+
+    class PagingRegistry(_FakeToolRegistry):
+        def schemas(self):
+            return [{"type": "function", "function": {"name": name}}
+                    for name in ("read_vi_section", "inspect_vi_batch")]
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            return {"tool": name, "vi_path": main, "ok": True, "degraded": True,
+                    "total_chars": 12, "section_text": "已读主 VI", "diagnostics": [blocker]}
+
+    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    registry = PagingRegistry()
+    responses = [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "page", "type": "function", "function": {
+            "name": "read_vi_section", "arguments": json.dumps({"vi_path": main})}},
+        {"id": "batch", "type": "function", "function": {
+            "name": "inspect_vi_batch", "arguments": json.dumps({"vi_paths": [child]})}},
+    ]}, {"role": "assistant", "content": "保留已读主 VI。"}]
+    with patch.object(client, "_stream_turn", side_effect=_fake_stream_turn(responses)):
+        text = "".join(client.agent_stream([{"role": "user", "content": "继续解析"}],
+                                           threading.Event(), registry))
+    assert "保存提示" in text and child in text and "保留已读主 VI" in text
+    assert registry.executed == [("read_vi_section", {"vi_path": main})]
+    assert client.termination.reason == TerminationReason.FAILED
+
+
 def test_terminal_broken_target_does_not_suppress_healthy_sibling_tool():
     class SiblingRegistry(_FakeToolRegistry):
         def schemas(self):

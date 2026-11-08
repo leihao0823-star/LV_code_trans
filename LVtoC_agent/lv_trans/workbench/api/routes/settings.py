@@ -57,7 +57,7 @@ def build(state: Any) -> APIRouter:
     @router.post("/settings/chat/connections/select", response_model=ChatConnectionsResponse)
     def select_connection(payload: ConnectionSelectRequest) -> dict:
         dump = getattr(payload, "model_dump", payload.dict)
-        return service.settings.connections.select(dump())
+        return service.settings.connections.select(dump(exclude_none=True))
 
     @router.delete("/settings/chat/connections/{identity}", response_model=ChatConnectionsResponse)
     def delete_connection(identity: str, expected_revision: int = Query(..., ge=0),

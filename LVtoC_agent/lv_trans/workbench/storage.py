@@ -64,20 +64,58 @@ def _ancestors(path: Path) -> None:
 
 
 def default_storage_root(data_dir: Path, *, isolated: bool = False) -> Path:
-    if isolated or not os.environ.get("LOCALAPPDATA"):
-        return data_dir / "runtime"
+    return data_dir / "runtime"
+
+
+def legacy_storage_root(data_dir: Path) -> Optional[Path]:
+    if not os.environ.get("LOCALAPPDATA"):
+        return None
     import hashlib
     profile = hashlib.sha256(os.path.normcase(str(data_dir.resolve())).encode("utf-8")).hexdigest()[:16]
     return Path(os.environ["LOCALAPPDATA"]) / "LVAgent" / "runtime" / profile
+
+
+def relocate_storage_root(data_dir: Path, lock: SingleInstanceLock) -> tuple:
+    """Move the existing catalog and objects together, under the workbench lock."""
+    lock.require("迁移受管运行目录")
+    current = default_storage_root(data_dir)
+    legacy = legacy_storage_root(data_dir)
+    if legacy is None or current == legacy:
+        return current, None
+    _ancestors(current)
+    _ancestors(legacy)
+    if legacy.is_dir():
+        _ancestors(legacy / "catalog.sqlite")
+        _ancestors(legacy / "objects")
+        if not (legacy / "catalog.sqlite").is_file() or not (legacy / "objects").is_dir():
+            return current, None
+        if current.exists():
+            raise OSError("新旧受管运行目录同时存在，无法安全合并")
+        # A same-volume rename retains catalog inode bindings and is atomic.
+        # On failure (e.g. redirected roaming storage), keep using the old
+        # catalog rather than starting with an empty one.
+        try:
+            legacy.rename(current)
+        except OSError:
+            return legacy, None
+        for directory in (legacy.parent, legacy.parent.parent):
+            try:
+                directory.rmdir()
+            except OSError:
+                break
+    return current, legacy
 
 
 class ManagedStorage:
     """Serial catalog + leases + bounded collection; no global temp scanning."""
 
     def __init__(self, root: Path, *, policy: Optional[StoragePolicy] = None,
-                 clock: Callable[[], float] = time.time, maintenance_seconds: float = 30) -> None:
+                 clock: Callable[[], float] = time.time, maintenance_seconds: float = 30,
+                 previous_root: Optional[Path] = None) -> None:
         self.root = Path(os.path.abspath(str(root)))
         _ancestors(self.root)
+        self._previous_objects = (Path(os.path.abspath(str(previous_root))) / "objects"
+                                  if previous_root is not None else None)
         self.root.mkdir(parents=True, exist_ok=True)
         self.objects = self.root / "objects"
         _ancestors(self.objects)
@@ -409,6 +447,15 @@ class ManagedStorage:
                 del self._leases[unit_id]
             del self._pending[unit_id]
             self._file_sizes.pop(unit_id, None)
+
+    def resolve_history_path(self, path: Path) -> Path:
+        if self._previous_objects is not None and path.is_absolute() and ".." not in path.parts:
+            try:
+                relative = path.relative_to(self._previous_objects)
+            except ValueError:
+                return path
+            return self.objects / relative
+        return path
 
     def unit_for_path(self, path: Path) -> Optional[str]:
         try:

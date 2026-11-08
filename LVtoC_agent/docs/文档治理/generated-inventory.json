@@ -488,7 +488,7 @@
         "main"
       ],
       "path": "scripts/build_desktop_agent_exe.py",
-      "sha256": "8441c75d91d52fe88147a522b5bba99bd26ca13fbc3dce64c6d248d9f016f827"
+      "sha256": "e8ceae2c998e1323fc7759c0e46a17e6e79c42f85261c3f1324fdceb3b0344c6"
     },
     {
       "cli_flags": [],
@@ -839,7 +839,7 @@
         "main"
       ],
       "path": "scripts/run_electron_backend.py",
-      "sha256": "34d4db5c12fc2e1a2475b8e20a7a9f7f16148692009a08c336f25025e267cd6c"
+      "sha256": "a54b2b23ac387e835e015f5bd83b5080916ab00f938ed9c65f4e212cf87d937e"
     },
     {
       "cli_flags": [

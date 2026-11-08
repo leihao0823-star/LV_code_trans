@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .discovery import ViIndex
 from ..registry.hashing import sha256_text
@@ -54,6 +54,8 @@ def _resolve_one(raw: str, index: ViIndex) -> Path | None:
         hit = index.resolve_path_string(raw)
         if hit:
             return hit
+        if candidate.is_absolute() or PureWindowsPath(raw).is_absolute():
+            return None
     return index.resolve_by_name(Path(raw).stem)
 
 

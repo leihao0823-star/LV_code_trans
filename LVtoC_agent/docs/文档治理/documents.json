@@ -74,9 +74,9 @@
       "version": "lv-trans 0.3.0; 2026-10-30 docs consolidation; product implementation through section 123"
     },
     "docs/项目架构文档/VIRobotics逆向可行性评估.md": {
-      "acceptance": "评估稿；只记录可复核的证据与成本判断，不构成实施或等价资格。",
+      "acceptance": "IOExpansion 同源 35 个样本完成只读消费和正式 IR 差分。主 VI 和同批 34 个子 VI 已从保存图 IR 发射 Python。11 个样本直测 33 组、672 字一致，29 个样本经主链进入。真实打包 HLS 两槽及四组主 VI 完整 452 字一致。生产转换与未覆盖分支待验。",
       "status": "proposed",
-      "version": "lv-trans 0.3.0; source snapshot 2026-10-18"
+      "version": "lv-trans 0.3.0; IOExpansion saved-graph main IR differential 2026-11-07"
     },
     "docs/项目架构文档/代码生成与测试交付门禁设计.md": {
       "acceptance": "本机桌面exe目标；构建准备/冻结入口/导入失败定向合同，不代表实际构建安装或高级生成代码行为资格；VM非本期前置",

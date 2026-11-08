@@ -71,6 +71,7 @@ def build(state: Any) -> APIRouter:
         payload["draft_quote"] = current.draft_quote
         payload["agent_mode"] = current.agent_mode
         payload["vi_permission_mode"] = current.vi_permission_mode
+        payload["project_id"] = current.legacy_extras.get("workspace_project_id")
         payload.update(service.conversation_activity([conversation_id])[conversation_id])
         return ConversationDetailResponse(**payload)
 
@@ -131,6 +132,9 @@ def build(state: Any) -> APIRouter:
     def update_policy(conversation_id: str, payload: PolicyUpdateRequest) -> dict:
         current = _state_or_404(service, conversation_id)
         mode = current.vi_permission_mode
+        if (current.legacy_extras.get("workspace_project_id")
+                and payload.vi_permission_mode is not None and payload.vi_permission_mode != mode):
+            raise WorkbenchError(WorkbenchErrorCode.forbidden, "项目对话继承项目 VI 权限，不能从单个对话覆盖")
         if payload.vi_permission_mode is not None:
             if payload.vi_permission_mode not in VI_PERMISSION_MODES:
                 raise WorkbenchError(

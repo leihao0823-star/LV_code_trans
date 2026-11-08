@@ -200,7 +200,18 @@ export function Composer({ conversation, activeRequestId, busy, cancelRequested,
           发送结果尚未确认，本地输入已保留；为避免重复执行，不会自动重新发送。
           <Button variant="ghost" onClick={() => { void composerController.reconcile(id); }}>检查发送结果</Button>
         </p>}
-        {entry?.submission?.status === "failed" && <p className="wb-error-text" role="alert">发送失败：{entry.submission.error}；如有附件，请重新选择后发送。</p>}
+        {entry?.submission?.status === "failed" && <div className="wb-error-text" role="alert">
+          <p>发送失败：{entry.submission.error}{!entry.submission.attachmentMismatch && "；如有附件，请重新选择后发送。"}</p>
+          {entry.submission.attachmentMismatch && <>
+            <p className="wb-hint">正文和已有附件已保留。选择正文中那个 VI 的实际位置后，再点击发送。</p>
+            <Button variant="secondary" disabled={busy || pending || !!entry.picking} onClick={() => {
+              if (mountRef.current) void composerController.pick(id, mountRef.current, "file");
+            }}>选择目标 VI</Button>
+            <Button variant="ghost" disabled={busy || pending || !!entry.picking} onClick={() => {
+              if (mountRef.current) void composerController.pick(id, mountRef.current, "folder");
+            }}>选择源文件夹</Button>
+          </>}
+        </div>}
         {entry?.pickerError && <p className="wb-error-text" role="alert">选择文件失败：{entry.pickerError}</p>}
         {forceError && <p className="wb-error-text" role="alert">停止失败：{forceError}</p>}
         {cancellation && <div role={cancellation.status === "uncertain" || cancellation.status === "failed" ? "alert" : "status"}>

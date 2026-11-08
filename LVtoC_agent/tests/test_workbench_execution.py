@@ -507,6 +507,47 @@ def test_submit_completes_with_events_and_messages(tmp_path):
         harness.close()
 
 
+def test_stage_and_sparse_output_are_committed_while_the_stream_is_waiting(tmp_path):
+    from lv_trans.agent.contracts import AgentEvent
+    from lv_trans.agent.runtime import RuntimeCore
+
+    release = threading.Event()
+    reached_wait = threading.Event()
+
+    class StagedClient(ScriptedClient, RuntimeCore):
+        def agent_stream(self, messages, stop_event, registry, on_tool=None, on_reasoning=None, *, on_event=None):
+            for phase in ("planning", "reuse_vi", "responding", "responding"):
+                on_event(AgentEvent("phase", data={"phase": phase}))
+            on_reasoning("检查输入")
+            yield "已读取主 VI。"
+            reached_wait.set()
+            assert release.wait(5)
+            yield "开始总结。"
+
+    harness = _Harness(tmp_path)
+    # No callback can flush on the injected clock alone before the real timer fires.
+    harness.service.engine._monotonic = lambda: 0.0
+    harness.configure(lambda: StagedClient())
+    conversation = harness.new_conversation()
+    record = harness.send(conversation.id, "继续解析")
+    worker = harness.scheduler.run_next_async()
+    try:
+        assert reached_wait.wait(5)
+        def running():
+            return harness.service.get_run(conversation.id, record.request_id)
+        assert _wait_until(lambda: running().projection["text"] == "已读取主 VI。")
+        live = running()
+        assert live.status == "running" and live.phase == "responding"
+        assert live.projection["reasoning"] == "检查输入"
+        phases = [event.payload["phase"] for event in harness.service.get_run_events(conversation.id, record.request_id)
+                  if event.type is EventType.run_status and event.payload["phase"]]
+        assert phases == ["planning", "reuse_vi", "responding"]
+    finally:
+        release.set()
+        worker.join(timeout=5)
+        harness.close()
+
+
 def test_tool_events_recorded_without_raw_args(tmp_path):
     captured = {}
 
@@ -515,6 +556,7 @@ def test_tool_events_recorded_without_raw_args(tmp_path):
             chunks=("完成",),
             tool_script=[
                 ("start", "inspect_vi", {"vi_path": "C:/secret/ctl.vi", "extra": {"深": True}}),
+                ("progress", "inspect_vi", {"phase": "parsing"}),
                 ("progress", "inspect_vi", {"phase": "parsing"}),
                 ("done", "inspect_vi", {"ok": True}),
             ],
@@ -530,7 +572,7 @@ def test_tool_events_recorded_without_raw_args(tmp_path):
         events = harness.service.get_run_events(conversation.id, record.request_id)
         types = [event.type for event in events]
         assert EventType.tool_started in types
-        assert EventType.tool_progress in types
+        assert types.count(EventType.tool_progress) == 1
         assert EventType.tool_completed in types
         blob = repr([event.payload for event in events])
         assert "secret" not in blob  # raw args 绝不上事件（§3 规则 5）
@@ -1397,18 +1439,40 @@ def test_markdown_and_forged_tool_paths_never_register(tmp_path):
         harness.close()
 
 
-def test_trusted_execute_preserves_path_permission_gate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("decision", ["approved", "denied", "canceled"])
+def test_trusted_execute_preserves_path_permission_gate(tmp_path, monkeypatch, decision):
+    from lv_trans.workbench.production import WorkbenchToolRegistry
     root = tmp_path / "out"
     root.mkdir()
     report = root / "tree.json"
     report.write_text("{}", encoding="utf-8")
     result = {"ok": True, "logic_tree": {"logic_tree_file": str(report)}}
     harness, conversation, client, text = _trusted_setup(tmp_path, monkeypatch, name="inspect_vi", result=result, grant=False)
+    calls = []
+    monkeypatch.setattr(WorkbenchToolRegistry, "_inspect_vi", lambda *args, **kwargs: calls.append(True) or result)
     try:
         record = harness.send(conversation.id, text)
-        harness.scheduler.run_next()
-        assert harness.service.get_run(conversation.id, record.request_id).status == "failed"
+        worker = harness.scheduler.run_next_async()
+        assert _wait_until(lambda: harness.service.pending_approvals(conversation.id, record.request_id))
+        pending = harness.service.pending_approvals(conversation.id, record.request_id)[0]
+        assert pending.kind == "path" and pending.summary["vi_path"] == client.arguments["vi_path"]
+        assert worker.is_alive() and calls == []
         assert harness.service.list_run_artifacts(conversation.id, record.request_id) == []
+        assert EventType.approval_requested in _events_of(harness, conversation.id, record.request_id)
+        if decision == "canceled":
+            harness.service.cancel_run(conversation.id, record.request_id)
+        else:
+            harness.service.decide_approval(pending.approval_id, ApprovalDecision(decision),
+                conversation_id=conversation.id, request_id=record.request_id)
+        worker.join(5)
+        assert not worker.is_alive()
+        status = harness.service.get_run(conversation.id, record.request_id).status
+        if decision == "approved":
+            assert status == "completed" and calls == [True]
+            assert len(harness.service.list_run_artifacts(conversation.id, record.request_id)) == 1
+        else:
+            assert status == ("canceled" if decision == "canceled" else "failed")
+            assert calls == [] and harness.service.list_run_artifacts(conversation.id, record.request_id) == []
     finally:
         harness.close()
 
@@ -1631,6 +1695,44 @@ def test_result_adapter_fail_closed_missing_proof_target_and_progress(tmp_path):
         assert progress == ["extract", ""]
         assert "secret" not in repr([e.payload for e in events])
     finally:
+        harness.close()
+
+
+def test_vi_stage_result_is_available_before_reply_and_survives_history(tmp_path):
+    release = threading.Event()
+    vi_path = str(tmp_path / "Main.vi")
+
+    class PausedReply(ScriptedClient):
+        def agent_stream(self, messages, stop_event, tool_registry, on_tool=None, on_reasoning=None):
+            on_tool("start", "inspect_vi", {})
+            on_tool("progress", "inspect_vi", {"stage": "root_read", "vi_path": vi_path,
+                                               "current": 123, "total": 0})
+            release.wait(timeout=5)
+            on_tool("done", "inspect_vi", {"ok": True})
+            yield "最终结果"
+
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: PausedReply())
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "parse")
+        worker = harness.scheduler.run_next_async()
+        run = lambda: harness.service.get_run(conversation.id, record.request_id)
+        assert _wait_until(lambda: bool(run().projection.get("progress")))
+        assert run().status == "running" and run().projection["text"] == ""
+        notes = run().projection["progress"]
+        assert len(notes) == 1 and vi_path in notes[0] and "123" in notes[0]
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive() and run().status == "completed"
+        events = harness.service.get_run_events(conversation.id, record.request_id)
+        types = [event.type for event in events]
+        assert types.index(EventType.assistant_progress) < types.index(EventType.assistant_delta)
+        history = harness.service.list_messages(conversation.id)
+        assert history[-1].payload["progress"] == notes
+        assert history[-1].payload["content"] == "最终结果"
+    finally:
+        release.set()
         harness.close()
 
 
@@ -2162,7 +2264,7 @@ def test_real_cancel_completes_while_history_waits_between_pages(tmp_path, monke
 
 
 # W2.5 uses the actual accepted factory/runtime/gateway/registry/adapter chain.
-def _w25_production_harness(tmp_path, monkeypatch):
+def _w25_production_harness(tmp_path, monkeypatch, *, cleanup_gate=None):
     from lv_trans.concurrency.com_broker import ComExtractionBroker
     from lv_trans.contracts.budgets import OwnerResourceObservation
     from lv_trans.workbench import production
@@ -2175,6 +2277,7 @@ def _w25_production_harness(tmp_path, monkeypatch):
         session_valid = True
         restart_count = 0
         last_restart_reason = ''
+        parsed = False
         def resource_observation(self): return OwnerResourceObservation(False, False, True)
         def connect(self): advisor_calls.append('connect'); return 'synthetic-advisor'
         def get_subvi_info(self, path, need_pic=False):
@@ -2183,8 +2286,13 @@ def _w25_production_harness(tmp_path, monkeypatch):
         def get_vi_content(self, path, need_pic=False):
             assert registries[0]._execution_context.ledger.observation()['resource'] == 1
             advisor_calls.append('pseudo')
+            self.parsed = True
             return 'from viscriptpy import *\nVI=vi.VI("main.vi")\nmain_diagram=VI.diagram\nter_1=ctl_Input.t+1\nter_1.connectTo(ctl_Output.t)\n'
-        def set_cancel_event(self, event): self.event = event
+        def set_cancel_event(self, event):
+            if event is None and self.parsed and cleanup_gate is not None:
+                cleanup_gate[0].set()
+                assert cleanup_gate[1].wait(5)
+            self.event = event
         def request_cancel(self): self.event.set()
         def close(self): pass
     broker = ComExtractionBroker(Advisor)
@@ -2203,6 +2311,68 @@ def _w25_production_harness(tmp_path, monkeypatch):
         registries.append(value); return value
     harness.configure(build, registry)
     return harness, broker, clients, registries, advisor_calls, captures
+
+
+@pytest.mark.parametrize("model_fails", [False, True])
+def test_com_completion_waits_for_owner_cleanup_before_model(tmp_path, monkeypatch, model_fails):
+    import json
+    from lv_trans.workbench.service import ATTACHMENT_GRANT_PURPOSE
+    cleanup_started, cleanup_release = threading.Event(), threading.Event()
+    harness, broker, clients, registries, advisor_calls, captures = _w25_production_harness(
+        tmp_path, monkeypatch, cleanup_gate=(cleanup_started, cleanup_release))
+    vi = tmp_path / 'main.vi'
+    vi.write_bytes(b'synthetic source')
+    requests = []
+
+    class Response:
+        headers = {'Content-Type': 'application/json'}
+        def __init__(self):
+            self.body = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': 'analysis done'},
+                                                 'finish_reason': 'stop'}]}).encode()
+        def read(self, size=-1):
+            value = self.body if size < 0 else self.body[:size]
+            self.body = self.body[len(value):]
+            return value
+        def __enter__(self): return self
+        def __exit__(self, *args): self.close()
+        def close(self): pass
+
+    def opened(request, timeout):
+        root = clients[0].execution_context
+        assert root.ledger.observation()['resource'] == 1
+        assert broker.resource_observation().worker_alive and not broker.resource_observation().pending
+        requests.append(request)
+        if model_fails:
+            raise RuntimeError('private provider failure')
+        return Response()
+
+    monkeypatch.setattr('urllib.request.urlopen', opened)
+    conversation = harness.new_conversation()
+    grant = harness.service.grants.issue(conversation_id=conversation.id,
+        purpose=ATTACHMENT_GRANT_PURPOSE, kind='file', path=str(vi))
+    try:
+        run = harness.send(conversation.id, '解析 ' + str(vi), idempotency_key='com-then-model',
+                           attachment_grant_ids=[grant.grant_id])
+        root = clients[0].execution_context
+        worker = harness.scheduler.run_next_async()
+        assert cleanup_started.wait(2)
+        assert not requests and harness.service.get_run(conversation.id, run.request_id).status == 'running'
+        cleanup_release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        record = harness.service.get_run(conversation.id, run.request_id)
+        assert record.status == ('failed' if model_fails else 'completed'), clients[0].termination.detail
+        assert advisor_calls == ['connect', 'info', 'pseudo'] and len(requests) == 1, clients[0].termination.detail
+        assert root.ledger.observation()['resource'] == 0
+        assert root.owner_resources.observation().unsupported == 0
+        assert 'private provider failure' not in str(record.projection)
+        assert _events_of(harness, conversation.id, run.request_id).count(EventType.run_terminal) == 1
+    finally:
+        cleanup_release.set()
+        harness.close()
+        broker.close()
+    assert _wait_until(lambda: root.owner_resources.observation().active == 0)
+    assert root.ledger.observation()['resource'] == 0
 
 
 def test_actual_production_accept_tool_capture_and_terminal_share_one_task(tmp_path, monkeypatch):

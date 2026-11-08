@@ -26,6 +26,7 @@ from ..application.context import ResourceLedger
 
 BINDING_MODE = "attach_existing_only"
 ACTIVATION_MODE = "explicit_activation"
+PINNED_ACTIVATION_MODE = "installation_pinned_activation"
 
 
 def positive_timeout(value: Any, default: float = 60.0) -> float:
@@ -78,7 +79,7 @@ class ProcessObservation:
 class BoundApplication:
     # This container must remain in the owning STA, never in a caller result.
     application: Any
-    observation: ProcessObservation
+    observation: ProcessObservation | None
     metadata: dict[str, Any]
 
 
@@ -206,6 +207,85 @@ def activate_application(*, expected_executable: Path, checkpoint=lambda: None) 
                              activate=True)
 
 
+def _pinned_metadata(application, expected_executable: Path, checkpoint) -> dict:
+    version = application.Version
+    checkpoint()
+    directory = application.ApplicationDirectory
+    checkpoint()
+    if not isinstance(version, str) or not version.strip() or not isinstance(directory, str):
+        raise ValueError("Application Version/Directory must be nonempty strings")
+    if not Path(directory).is_absolute():
+        raise ValueError("ApplicationDirectory must be absolute")
+    executable = (Path(directory) / "LabVIEW.exe").resolve(strict=True)
+    if executable != expected_executable:
+        raise ValueError("COM ApplicationDirectory does not match the configured installation")
+    bits = executable_bitness(executable)
+    checkpoint()
+    if bits != labview_bitness.current_python_bitness() or bits != labview_bitness.requested_labview_bitness():
+        raise ValueError("COM installation bitness does not match Python/configuration")
+    return {"labview_version": version.strip(), "application_directory": str(executable.parent),
+            "executable": str(executable), "actual_bitness": bits}
+
+
+def activate_pinned_application(*, expected_executable: Path, checkpoint=lambda: None) -> BoundApplication:
+    """Keep one verified installation's COM interface, without choosing a PID.
+
+    This is an explicit binding policy, not recovery after strict binding fails.
+    It grants no process termination or global-window capabilities. Every VI
+    reference must separately prove its actual path before extraction.
+    """
+    application = raw = None
+    stage = "binding_policy"
+    try:
+        checkpoint()
+        if os.environ.get("LV_TRANS_ISOLATED_COM", "0").strip().lower() not in {"0", "false", "no", "off"}:
+            raise ValueError("Pinned activation does not support isolated/OpenProject binding")
+        problem = labview_bitness.labview_com_bitness_problem()
+        if problem:
+            raise ValueError(problem)
+        expected = Path(expected_executable).resolve(strict=True)
+        if executable_bitness(expected) != labview_bitness.current_python_bitness():
+            raise ValueError("Configured LabVIEW installation bitness does not match Python")
+        checkpoint()
+        stage = "activate"
+        raw = _win32com_client().Dispatch("LabVIEW.Application")
+        checkpoint()
+        if raw is None or isinstance(raw, (str, bytes)):
+            raise TypeError("Activation must return an existing interface")
+        application = _win32com_client().dynamic.Dispatch(raw)
+        stage = "metadata_verification"
+        metadata = _pinned_metadata(application, expected, checkpoint)
+        stage = "application_lifetime"
+        application.AutomaticClose = False
+        checkpoint()
+        if application.AutomaticClose is not False:
+            raise ValueError("LabVIEW AutomaticClose could not be disabled")
+        return BoundApplication(application, None, {**metadata, "binding_mode": PINNED_ACTIVATION_MODE,
+            "automatic_close_disabled": True, "process_identity_verified": False,
+            "observed_pid": None, "observed_created": None})
+    except Exception as exc:
+        if getattr(exc, "session_valid", True) is False:
+            raise
+        raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
+                            "LabVIEW COM 对象与指定安装核验失败；不重试或换绑", stage, exc,
+                            binding_mode=PINNED_ACTIVATION_MODE) from exc
+    finally:
+        application = raw = None
+
+
+def verify_pinned_application(bound: BoundApplication, checkpoint=lambda: None) -> None:
+    try:
+        metadata = _pinned_metadata(bound.application, Path(bound.metadata["executable"]), checkpoint)
+        if any(metadata[key] != bound.metadata[key] for key in metadata):
+            raise ValueError("Pinned COM application metadata changed")
+    except Exception as exc:
+        if getattr(exc, "session_valid", True) is False:
+            raise
+        raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
+                            "已绑定的 LabVIEW COM 对象身份已变化；不重新附着", "pinned_recheck", exc,
+                            binding_mode=PINNED_ACTIVATION_MODE) from exc
+
+
 def _bind_application(*, checkpoint, expected_executable, activate=False) -> BoundApplication:
     mode = ACTIVATION_MODE if activate else BINDING_MODE
     stage = "binding_policy"
@@ -298,8 +378,17 @@ def _bind_application(*, checkpoint, expected_executable, activate=False) -> Bou
             raise binding_error(ExtractErrorCode.COM_BINDING_MISMATCH,
                                 "实际 LabVIEW.exe PE 位数与 Python/配置不一致", stage, actual_bitness=bits)
         verify_observation(before, checkpoint)
+        if activate:
+            # Releasing our automation reference must not quit the user's
+            # LabVIEW or trigger save/discard prompts for its open VIs.
+            stage = "application_lifetime"
+            application.AutomaticClose = False
+            checkpoint()
+            if application.AutomaticClose is not False:
+                raise ValueError("LabVIEW AutomaticClose could not be disabled")
+            metadata["automatic_close_disabled"] = True
         return BoundApplication(application, before, {
-            "binding_mode": mode, "labview_version": version,
+            **metadata, "binding_mode": mode, "labview_version": version,
             "application_directory": directory, "executable": str(executable),
             "actual_bitness": bits, "observed_pid": before.pid,
             "observed_created": before.created, "process_identity_verified": False,
@@ -404,12 +493,13 @@ class Attempt:
 class StaSession:
     """A single pinned STA. Caller deadlines cannot terminate its blocked COM call."""
     def __init__(self, *, bind=None, verify=None, cancel_error=SessionCanceledError,
-                 generic_error=RuntimeError, binding_mode=BINDING_MODE):
+                 generic_error=RuntimeError, binding_mode=BINDING_MODE, observe_blocker=None):
         self._bind = bind or attach_existing_application
         self._verify = verify or verify_observation
         self._cancel_error = cancel_error
         self._generic_error = generic_error
         self._binding_mode = binding_mode
+        self._observe_blocker = observe_blocker
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._thread = None
@@ -442,6 +532,29 @@ class StaSession:
                                 "stage": "session_gate", "binding_mode": self._binding_mode,
                                 "previous_code": getattr(getattr(self._first_error, "code", None), "value", None),
                             })
+
+    def _dialog_error(self):
+        if self._observe_blocker is None:
+            return None
+        try:
+            kind = self._observe_blocker()
+        except Exception:
+            # Window observation may be unavailable on another Windows desktop.
+            # Keep the existing COM deadline and owner checks in that case.
+            return None
+        label = {
+            "save_changes": "保存更改提示",
+            "advisor_error_74": "解析工具 Error 74",
+            "advisor_resetting": "正在重置 VI",
+            "untitled_modal": "阻塞对话框",
+        }.get(kind)
+        if label is None:
+            return None
+        return ExtractError(ExtractErrorCode.LV_BLOCKING_DIALOG,
+                            "LabVIEW 出现{}，已停止本轮后续读取。请在 LabVIEW 处理窗口，"
+                            "等解析工具退出运行或重置后重新发起。".format(label),
+                            details={"classification": "blocking_dialog", "dialog_kind": kind,
+                                     "observation_scope": "configured_installation"})
 
     def _safe_error(self, error):
         # Never publish an exception traceback/cause holding owning-STA locals.
@@ -484,6 +597,7 @@ class StaSession:
 
     def call(self, operation: Callable, timeout: float, cancel_event=None, *,
              label="LabVIEW COM", binding_timeout=10.0):
+        blocker = self._dialog_error() if self.session_valid else None
         with self._lock:
             if not self.session_valid:
                 raise self._gate_error()
@@ -493,8 +607,13 @@ class StaSession:
             attempt = Attempt(self, operation, timeout, cancel_event, label, binding_timeout)
             attempt._timeout = positive_timeout(timeout)
             self._pending.append(attempt)
-            self._queue.put(attempt)
-            if self._thread is None:
+            if blocker is not None:
+                attempt.stage = "dialog_preflight"
+                self._abandon(attempt, blocker)
+                attempt.operation = None
+            else:
+                self._queue.put(attempt)
+            if blocker is None and self._thread is None:
                 self._thread = threading.Thread(target=self._worker, name="lv-com-sta", daemon=True)
                 try:
                     self._thread.start()
@@ -504,10 +623,15 @@ class StaSession:
                         ExtractErrorCode.COM_BINDING_FAILED, "无法启动专用 STA；不创建替代会话",
                         "sta_start", exc))
                     attempt.operation = None
+        next_dialog_check = time.monotonic() + 0.2
         while not attempt.done.wait(0.02):
+            blocker = None
+            if self._observe_blocker is not None and time.monotonic() >= next_dialog_check:
+                blocker = self._dialog_error()
+                next_dialog_check = time.monotonic() + 0.2
             with self._lock:
                 if not attempt.done.is_set():
-                    error = attempt._failure()
+                    error = blocker or attempt._failure()
                     if error is not None:
                         self._abandon(attempt, error)
         with self._lock:
@@ -572,7 +696,10 @@ class StaSession:
                         if bound is None:
                             bound = self._bind(checkpoint=attempt.checkpoint)
                         else:
-                            self._verify(bound.observation, attempt.checkpoint)
+                            if bound.metadata.get("binding_mode") == PINNED_ACTIVATION_MODE:
+                                verify_pinned_application(bound, attempt.checkpoint)
+                            else:
+                                self._verify(bound.observation, attempt.checkpoint)
                         if not isinstance(bound, BoundApplication) or bound.application is None:
                             raise TypeError("Binding must return a pinned BoundApplication")
                     except Exception as exc:
@@ -587,6 +714,9 @@ class StaSession:
                     attempt.set_stage("operation")
                     value = attempt.operation(bound.application, attempt)
                     attempt.checkpoint()
+                    blocker = self._dialog_error()
+                    if blocker is not None:
+                        raise blocker
                     try:
                         value = _plain(value)
                     except (TypeError, RecursionError) as exc:
@@ -596,7 +726,6 @@ class StaSession:
                     with self._lock:
                         attempt.checkpoint()
                         attempt.result = value
-                        attempt.done.set()
                     value = None
                 except BaseException as exc:
                     with self._lock:
@@ -612,9 +741,10 @@ class StaSession:
                     # Drop callback/exception/result locals before releasing the STA.
                     value = None
                     attempt.operation = None
-                    attempt = None
                     with self._lock:
                         self._operation_active = False
+                        attempt.done.set()
+                    attempt = None
                 if self.state in ("invalid", "closed"):
                     return
         finally:

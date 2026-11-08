@@ -105,9 +105,12 @@ export function settingsHandlers(): ReturnType<typeof http.get>[] {
       const body = await request.json() as ConnectionSelectRequest;
       if (body.expected_revision !== connections.revision || body.expected_chat_revision !== connections.chat_revision) return conflict();
       const item = connections.items.find((connection) => connection.id === body.id)!;
-      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, model: body.model, base_url: item.base_url, protocol: item.protocol } };
+      const parameters = { reasoning_effort: body.reasoning_effort ?? item.reasoning_effort,
+        thinking_enabled: body.thinking_enabled ?? item.thinking_enabled };
+      chat = { ...chat, revision: chat.revision + 1, fields: { ...chat.fields, ...parameters, model: body.model, base_url: item.base_url, protocol: item.protocol } };
       connections = { ...connections, revision: connections.revision + 1, chat_revision: chat.revision,
-        active_connection_id: body.id, active_model: body.model };
+        active_connection_id: body.id, active_model: body.model,
+        items: connections.items.map((current) => current.id === body.id ? { ...current, ...parameters } : current) };
       return HttpResponse.json(connections);
     }),
     http.delete(`${API}/settings/chat/connections/:id`, ({ params }) => {

@@ -18,6 +18,7 @@ class ExtractErrorCode(str, Enum):
     LV_UNSUPPORTED_TYPE = "LV_UNSUPPORTED_TYPE"
     LV_POLYMORPHIC = "LV_POLYMORPHIC"
     LV_SESSION_UNHEALTHY = "LV_SESSION_UNHEALTHY"
+    LV_BLOCKING_DIALOG = "LV_BLOCKING_DIALOG"
     VI_NOT_FOUND = "VI_NOT_FOUND"
     MISSING_DEPENDENCY = "MISSING_DEPENDENCY"
     COM_TIMEOUT = "COM_TIMEOUT"
@@ -42,6 +43,7 @@ _ERROR_POLICY: dict[ExtractErrorCode, dict[str, bool]] = {
     ExtractErrorCode.LV_UNSUPPORTED_TYPE: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.LV_POLYMORPHIC: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.LV_SESSION_UNHEALTHY: {"retryable": False, "recoverable": False, "session_valid": False},
+    ExtractErrorCode.LV_BLOCKING_DIALOG: {"retryable": False, "recoverable": False, "session_valid": False},
     ExtractErrorCode.VI_NOT_FOUND: {"retryable": False, "recoverable": False, "session_valid": True},
     ExtractErrorCode.MISSING_DEPENDENCY: {"retryable": False, "recoverable": True, "session_valid": True},
     ExtractErrorCode.COM_TIMEOUT: {"retryable": False, "recoverable": False, "session_valid": False},

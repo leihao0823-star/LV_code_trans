@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Literal, Union
 
-from pydantic import BaseModel, Field, StrictStr, SecretStr, conint, constr
+from pydantic import BaseModel, Field, StrictBool, StrictStr, SecretStr, conint, constr
 
 from ..models import DB_SCHEMA_VERSION, EVENT_SCHEMA_VERSION
 
@@ -104,6 +104,7 @@ class QuotedMessageResponse(_Strict):
 
 
 class ConversationDetailResponse(ConversationSummaryResponse):
+    project_id: Optional[str] = None
     draft_quote: Optional[QuotedMessageResponse] = None
     draft_text: str
     agent_mode: Literal["auto", "plan", "edit", "manual"]
@@ -215,6 +216,7 @@ class RunProjectionResponse(_Strict):
     error: str = ""
     text: str = ""
     reasoning: str = ""
+    progress: List[str] = Field(default_factory=list)
     tools: List[RunToolResponse] = Field(default_factory=list)
     pending_approval: Optional[str] = None
     attachments: List[str] = Field(default_factory=list)
@@ -586,6 +588,8 @@ class ConnectionSaveRequest(ConnectionDraftRequest):
 class ConnectionSelectRequest(ConnectionRevision):
     id: constr(strict=True, min_length=1, max_length=128)
     model: constr(strict=True, min_length=1, max_length=256)
+    reasoning_effort: Optional[ReasoningEffort] = None
+    thinking_enabled: Optional[StrictBool] = None
 
 
 class ChatConnectionResponse(_Strict):

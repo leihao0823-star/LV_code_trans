@@ -65,7 +65,7 @@ const summaryFields = { id: string, title: string, created_at: string, updated_a
   revision: isSequence, deleted: optional(boolean), active_run: optional(nullable(activeRun)), has_pending_approval: optional(boolean) };
 const summary = shape(summaryFields);
 const quote = shape({ source_message_id: string, role: literal("user", "assistant"), content: string, truncated: boolean });
-const detail = shape({ ...summaryFields, draft_text: string, draft_quote: optional(nullable(quote)), agent_mode: mode, vi_permission_mode: permission });
+const detail = shape({ ...summaryFields, project_id: optional(nullable(string)), draft_text: string, draft_quote: optional(nullable(quote)), agent_mode: mode, vi_permission_mode: permission });
 // Message bodies and config_summary are versioned, deliberately open legacy dictionaries.
 const message = shape({ id: string, conversation_id: string, ordinal: isSequence, request_id: string,
   role: string, kind: string, payload_version: positive, payload: record });
@@ -73,6 +73,7 @@ const toolFields = { tool_call_id: string, tool_name: string, status: literal("s
   phase: maybeString, ok: optional(nullable(boolean)), error: maybeString };
 const tool = shape(toolFields);
 const projectionFields = { status, phase: string, error: string, text: string, reasoning: string,
+  progress: optional(strings),
   tools: array(tool), pending_approval: nullable(string), attachments: strings, artifact_ids: strings,
   cancel_requested: boolean, force_cancel_requested: boolean, terminal: boolean, last_sequence: isSequence };
 const projectionShape = shape(projectionFields);
@@ -218,7 +219,8 @@ function normalizeRun(value: unknown): unknown {
   const state = data["projection"] as Record<string, unknown>;
   if (Object.keys(state).length === 0) return data;
   // HTTP permits additive fields. The existing reducer owns a closed projection.
-  const projected = Object.fromEntries(Object.keys(projectionFields).map((key) => [key, state[key]]));
+  const projected = Object.fromEntries(Object.keys(projectionFields)
+    .filter((key) => state[key] !== undefined).map((key) => [key, state[key]]));
   projected["tools"] = (state["tools"] as Record<string, unknown>[]).map((item) =>
     Object.fromEntries(Object.keys(toolFields).filter((key) => item[key] != null).map((key) => [key, item[key]])));
   return { ...data, projection: projected };

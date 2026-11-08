@@ -5,6 +5,7 @@ parent owns the browser window and requests graceful shutdown over stdin.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import struct
@@ -47,6 +48,8 @@ def main() -> int:
         stop_requested=stop_requested,
         stop_is_final=parent_disconnected,
         stop_busy=lambda: print("LVAGENT_BUSY", flush=True),
+        failure_reporter=lambda message: print("LVAGENT_FAILURE " + json.dumps(
+            {"message": message}, ensure_ascii=True), flush=True),
     )
     return launcher.start()
 

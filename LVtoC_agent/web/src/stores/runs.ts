@@ -34,6 +34,7 @@ export interface RunProjection {
   error: string;
   text: string;
   reasoning: string;
+  progress?: string[];
   tools: ToolEntry[];
   pending_approval: string | null;
   attachments: string[];
@@ -72,6 +73,7 @@ export function initialProjection(): RunProjection {
     error: "",
     text: "",
     reasoning: "",
+    progress: [],
     tools: [],
     pending_approval: null,
     attachments: [],
@@ -278,6 +280,8 @@ export function readProjection(value: unknown, watermark: number): RunProjection
       (data["pending_approval"] !== null && typeof data["pending_approval"] !== "string") ||
       !["attachments", "artifact_ids"].every((key) => Array.isArray(data[key]) && (data[key] as unknown[]).every((item) => typeof item === "string")) ||
       !Array.isArray(data["tools"]) ||
+      (data["progress"] !== undefined && (!Array.isArray(data["progress"]) ||
+        !data["progress"].every((item) => typeof item === "string"))) ||
       data["terminal"] !== isTerminalRunStatus(String(data["status"]))) return null;
   for (const item of data["tools"] as unknown[]) {
     if (typeof item !== "object" || item === null) return null;
@@ -290,7 +294,8 @@ export function readProjection(value: unknown, watermark: number): RunProjection
         (tool["ok"] !== undefined && typeof tool["ok"] !== "boolean")) return null;
   }
   const projection = data as unknown as RunProjection;
-  return { ...projection, tools: projection.tools.map((tool) => ({ ...tool })),
+  return { ...projection, progress: [...(projection.progress ?? [])],
+    tools: projection.tools.map((tool) => ({ ...tool })),
     attachments: [...projection.attachments], artifact_ids: [...projection.artifact_ids] };
 }
 
@@ -333,6 +338,9 @@ export function applyProjectionEvent(
       break;
     case "assistant.delta":
       state.text = state.text + envelope.payload.text;
+      break;
+    case "assistant.progress":
+      state.progress = [...(state.progress ?? []), envelope.payload.text];
       break;
     case "assistant.reasoning_delta":
       state.reasoning = state.reasoning + envelope.payload.text;

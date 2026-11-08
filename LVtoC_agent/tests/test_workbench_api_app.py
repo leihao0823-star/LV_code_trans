@@ -438,6 +438,98 @@ def test_run_create_execute_and_sse_terminal(tmp_path):
         harness.close()
 
 
+def test_model_picker_accepts_parameters_with_double_revision_and_strict_boolean(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        snapshot = harness.service.settings.connections.snapshot()
+        body = dict(id=snapshot["active_connection_id"], model=snapshot["active_model"],
+            reasoning_effort="low", thinking_enabled=True,
+            expected_revision=snapshot["revision"], expected_chat_revision=snapshot["chat_revision"])
+        endpoint = "/api/v1/settings/chat/connections/select"
+        response = harness.client.post(endpoint, headers=harness.headers(), json=body)
+        assert response.status_code == 200, response.text
+        assert harness.service.settings.get("chat").fields["reasoning_effort"] == "low"
+        assert harness.service.settings.get("chat").fields["thinking_enabled"] is True
+        assert harness.client.post(endpoint, headers=harness.headers(), json=body).status_code == 409
+        current = response.json()
+        invalid = dict(body, thinking_enabled="true", expected_revision=current["revision"],
+                       expected_chat_revision=current["chat_revision"])
+        assert harness.client.post(endpoint, headers=harness.headers(), json=invalid).status_code == 422
+        assert harness.service.settings.connections.snapshot() == current
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_unapproved_explicit_target_is_accepted_for_runtime_permission_request(tmp_path, kind):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        selected = tmp_path / "desktop-copy"
+        selected.mkdir()
+        copy = selected / "same-name.vi"
+        copy.write_text("selected copy", encoding="utf-8")
+        target = tmp_path / "source-copy" / "same-name.vi"
+        target.parent.mkdir()
+        target.write_text("explicit target", encoding="utf-8")
+        conversation = harness.service.create_conversation()
+        grant = harness.service.grants.issue(conversation_id=conversation.id, purpose="composer-attachment",
+            kind=kind, path=str(copy if kind == "file" else selected))
+        body = dict(message=str(target) + "，解析这个VI", attachment_grant_ids=[grant.grant_id], idempotency_key="mismatch")
+        endpoint = "/api/v1/conversations/{}/runs".format(conversation.id)
+        response = harness.client.post(endpoint, headers=harness.headers(), json=body)
+        assert response.status_code == 201, response.text
+        execution = harness.service.get_execution(response.json()["request_id"])
+        assert execution.run_configuration.vi_permission_mode == "ask"
+        assert str(target.resolve()) not in execution.run_configuration.approved_paths
+        assert str(target.parent.resolve()) not in execution.run_configuration.approved_folders
+        assert str(target) in harness.service.list_messages(conversation.id)[0].payload["content"]
+        assert harness.service.grants.get(grant.grant_id).consumed_at is not None
+        replay = harness.client.post(endpoint, headers=harness.headers(), json=body)
+        assert replay.status_code == 201 and replay.json()["request_id"] == response.json()["request_id"]
+        assert len(harness.scheduler._entries) == 1
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("mode", ["auto", "full"])
+def test_attachment_preflight_preserves_explicit_elevated_permission_modes(tmp_path, mode):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        selected = tmp_path / "selected"
+        selected.mkdir()
+        target = tmp_path / "outside.vi"
+        target.write_text("vi", encoding="utf-8")
+        conversation = harness.service.create_conversation()
+        response = harness.client.patch("/api/v1/conversations/{}/policy".format(conversation.id),
+            headers=harness.headers(), json=dict(vi_permission_mode=mode, expected_revision=conversation.revision))
+        assert response.status_code == 200
+        grant = harness.service.grants.issue(conversation_id=conversation.id, purpose="composer-attachment",
+            kind="folder", path=str(selected))
+        response = harness.client.post("/api/v1/conversations/{}/runs".format(conversation.id), headers=harness.headers(),
+            json=dict(message=str(target) + "，解析这个VI", attachment_grant_ids=[grant.grant_id], idempotency_key="elevated"))
+        assert response.status_code == 201, response.text
+        assert harness.service.grants.get(grant.grant_id).consumed_at is not None
+    finally:
+        harness.close()
+
+
+def test_attachment_scope_error_remains_not_found_for_another_conversation(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        conversation = harness.service.create_conversation()
+        other = harness.service.create_conversation()
+        target = tmp_path / "demo.vi"
+        target.write_text("vi", encoding="utf-8")
+        grant = harness.service.grants.issue(conversation_id=other.id, purpose="composer-attachment", kind="folder", path=str(tmp_path))
+        response = harness.client.post("/api/v1/conversations/{}/runs".format(conversation.id), headers=harness.headers(),
+            json=dict(message=str(target), attachment_grant_ids=[grant.grant_id], idempotency_key="foreign"))
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "grant_not_found"
+        assert harness.service.grants.get(grant.grant_id).consumed_at is None
+    finally:
+        harness.close()
+
+
 def test_submission_echo_idempotency_read_and_visibility(tmp_path):
     from lv_trans.workbench.models import CreateRunInput
 

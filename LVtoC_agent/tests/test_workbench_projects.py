@@ -63,7 +63,9 @@ def test_project_creation_never_creates_conversation_and_survives_restart(tmp_pa
             grant = harness.service.grants.get(body["attachment"]["grant_id"])
             assert grant.conversation_id == body["conversation"]["id"]
             assert grant.purpose == "composer-attachment" and grant.canonical_path == str(folder.resolve())
-            assert harness.service.get_conversation_state(grant.conversation_id).approved_vi_folders == ()
+            state = harness.service.get_conversation_state(grant.conversation_id)
+            assert state.approved_vi_folders == (str(folder.resolve()),)
+            assert state.vi_permission_mode == "auto"
         listed = harness.client.get("/api/v1/projects", headers=harness.headers()).json()["items"][0]
         assert len(listed["conversation_ids"]) == 2
     finally:
@@ -85,7 +87,7 @@ def test_project_attachment_can_be_sent_after_editing_delay(tmp_path):
         later = datetime.now(timezone.utc) + timedelta(minutes=10)
         harness.service.grants._now = lambda: later
         assert harness.service.grants.purge_expired() == 0
-        assert harness.service.get_conversation_state(conversation_id).approved_vi_folders == ()
+        assert harness.service.get_conversation_state(conversation_id).approved_vi_folders == (str(tmp_path.resolve()),)
         response = harness.client.post(
             "/api/v1/conversations/{}/runs".format(conversation_id), headers=harness.headers(),
             json={"message": "解析项目中的 VI", "attachment_grant_ids": [grant_id],
@@ -149,5 +151,48 @@ def test_project_picker_result_cannot_survive_service_close(tmp_path, monkeypatc
         assert error.value.code.value == "workbench_closing"
         assert not harness.service.projects._selections
         assert harness.service.list_conversations()[0] == []
+    finally:
+        harness.close()
+
+
+def test_project_policy_is_read_only_authority_for_existing_and_new_chats(tmp_path):
+    import json
+    from lv_trans.workbench.projects import PROJECT_SCOPE_PREFIX
+
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        project, _ = _create(harness, tmp_path)
+        endpoint = "/api/v1/projects/{}/conversations".format(project["id"])
+        ids = [harness.client.post(endpoint, headers=harness.headers()).json()["conversation"]["id"] for _ in range(2)]
+        scope = PROJECT_SCOPE_PREFIX + project["id"]
+        def document():
+            return harness.service._store.execute(lambda c: c.execute(
+                "SELECT metadata_json FROM settings_metadata WHERE scope = ?", (scope,)).fetchone()[0])
+        before = document()
+        for identity in ids:
+            detail = harness.client.get("/api/v1/conversations/" + identity, headers=harness.headers()).json()
+            assert detail["project_id"] == project["id"] and detail["vi_permission_mode"] == "auto"
+            captured = harness.service.settings.capture_run(identity, [])
+            assert captured.vi_permission_mode == "auto"
+            assert str(tmp_path.resolve()) in captured.approved_folders
+        sibling = harness.service.get_conversation(ids[1])
+        rejected = harness.client.patch("/api/v1/conversations/{}/policy".format(ids[0]), headers=harness.headers(),
+            json={"expected_revision": 1, "vi_permission_mode": "ask"})
+        assert rejected.status_code == 403
+        assert document() == before and harness.service.get_conversation(ids[1]) == sibling
+        # A project with an explicitly configured ASK policy remains ASK for all chats.
+        configured = dict(json.loads(before), vi_permission_mode="ask")
+        harness.service._store.transaction(lambda c: c.execute(
+            "UPDATE settings_metadata SET metadata_json = ? WHERE scope = ?", (json.dumps(configured), scope)))
+        for identity in ids:
+            assert harness.service.get_conversation_state(identity).vi_permission_mode == "ask"
+            assert harness.service.settings.capture_run(identity, []).vi_permission_mode == "ask"
+        # Older project records use the documented default, without rewriting metadata.
+        configured.pop("vi_permission_mode")
+        harness.service._store.transaction(lambda c: c.execute(
+            "UPDATE settings_metadata SET metadata_json = ? WHERE scope = ?", (json.dumps(configured), scope)))
+        before = document()
+        assert harness.service.settings.capture_run(ids[0], []).vi_permission_mode == "auto"
+        assert document() == before
     finally:
         harness.close()

@@ -517,14 +517,18 @@ class ArtifactService:
 
     def _row_to_record(self, row: Sequence[Any]) -> ArtifactRecord:
         manifest = dict(json.loads(row[5]))
+        canonical_path = str(row[4])
         if self.storage is not None and "storage_unit" in manifest:
             manifest["_storage_state"] = self.storage.state(manifest["storage_unit"])
+            canonical_path = str(self.storage.resolve_history_path(Path(canonical_path)))
+            if isinstance(manifest.get("output_root"), str):
+                manifest["output_root"] = str(self.storage.resolve_history_path(Path(manifest["output_root"])))
         return ArtifactRecord(
             artifact_id=str(row[0]),
             request_id=str(row[1]),
             target=str(row[2]),
             kind=str(row[3]),
-            canonical_path=str(row[4]),
+            canonical_path=canonical_path,
             manifest=manifest,
             evidence=dict(json.loads(row[6])),
             revision=int(row[7]),

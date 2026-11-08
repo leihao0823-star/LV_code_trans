@@ -20,7 +20,8 @@ def _raw(value: Any) -> Any:
 
 def read_vi_readiness(vi: Any, vi_path: str, stage: str, checkpoint=lambda: None) -> Dict[str, Any]:
     """Never run, abort, save or repair the target; unknown values fail closed."""
-    details = {"stage": stage, "vi_type": None, "raw_exec_state": None, "classification": "probe_failed"}
+    subject = "tool" if stage.startswith("tool_") else "target"
+    details = {"stage": stage, "subject": subject, "vi_type": None, "raw_exec_state": None, "classification": "probe_failed"}
     checkpoint()
     try:
         vi_type = vi.VIType
@@ -50,7 +51,10 @@ def read_vi_readiness(vi: Any, vi_path: str, stage: str, checkpoint=lambda: None
             return details
         if state == EXEC_BAD:
             details["classification"] = "broken"
-            code, message = ExtractErrorCode.LV_BROKEN, "VI broken（ExecState=eBad）；请在 LabVIEW 检查错误列表和依赖后重新发起"
+            code = ExtractErrorCode.LV_BROKEN
+            message = ("解析工具 VI 未就绪（ExecState=eBad）：{}；请检查 Advisor 工具及其依赖，"
+                       "此状态不能用于判定目标 VI 损坏。".format(vi_path) if subject == "tool" else
+                       "VI broken（ExecState=eBad）；请在 LabVIEW 检查错误列表和依赖后重新发起")
         elif state in EXEC_RUNNING:
             details["classification"] = "busy"
             code, message = ExtractErrorCode.LV_BUSY, "VI 正在运行或被占用；本次不自动重试"

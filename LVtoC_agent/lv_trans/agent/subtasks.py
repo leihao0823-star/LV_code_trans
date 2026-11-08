@@ -480,6 +480,9 @@ class SubtaskCoordinator:
         digest_entries: List[tuple[int, str, str]] = []
         jobs = [job for job in jobs if tool_registry.analysis_state.accepts(job.vi_path)]
         if jobs:
+            from lv_trans.agent.contracts import AgentEvent
+
+            self._publish_event(AgentEvent('phase', data={'phase': 'analyze_subvi'}))
             tool_registry.analysis_state.begin(tuple(job.vi_path for job in jobs))
             def on_progress(stage: str, payload: Dict[str, Any]) -> None:
                 if stage == "page":

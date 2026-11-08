@@ -755,6 +755,66 @@ def test_registry_bridge_approval_relays_summary_and_result():
     assert orphan_request.approved is False
 
 
+@pytest.mark.parametrize("kind", ["file", "folder"])
+@pytest.mark.parametrize("outcome", ["approved", "denied", "canceled", "changed"])
+def test_registry_missing_path_waits_for_explicit_approval(tmp_path, kind, outcome):
+    from lv_trans.agent.config import EffectiveRunConfig
+    from lv_trans.workbench.approvals import ApprovalDecision, ApprovalKind, ApprovalService
+
+    target = tmp_path / ("target.vi" if kind == "file" else "source")
+    if kind == "file":
+        target.write_bytes(b"synthetic VI; no COM")
+    else:
+        target.mkdir()
+    registry = _registry_with_state(ConversationState(conversation_id="c1", revision=1))
+    approvals = ApprovalService(launch_session="test-launch")
+    ready = threading.Event()
+    requested, results, failures = [], [], []
+    def request(kind, tool, summary):
+        pending = approvals.create(conversation_id="c1", request_id="r1",
+            kind=ApprovalKind(kind), tool_name=tool, summary=summary)
+        requested.append(pending)
+        ready.set()
+        answer = approvals.wait(pending.approval_id)
+        return answer.decision is ApprovalDecision.approved
+    registry.attach_context(SimpleNamespace(context=SimpleNamespace(conversation_id="c1"),
+        run_configuration=EffectiveRunConfig(), request_approval=request, is_cancelled=lambda: False))
+    method = registry._validated_vi_path if kind == "file" else registry._validated_vi_folder
+    def execute():
+        try:
+            results.append(method(str(target)))
+        except Exception as error:
+            failures.append(error)
+    worker = threading.Thread(target=execute)
+    worker.start()
+    try:
+        assert ready.wait(3)
+        assert worker.is_alive() and results == []
+        assert requested[0].kind == "path"
+        assert str(target.resolve()) in requested[0].summary.values()
+        if outcome == "canceled":
+            approvals.release_all(reason="shutdown")
+        else:
+            if outcome == "changed":
+                target.unlink() if kind == "file" else target.rmdir()
+            approvals.decide(requested[0].approval_id,
+                ApprovalDecision.denied if outcome == "denied" else ApprovalDecision.approved,
+                launch_session="test-launch", conversation_id="c1", request_id="r1")
+        worker.join(3)
+        assert not worker.is_alive()
+        if outcome == "approved":
+            assert results == [target.resolve()] and failures == []
+            assert method(str(target)) == target.resolve() and len(requested) == 1
+        else:
+            assert results == [] and len(failures) == 1 and isinstance(failures[0], PermissionError)
+            assert _path_key(target) not in registry._approved_vi_paths
+            assert _path_key(target) not in registry._approved_vi_folders
+    finally:
+        approvals.release_all(reason="shutdown")
+        worker.join(3)
+        registry.close()
+
+
 # -- launcher --------------------------------------------------------------------
 
 

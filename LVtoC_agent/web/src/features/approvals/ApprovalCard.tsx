@@ -9,6 +9,7 @@ import { Check, X } from "lucide-react";
 import { api } from "../../transport/client";
 import { errorMessage } from "../../transport/errors";
 import { Button } from "../../components/Button";
+import { activityLabel } from "../../components/activityLabels";
 import type { ApprovalSnapshotDto } from "../../contracts/api";
 import type { JSX } from "react";
 
@@ -36,7 +37,7 @@ export function ApprovalCard({ approval }: ApprovalCardProps): JSX.Element {
     >
       <header className="wb-approval-head">
         <span className="wb-approval-kind">{approval.kind}</span>
-        <code className="wb-approval-tool">{approval.tool_name}</code>
+        <span className="wb-approval-tool">{activityLabel(approval.tool_name)}</span>
       </header>
       <dl className="wb-approval-summary">
         {Object.entries(approval.summary).map(([key, value]) => (

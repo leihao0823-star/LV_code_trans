@@ -99,3 +99,8 @@ class RequestFailureLedger:
     @property
     def session_healthy(self) -> bool:
         return self._session_failure is None
+
+    @property
+    def session_failure(self) -> dict | None:
+        """Return the actual invalidating diagnostic for a downstream report."""
+        return deepcopy(self._session_failure)

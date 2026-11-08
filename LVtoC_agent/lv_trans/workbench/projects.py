@@ -22,6 +22,25 @@ SELECTION_TTL_SECONDS = 300.0
 MAX_PENDING_SELECTIONS = 32
 
 
+def inherit_project_policy(connection, extras: dict, mode: str, folders):
+    """Read project authority without mutating it from a conversation."""
+    project_id = extras.get("workspace_project_id")
+    if not isinstance(project_id, str) or not project_id:
+        return mode, tuple(folders)
+    row = connection.execute("SELECT metadata_json FROM settings_metadata WHERE scope = ?",
+                             (PROJECT_SCOPE_PREFIX + project_id,)).fetchone()
+    if row is None:
+        raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "所属项目不存在")
+    source = json.loads(row[0])
+    mode = source.get("vi_permission_mode", "auto")
+    if mode not in {"ask", "auto", "full"}:
+        raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "项目 VI 权限模式无效")
+    check = PathValidator().check(source["canonical_path"], kind="folder")
+    if not check.ok or check.fingerprint != source["fingerprint"]:
+        raise WorkbenchError(WorkbenchErrorCode.grant_path_changed, "项目源文件夹已变化或不可用")
+    return mode, tuple(dict.fromkeys(tuple(folders) + (check.canonical,)))
+
+
 class WorkspaceProjects:
     def __init__(self, service: Any) -> None:
         self._service = service
@@ -82,7 +101,7 @@ class WorkspaceProjects:
             source = selection[0]
             self._check_source(source)
             project_id = new_id()
-            document = dict(source, name=name)
+            document = dict(source, name=name, vi_permission_mode="auto")
             def persist(connection):
                 connection.execute(
                     "INSERT INTO settings_metadata (scope, revision, metadata_json, updated_at)"

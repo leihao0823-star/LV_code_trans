@@ -20,6 +20,7 @@ import { composerController, useComposerStore } from "../composer/ComposerContro
 import { MessageActions } from "./MessageActions";
 import { MessageQuote, messageText, quoteFromMessage, readMessageQuote } from "./MessageQuote";
 import { Button } from "../../components/Button";
+import { activityLabel, activityPhase } from "../../components/activityLabels";
 import { api } from "../../transport/client";
 import type { ApprovalSnapshotDto, MessageRecordDto } from "../../contracts/api";
 import { useRunsStore, type RunTail, type ToolEntry } from "../../stores/runs";
@@ -85,16 +86,7 @@ export function Transcript({
     }
   }, [messages.isPending, savedView]);
 
-  const contentSignature = String(
-    history.map((m) => m.ordinal).join(","),
-  ).concat(
-    "|",
-    tail?.projection.text.length.toString() ?? "0",
-    "|",
-    tail?.projection.tools.length.toString() ?? "0",
-    "|",
-    tail?.projection.terminal ? "t" : "f",
-  );
+  const contentSignature = `${history.map((m) => m.ordinal).join(",")}|${activeRequestId ?? ""}|${tail?.projection.last_sequence ?? 0}`;
 
   // “有新内容”由已读签名差值派生：粘附时在渲染期追平（React 官方的
   // props/state 调整模式），不在 effect 里同步 setState。
@@ -133,11 +125,8 @@ export function Transcript({
     setPinned(false);
     void messages.fetchNextPage();
   };
-  const prevSignatureRef = useRef(contentSignature);
   useEffect(() => {
-    const grew = contentSignature.length >= prevSignatureRef.current.length;
-    prevSignatureRef.current = contentSignature;
-    if (!grew || !pinned) {
+    if (!pinned) {
       return;
     }
     const el = containerRef.current;
@@ -213,6 +202,7 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
   const text = messageText(message);
   const sourceQuote = quoteFromMessage(message);
   const savedQuote = readMessageQuote(message.payload["quoted_message"]);
+  const progress = message.payload["progress"];
   return (
     <article className="wb-message" data-role={message.role} data-kind={message.kind}>
       <header className="wb-message-role">{isUser ? "你" : "助手"}
@@ -220,6 +210,9 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
       </header>
       <div className="wb-message-body">
         {savedQuote && <MessageQuote quote={savedQuote} />}
+        {!isUser && Array.isArray(progress) && <ProgressNotes notes={
+          progress.filter((item): item is string => typeof item === "string")
+        } />}
         <MarkdownMessage text={text} />
       </div>
       {(message.role === "user" || message.role === "assistant") && <MessageActions text={text}
@@ -227,6 +220,15 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
     </article>
   );
 });
+
+function ProgressNotes({ notes }: { notes: string[] }): JSX.Element | null {
+  if (notes.length === 0) return null;
+  return (
+    <ol className="wb-progress-notes" aria-label="阶段性结果">
+      {notes.map((note, index) => <li key={index}>{note}</li>)}
+    </ol>
+  );
+}
 
 export function ActiveTail({
   tail,
@@ -252,6 +254,7 @@ export function ActiveTail({
           <div className="wb-reasoning-body">{projection.reasoning}</div>
         </details>
       )}
+      <ProgressNotes notes={projection.progress ?? []} />
       {projection.tools.filter((tool) => tool.status !== "completed" || tool.ok !== true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
       {projection.tools.some((tool) => tool.status === "completed" && tool.ok === true) && <details className="wb-completed-activity">
         <summary>已完成活动 · {projection.tools.filter((tool) => tool.status === "completed" && tool.ok === true).length}</summary>
@@ -279,6 +282,7 @@ export function ActiveTail({
 }
 
 export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
+  const activity = currentToolActivity(tool);
   const incomplete = tool.status === "completed" && tool.ok !== true;
   const icon = incomplete ? <AlertTriangle size={14} aria-hidden /> :
     tool.status === "completed" ? (
@@ -291,17 +295,32 @@ export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
   return (
     <div className="wb-tool-row" data-status={incomplete ? "degraded" : tool.status}>
       {icon}
-      <code>{tool.tool_name}</code>
-      <span className="wb-hint">
-        {tool.status === "progress"
-          ? (tool.phase ?? "进行中")
-          : incomplete ? (tool.phase || "未完整完成 / 未验证") : statusLabel(tool.status)}
-      </span>
+      <span>{activity ?? activityLabel(tool.tool_name)}</span>
+      {activity === undefined && <span className="wb-hint">
+        {incomplete ? (tool.phase === "canceled" ? "已取消" : "未完整完成 / 未验证") : statusLabel(tool.status)}
+      </span>}
       {tool.status === "failed" && tool.error !== undefined && (
         <span className="wb-error-text">{tool.error}</span>
       )}
     </div>
   );
+}
+
+function currentToolActivity(tool: ToolEntry): string | undefined {
+  if (tool.status === "progress" && tool.phase) return activityPhase(tool.phase);
+  if (tool.status === "started" || tool.status === "progress") return activityLabel(tool.tool_name, true);
+  return undefined;
+}
+
+function activeToolActivity(tail: RunTail): string | undefined {
+  const { phase, tools } = tail.projection;
+  for (let index = tools.length - 1; index >= 0; index -= 1) {
+    const tool = tools[index];
+    if (!tool || (tool.tool_name === "subvi_agent_analysis" && phase !== "analyze_subvi")) continue;
+    const activity = currentToolActivity(tool);
+    if (activity) return activity;
+  }
+  return undefined;
 }
 
 function statusLabel(status: ToolEntry["status"]): string {
@@ -339,10 +358,13 @@ function RunStatusRow({ tail }: { tail: RunTail }): JSX.Element | null {
     return null;
   }
   const awaiting = projection.status === "awaiting_approval";
+  if (!awaiting && projection.status !== "canceling" && !projection.cancel_requested && activeToolActivity(tail)) return null;
   return (
     <p className="wb-run-status" data-status={projection.status}>
       <span className="wb-spinner" aria-hidden />
-      {awaiting ? "等待审批" : (projection.phase || phaseLabel(projection.status))}
+      {awaiting ? "等待审批" : projection.status === "canceling" ? phaseLabel(projection.status)
+        : projection.text !== "" && projection.phase === "responding" ? "正在输出回复…"
+        : projection.phase ? activityPhase(projection.phase) : phaseLabel(projection.status)}
       {projection.cancel_requested ? "（正在取消…）" : ""}
     </p>
   );
@@ -378,8 +400,11 @@ function useLiveAnnouncement(tail: RunTail | undefined): string {
     if (projection.pending_approval !== null) {
       return "等待审批决定";
     }
+    if (projection.cancel_requested || projection.status === "canceling") return "正在取消";
+    const toolActivity = activeToolActivity(tail);
+    if (toolActivity) return toolActivity;
     if (projection.phase !== "") {
-      return `阶段：${projection.phase}`;
+      return activityPhase(projection.phase);
     }
     return "";
   }, [tail]);

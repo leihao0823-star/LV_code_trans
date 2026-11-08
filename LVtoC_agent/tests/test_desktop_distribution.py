@@ -259,6 +259,66 @@ def test_desktop_bundle_receipt_requires_exe_and_packaged_resources(tmp_path, la
     assert receipt["executable"] == "dist/LVAgent/LVAgent.exe"
     assert receipt["executable_sha256"] == hashlib.sha256(b"fixture exe").hexdigest()
     assert receipt["resources"] == list(module["REQUIRED_BUNDLE_FILES"])
+    assert receipt["user_data_embedded"] is False
+    for name in ("workbench.db", "conversations.json", "settings.json", "secrets.json", "workbench-chat-test.bin"):
+        private = data_root / name
+        private.write_bytes(b'private fixture')
+        with pytest.raises(ValueError, match="user data must not be embedded"):
+            module["verify_bundle"](output)
+        private.unlink()
+
+
+def test_launcher_failure_protocol_never_forwards_exception_details():
+    public, stderr = [], io.StringIO()
+    launcher = launcher_mod.WorkbenchLauncher(stderr=stderr, failure_reporter=public.append)
+    launcher._fail('private-key-and-provider-body', public_message='退出时未能释放后台组件。')
+    assert public == ['退出时未能释放后台组件。']
+    assert 'private-key-and-provider-body' in stderr.getvalue()
+    launcher._failure_reporter = lambda message: (_ for _ in ()).throw(RuntimeError('report failed'))
+    launcher._fail('original failure')  # Reporting cannot replace the original exit.
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is required for the Electron host contract")
+def test_electron_distinguishes_startup_running_and_shutdown_failure(tmp_path):
+    program = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const { EventEmitter } = require('node:events'), path = require('node:path');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+async function check(started, closing, title) {
+  const app = new EventEmitter(), child = new EventEmitter(), errors = [];
+  Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
+    getPath: () => '/isolated', isPackaged: true, quit() {} });
+  child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {}; child.exitCode = null;
+  child.exitCode = null;
+  child.stderr = { resume() {} }; child.stdin = { write(value) { assert.equal(value, 'SHUTDOWN\n'); } };
+  let window;
+  class Window extends EventEmitter {
+    constructor() { super(); window = this; this.webContents = new EventEmitter(); this.webContents.setWindowOpenHandler = () => {}; }
+    loadURL() { return Promise.resolve(); } isDestroyed() { return false; } destroy() {}
+  }
+  const dependencies = { electron: { app, BrowserWindow: Window, Menu: { setApplicationMenu() {} },
+    session: { fromPartition() { return { setPermissionRequestHandler() {} }; } },
+    dialog: { showErrorBox(title, message) { errors.push([title, message]); } } },
+    'node:child_process': { spawn: () => child }, 'node:fs': { mkdirSync() {} }, 'node:path': path };
+  vm.runInNewContext(source, { require: (name) => dependencies[name], process: { env: {}, resourcesPath: '/resources' },
+    __dirname: '/app', URL });
+  await Promise.resolve();
+  if (started) child.stdout.emit('data', 'LVAGENT_READY http://127.0.0.1:8312/#bootstrap=synthetic_nonce\n');
+  if (closing) window.emit('close', { preventDefault() {} });
+  child.stdout.emit('data', 'LVAGENT_FAILURE '+JSON.stringify({message:'Safe cleanup failure'})+'\n');
+  child.stdout.emit('data', 'LVAGENT_FAILURE {invalid}\n');
+  child.emit('exit', 2);
+  assert.deepEqual(errors, [[title, 'Safe cleanup failure\n退出码：2']]);
+}
+(async () => {
+  await check(false, false, 'LV Agent 启动失败');
+  await check(true, false, 'LV Agent 运行中断');
+  await check(true, true, 'LV Agent 退出未完成');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    result = subprocess.run([shutil.which("node"), "-e", program,
+        str(Path(__file__).resolve().parents[1] / "desktop/main.cjs")], capture_output=True, text=True, encoding="utf-8", timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("failure", [OSError("database unavailable"), ValueError("invalid schema")])

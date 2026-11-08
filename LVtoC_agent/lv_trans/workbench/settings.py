@@ -228,10 +228,16 @@ class SettingsService:
                             " WHERE scope IN ('chat', 'agent')")}
             policy = connection.execute(
                 "SELECT s.agent_mode, s.vi_permission_mode, s.approved_vi_paths_json,"
-                " s.approved_vi_folders_json, c.revision FROM conversation_state s"
+                " s.approved_vi_folders_json, c.revision, s.legacy_extras_json FROM conversation_state s"
                 " JOIN conversations c ON c.id = s.conversation_id"
                 " WHERE c.id = ? AND c.deleted_at IS NULL", (conversation_id,)
             ).fetchone()
+            if policy is not None:
+                from .projects import inherit_project_policy
+                policy = list(policy)
+                mode, folders = inherit_project_policy(connection, json.loads(policy[5]), policy[1], json.loads(policy[3]))
+                policy[1], policy[3] = mode, json.dumps(folders, ensure_ascii=False)
+                policy = policy[:5]
             return settings, policy
 
         rows, policy = self._store.transaction(read)

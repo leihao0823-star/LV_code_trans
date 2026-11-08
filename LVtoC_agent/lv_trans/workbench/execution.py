@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from lv_trans.contracts.budgets import default_finite_budget_profile
+from ..agent.runtime import RuntimeCore
 from .approvals import ApprovalDecision, ApprovalKind, ApprovalService
 from .conversations import ConversationRepository
 from .errors import WorkbenchError, WorkbenchErrorCode
@@ -148,6 +149,8 @@ class _ActiveRun:
     execution: ToolExecutionContext
     future: Any = None
     tool_call_ids: Dict[str, str] = field(default_factory=dict)
+    tool_progress_phases: Dict[str, str] = field(default_factory=dict)
+    progress_notes: List[str] = field(default_factory=list)
     tool_result_statuses: Dict[str, str] = field(default_factory=dict)
     artifact_keys: Dict[Tuple[Any, ...], str] = field(default_factory=dict)
     dropped_events: int = 0
@@ -176,39 +179,59 @@ class _StreamBuffers:
         self._pending_text = ""
         self._pending_reasoning = ""
         self._last_flush = monotonic()
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
 
     def add_text(self, chunk: str) -> None:
-        self.text += chunk
-        self._pending_text += chunk
+        with self._lock:
+            self.text += chunk
+            self._pending_text += chunk
+            self._schedule_flush()
 
     def add_reasoning(self, chunk: str) -> None:
-        self.reasoning += chunk
-        self._pending_reasoning += chunk
+        with self._lock:
+            self.reasoning += chunk
+            self._pending_reasoning += chunk
+            self._schedule_flush()
 
-    def tick(self) -> None:
+    def _schedule_flush(self) -> None:
+        if not (self._pending_text or self._pending_reasoning):
+            return
         now = self._monotonic()
-        if self._policy.should_flush(self._pending_text, self._last_flush, now):
-            self._flush_text()
-        if self._policy.should_flush(self._pending_reasoning, self._last_flush, now):
-            self._flush_reasoning()
-        if not self._pending_text and not self._pending_reasoning:
-            self._last_flush = now
+        if (self._policy.should_flush(self._pending_text, self._last_flush, now)
+                or self._policy.should_flush(self._pending_reasoning, self._last_flush, now)):
+            self._flush_pending()
+        elif self._timer is None:
+            remaining = self._policy.max_interval_seconds - (now - self._last_flush)
+            self._timer = threading.Timer(remaining, self._flush_when_due)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _flush_when_due(self) -> None:
+        with self._lock:
+            if self._timer is threading.current_thread():
+                try:
+                    self._flush_pending()
+                except Exception:
+                    # Keep the batch for the worker's next write or final flush.
+                    pass
 
     def finish(self) -> None:
-        self._flush_text()
-        self._flush_reasoning()
+        with self._lock:
+            self._flush_pending()
 
-    def _flush_text(self) -> None:
+    def _flush_pending(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        events = []
         if self._pending_text:
-            self._append([(EventType.assistant_delta, {"text": self._pending_text})])
-            self._pending_text = ""
-            self._last_flush = self._monotonic()
-
-    def _flush_reasoning(self) -> None:
+            events.append((EventType.assistant_delta, {"text": self._pending_text}))
         if self._pending_reasoning:
-            self._append(
-                [(EventType.assistant_reasoning_delta, {"text": self._pending_reasoning})]
-            )
+            events.append((EventType.assistant_reasoning_delta, {"text": self._pending_reasoning}))
+        if events:
+            self._append(events)
+            self._pending_text = ""
             self._pending_reasoning = ""
             self._last_flush = self._monotonic()
 
@@ -483,6 +506,9 @@ class ExecutionEngine:
                 self._finish_canceled(handle, buffers)
                 return
             self._append_status(handle, RunStatus.running, quiet=True)
+            phase_observer = {}
+            if isinstance(handle.execution.client, RuntimeCore):
+                phase_observer["on_event"] = lambda event: self._on_agent_event(handle, event)
             stream = handle.execution.client.agent_stream(
                 messages,
                 handle.execution.stop_event,
@@ -492,6 +518,7 @@ class ExecutionEngine:
                 ),
                 on_reasoning=(buffers.add_reasoning if publication is None else
                               lambda value: publication.retain_model_output('reasoning', value)),
+                **phase_observer,
             )
             if publication is not None:
                 stream = publication.model_stream(stream, owner=handle.execution.client)
@@ -503,7 +530,6 @@ class ExecutionEngine:
                         buffers.add_text(str(chunk))
                     else:
                         publication.retain_model_output('text', str(chunk))
-                    buffers.tick()
             finally:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -625,6 +651,20 @@ class ExecutionEngine:
             except Exception:
                 pass
 
+    def _on_agent_event(self, handle: _ActiveRun, event) -> None:
+        if event.kind != "phase":
+            return
+        phase = event.data.get("phase")
+        if phase not in ("planning", "reuse_vi", "analyze_subvi", "analyzing", "responding"):
+            return
+        with self._lock:
+            if (self._handles.get(handle.request_id) is not handle
+                    or handle.execution.stop_event.is_set()):
+                return
+            record = self._runs.get_run(handle.request_id)
+            if record is not None and record.status == RunStatus.running.value and record.phase != phase:
+                self._append(handle, [(EventType.run_status, {"status": record.status, "phase": phase})])
+
     def _on_tool_event(
         self,
         handle: _ActiveRun,
@@ -632,7 +672,7 @@ class ExecutionEngine:
         name: str,
         value: Any,
     ) -> None:
-        """client 工具回调 → 事件；value 是内存对象，绝不落库（§3 规则 5）。"""
+        """只发布白名单阶段及按读取事实构造的简短说明。"""
 
         phase = str(phase)
         name = str(name)
@@ -652,23 +692,37 @@ class ExecutionEngine:
         if not tool_call_id:
             return  # 无 start 的迟到回调，直接丢弃
         if phase == "progress":
-            phase_text = ""
-            if isinstance(value, dict):
-                candidate = value.get("phase", value.get("stage"))
-                if candidate in ("run", "extract", "parse", "generate", "parsing"):
-                    phase_text = candidate
-            self._append(
-                handle,
-                [(
-                    EventType.tool_progress,
-                    {"tool_call_id": tool_call_id, "phase": phase_text},
-                )],
-            )
+            phase_text = value.get("phase", value.get("stage")) if isinstance(value, dict) else None
+            if name == "inspect_vi" and phase_text in ("extract", "root_read", "tree_ready", "tree_blocked"):
+                path = value.get("vi_path")
+                current, total = value.get("current"), value.get("total")
+                if isinstance(path, str) and type(current) is int and type(total) is int:
+                    notes = {
+                        "extract": "正在读取 VI {}".format(path),
+                        "root_read": "已读取 {} 的框图，共 {:,} 个伪代码字符。".format(path, current),
+                        "tree_ready": "调用树已整理，{} 个 VI 有可用分析，共发现 {} 个 VI。".format(current, total),
+                        "tree_blocked": "LabVIEW 弹窗阻断了子 VI 读取：{}".format(path),
+                    }
+                    self._publish_progress_note(handle, notes[phase_text])
+                if phase_text != "extract":
+                    return
+            if phase_text not in ("run", "extract", "parse", "generate", "parsing",
+                                  "recursive", "read_subvi", "parse_tree"):
+                phase_text = ""
+            with self._lock:
+                if (handle.tool_call_ids.get(name) == tool_call_id
+                        and handle.tool_progress_phases.get(tool_call_id) != phase_text
+                        and not handle.execution.stop_event.is_set()):
+                    self._append(handle, [(EventType.tool_progress, {
+                        "tool_call_id": tool_call_id, "phase": phase_text,
+                    })])
+                    handle.tool_progress_phases[tool_call_id] = phase_text
             return
         if phase != "done":
             return
         # Consume once: duplicate/unknown phase callbacks cannot complete twice.
         handle.tool_call_ids.pop(name, None)
+        handle.tool_progress_phases.pop(tool_call_id, None)
         sink_status = handle.tool_result_statuses.pop(name, None)
         status = sink_status or normalize_tool_status(name, value)
         if handle.execution.publication_service is not None:
@@ -689,6 +743,18 @@ class ExecutionEngine:
                 "tool_call_id": tool_call_id, "ok": status == "succeeded",
             }))
             self._append(handle, events)
+
+    def _publish_progress_note(self, handle: _ActiveRun, note: str) -> None:
+        with self._lock:
+            if (self._handles.get(handle.request_id) is not handle
+                    or handle.execution.stop_event.is_set()
+                    or len(handle.progress_notes) >= 32):
+                return
+            note = note[:2048]
+            if note in handle.progress_notes:
+                return
+            self._append(handle, [(EventType.assistant_progress, {"text": note})])
+            handle.progress_notes.append(note)
 
     def _publish_tool_result(self, handle: _ActiveRun, result: TrustedToolResult) -> None:
         """Registry-only sink. Register first, then commit/publish IDs before terminal.
@@ -863,7 +929,7 @@ class ExecutionEngine:
             except WorkbenchError:
                 pass
         try:
-            if buffers.text:
+            if buffers.text or handle.progress_notes:
                 self._append_assistant_message(handle, buffers, "canceled")
         except WorkbenchError:
             pass
@@ -874,7 +940,7 @@ class ExecutionEngine:
         self, handle: _ActiveRun, buffers: _StreamBuffers, error_text: str
     ) -> None:
         try:
-            if buffers.text or buffers.reasoning:
+            if buffers.text or buffers.reasoning or handle.progress_notes:
                 self._append_assistant_message(handle, buffers, "failed", error_text)
         except WorkbenchError:
             pass
@@ -890,6 +956,8 @@ class ExecutionEngine:
     ) -> None:
         publication = handle.execution.publication_service
         body: Dict[str, Any] = {"content": buffers.text, "status": status}
+        if handle.progress_notes:
+            body["progress"] = list(handle.progress_notes)
         if publication is not None:
             body['content'] = publication.summary_text()
             body['delivery'] = publication.report()

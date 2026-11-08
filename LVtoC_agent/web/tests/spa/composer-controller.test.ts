@@ -314,6 +314,19 @@ describe("submission/run ownership and grant safety", () => {
     expect(entry().attachments).toEqual([]);
     expect(entry("b").attachments).toEqual([]);
   });
+  it("attachment mismatch preserves the exact draft and unconsumed grants without replay", async () => {
+    client.createRun.mockRejectedValueOnce(new ApiError(409, { code: "attachment_path_mismatch",
+      message: "正文目标不在附件中", retryable: false, request_id: null }));
+    const token = controller.mount("a");
+    await controller.pick("a", token, "folder");
+    controller.edit("a", "D:\\source\\demo.vi，解析这个VI");
+    await controller.submit("a", vi.fn());
+    expect(entry().submission?.attachmentMismatch).toBe(true);
+    expect(entry().text).toBe("D:\\source\\demo.vi，解析这个VI");
+    expect(entry().attachments.map((chip) => chip.grant_id)).toEqual(["grant"]);
+    expect(client.createRun).toHaveBeenCalledTimes(1);
+    expect(client.findRunByIdempotency).not.toHaveBeenCalled();
+  });
   it.each(["delete", "reset"] as const)("late PATCH, picker and POST cannot resurrect entry after %s", async (operation) => {
     const draft = deferred<{ revision: number; saved: boolean }>();
     const picker = deferred<{ grant_id: string; display_name: string; kind: string }>();

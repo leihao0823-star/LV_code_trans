@@ -462,8 +462,6 @@ class ComExtractionBroker(ResourceOwner):
                 if not request.future.done():
                     request.future.set_exception(CancelledError())
             else:
-                if not request.future.done():
-                    request.future.set_result(value)
                 with self._lock:
                     self._completed += 1
         except BaseException as exc:
@@ -480,6 +478,11 @@ class ComExtractionBroker(ResourceOwner):
                         pass
                 self._active = max(0, self._active - 1)
                 self._active_cancel_event = None
+        if not request.future.done():
+            if _event_is_set(request.cancel_event):
+                request.future.set_exception(CancelledError())
+            else:
+                request.future.set_result(value)
 
     def __enter__(self) -> "ComExtractionBroker":
         return self.start()

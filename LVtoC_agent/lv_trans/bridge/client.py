@@ -16,6 +16,7 @@ from .readiness import EXEC_BAD, EXEC_IDLE, EXEC_RUNNING, read_vi_readiness
 from ..common.polymorphic import instance_names, resolve_names_to_paths
 from . import com_binding, labview_bitness
 from .config import OUTPUT_TERMINALS, OUTPUT_TERMINALS_LEGACY, TOOL_VIS
+from .modal_observer import observe_labview_blocker
 
 
 _LOG = logging.getLogger(__name__)
@@ -577,20 +578,28 @@ class ViAdvisorClient(ResourceOwner):
 
     def __init__(self, tools_root: Path | None = None, *, allow_process_restart: bool = False,
                  readiness_timeout_seconds: float = 10.0,
-                 expected_executable: Path | None = None, allow_com_activation: bool = False):
+                 expected_executable: Path | None = None, allow_com_activation: bool = False,
+                 pinned_application: bool = False):
         if type(allow_com_activation) is not bool:
             raise TypeError("allow_com_activation must be an explicit bool")
         if allow_com_activation and expected_executable is None:
             raise ValueError("Explicit COM activation requires expected_executable")
+        if type(pinned_application) is not bool or (pinned_application and not allow_com_activation):
+            raise ValueError("Pinned application requires explicit COM activation")
+        self._pinned_application = pinned_application
         # Kept for caller compatibility, not authority to activate/kill a server.
         self.allow_process_restart = bool(allow_process_restart)
         self._expected_executable = expected_executable
         self._sta_session = com_binding.StaSession(
-            bind=lambda **kwargs: (com_binding.activate_application if allow_com_activation
+            bind=lambda **kwargs: (com_binding.activate_pinned_application if pinned_application else
+                                  com_binding.activate_application if allow_com_activation
                                   else com_binding.attach_existing_application)(
                 expected_executable=self._expected_executable, **kwargs),
             cancel_error=OperationCanceledError, generic_error=ViAdvisorError,
-            binding_mode=com_binding.ACTIVATION_MODE if allow_com_activation else com_binding.BINDING_MODE,
+            observe_blocker=(lambda: observe_labview_blocker(self._expected_executable))
+            if self._expected_executable is not None else None,
+            binding_mode=(com_binding.PINNED_ACTIVATION_MODE if pinned_application else
+                          com_binding.ACTIVATION_MODE if allow_com_activation else com_binding.BINDING_MODE),
         )
         self.readiness_timeout_seconds = readiness_timeout_seconds
         self._lv: Any | None = None
@@ -789,18 +798,63 @@ class ViAdvisorClient(ResourceOwner):
         if not tool_path.exists():
             raise ViAdvisorError(f"Tool VI not found: {tool_path}")
         timeout = com_binding.positive_timeout(_com_timeout_seconds() if timeout_seconds is None else timeout_seconds)
+        target_path = str(inputs.get("vi_path", ""))
 
         def operation(lv, attempt):
             def stage(name):
                 attempt.set_stage(name, self._readiness_timeout() if name in
-                                  {"target_readiness", "target_recheck", "tool_readiness"} else None)
+                                  {"project_context", "target_readiness", "target_recheck",
+                                   "tool_readiness", "tool_recheck"} else None)
+            if self._pinned_application and target_path:
+                stage("project_context")
+                lv = self._advisor_application(lv, target_path, attempt.checkpoint)
             return self._invoke_tool_body(tool_name, tool_path, inputs, output_terminal,
                                           lv=lv, run_timeout_seconds=timeout,
                                           stage=stage, checkpoint=attempt.checkpoint,
                                           cancel_event=attempt.cancel_event)
 
         return self._call_session(operation, timeout + 2.0, label=f"LabVIEW COM {tool_name}",
-                                  vi_path=str(inputs.get("vi_path", "")))
+                                  vi_path=target_path)
+
+    @staticmethod
+    def _advisor_application(lv: Any, target_path: str, checkpoint) -> Any:
+        """Prefer the already open local project that contains this exact VI."""
+        target = Path(target_path)
+        matching_project = None
+        try:
+            for raw_project in lv.AllProjects or ():
+                checkpoint()
+                project = _wrap_existing_vi(raw_project)
+                project_path = Path(project.Path)
+                if not project_path.is_absolute() or project_path.parent not in target.parents:
+                    continue
+                computer = _wrap_existing_vi(project.MyComputer)
+                computer._FlagAsMethod("GetAllDescendents")
+                items = computer.GetAllDescendents("VI", False, True, True) or ()
+                for raw_item in items:
+                    checkpoint()
+                    item = _wrap_existing_vi(raw_item)
+                    if Path(item.Path) != target:
+                        continue
+                    if matching_project is not None:
+                        return lv  # Both projects contain the target. Keep the original context.
+                    matching_project = project
+                    break
+            if matching_project is not None:
+                checkpoint()
+                application = _wrap_existing_vi(matching_project.Application)
+                checkpoint()
+                if application is not None:
+                    return application
+        except (ExtractError, OperationCanceledError):
+            raise
+        except Exception as exc:  # Project metadata is optional on older VI Server configurations.
+            checkpoint()
+            if _is_com_disconnect_error(exc):
+                raise
+            _LOG.debug("Advisor project context unavailable for %s: %s", target_path, exc)
+        checkpoint()
+        return lv
 
     @staticmethod
     def _require_vi_idle(vi: Any, vi_path: str, stage: str, checkpoint=None) -> None:
@@ -822,6 +876,52 @@ class ViAdvisorClient(ResourceOwner):
                 stage=stage,
             )
 
+    def _require_tool_idle(self, vi: Any, vi_path: str, checkpoint=None) -> None:
+        """Allow a newly opened Advisor a bounded loading/compile settle window.
+
+        Only metadata is polled. A persistent bad state still refuses Run;
+        target readiness, busy/unknown states and completion remain strict.
+        """
+        check = checkpoint or (lambda: None)
+        deadline = time.monotonic() + min(2.0, self._readiness_timeout() / 2)
+        probes = 0
+        while True:
+            probes += 1
+            try:
+                self._require_vi_idle(vi, vi_path, "tool_readiness", check)
+                return
+            except ExtractError as error:
+                if error.code != ExtractErrorCode.LV_BROKEN:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    error.details.update(readiness_probes=probes, loading_settle_exhausted=True)
+                    raise
+                check()
+                time.sleep(min(0.05, remaining))
+                check()
+
+    @staticmethod
+    def _require_reference_path(vi: Any, requested: str, stage: str, checkpoint=None) -> None:
+        check = checkpoint or (lambda: None)
+        actual = None
+        try:
+            check()
+            actual = vi.Path
+            check()
+            if not isinstance(actual, str) or not Path(actual).is_absolute():
+                raise ValueError("VI reference Path is not an absolute string")
+            if Path(actual).resolve() != Path(requested).resolve():
+                raise ValueError("VI reference points to a different file")
+        except Exception as exc:
+            if getattr(exc, "session_valid", True) is False:
+                raise
+            raise ExtractError(ExtractErrorCode.COM_BINDING_MISMATCH,
+                "LabVIEW 返回的 VI 实际路径与请求不一致或无法核验；不读取同名副本：{}".format(requested),
+                vi_path=requested, details={"stage": stage, "requested_path": requested,
+                    "actual_path": actual if isinstance(actual, str) else None,
+                    "property_error": str(exc)[:1000]}) from exc
+
     def _invoke_tool_body(
         self,
         tool_name: str,
@@ -842,7 +942,7 @@ class ViAdvisorClient(ResourceOwner):
             if stage:
                 stage("target_readiness")
             try:
-                raw_target = lv.GetVIReference(target_path)
+                raw_target = lv.GetVIReference(target_path, "", False, 0x20)
                 if checkpoint:
                     checkpoint()
                 target = _wrap_existing_vi(raw_target)
@@ -851,13 +951,15 @@ class ViAdvisorClient(ResourceOwner):
                                    details={"stage": "target_readiness", "property_error": str(exc)[:2000]}) from exc
             if checkpoint:
                 checkpoint()
+            if self._pinned_application:
+                self._require_reference_path(target, target_path, "target_reference_identity", checkpoint)
             self._require_vi_idle(target, target_path, "target_readiness", checkpoint)
             if checkpoint:
                 checkpoint()
         if stage:
             stage("get_vi_reference")
         try:
-            raw_vi = lv.GetVIReference(str(tool_path))
+            raw_vi = lv.GetVIReference(str(tool_path), "", False, 0x20)
         except Exception as exc:
             msg = str(exc)
             if "0x408" in msg or "access denied" in msg.lower():
@@ -871,6 +973,12 @@ class ViAdvisorClient(ResourceOwner):
         if checkpoint:
             checkpoint()
         vi = _wrap_existing_vi(raw_vi)
+        if self._pinned_application:
+            self._require_reference_path(vi, str(tool_path), "tool_reference_identity", checkpoint)
+        if stage:
+            stage("tool_readiness")
+        # An earlier tool can still be resetting after its UI prompt goes away.
+        self._require_tool_idle(vi, str(tool_path), checkpoint)
 
         for method in ("Run", "GetControlValue", "SetControlValue", "Abort"):
             if checkpoint:
@@ -892,13 +1000,25 @@ class ViAdvisorClient(ResourceOwner):
             if checkpoint:
                 checkpoint()
         if stage:
-            stage("tool_readiness")
-        self._require_vi_idle(vi, str(tool_path), "tool_readiness", checkpoint)
+            stage("tool_recheck")
+        self._require_vi_idle(vi, str(tool_path), "tool_recheck", checkpoint)
         if checkpoint:
             checkpoint()
         if stage:
             stage("run")
-        try:
+        if tool_name == "get_labview_vi_content":
+            # This Advisor completes with synchronous ActiveX Run. Keep the
+            # blocking call on its owner STA; caller deadlines/cancellation
+            # still retain pending ownership until COM actually returns.
+            if _cancel_requested(cancel_event):
+                raise OperationCanceledError()
+            if checkpoint:
+                checkpoint()
+            vi.Run(False)
+            if checkpoint:
+                checkpoint()
+            self._require_vi_idle(vi, str(tool_path), "tool_completion", checkpoint)
+        else:
             run_vi_async_with_polling(
                 vi,
                 run_timeout_seconds,
@@ -908,45 +1028,43 @@ class ViAdvisorClient(ResourceOwner):
                 vi_path=str(tool_path),
             )
 
-            candidates: list[str] = []
-            if output_terminal:
-                candidates.append(output_terminal)
-            candidates.append(OUTPUT_TERMINALS[tool_name])
-            legacy = OUTPUT_TERMINALS_LEGACY.get(tool_name)
-            if legacy:
-                candidates.append(legacy)
-            candidates.append("result")
+        candidates: list[str] = []
+        if output_terminal:
+            candidates.append(output_terminal)
+        candidates.append(OUTPUT_TERMINALS[tool_name])
+        legacy = OUTPUT_TERMINALS_LEGACY.get(tool_name)
+        if legacy:
+            candidates.append(legacy)
+        candidates.append("result")
 
-            seen: set[str] = set()
-            if stage:
-                stage("read_outputs")
-            for out_name in candidates:
-                if out_name in seen:
-                    continue
-                seen.add(out_name)
-                if checkpoint:
-                    checkpoint()
-                try:
-                    value = vi.GetControlValue(out_name)
-                except Exception:
-                    continue
-                if checkpoint:
-                    checkpoint()
-                if value not in (None, ""):
-                    return value
-            for out_name in seen:
-                if checkpoint:
-                    checkpoint()
-                try:
-                    value = vi.GetControlValue(out_name)
-                except Exception:
-                    continue
-                if checkpoint:
-                    checkpoint()
+        seen: set[str] = set()
+        if stage:
+            stage("read_outputs")
+        for out_name in candidates:
+            if out_name in seen:
+                continue
+            seen.add(out_name)
+            if checkpoint:
+                checkpoint()
+            try:
+                value = vi.GetControlValue(out_name)
+            except Exception:
+                continue
+            if checkpoint:
+                checkpoint()
+            if value not in (None, ""):
                 return value
-            return ""
-        finally:
-            _close_vi_front_panel(vi, checkpoint=checkpoint)
+        for out_name in seen:
+            if checkpoint:
+                checkpoint()
+            try:
+                value = vi.GetControlValue(out_name)
+            except Exception:
+                continue
+            if checkpoint:
+                checkpoint()
+            return value
+        return ""
 
     def run_vi(
         self,
@@ -1017,6 +1135,8 @@ class ViAdvisorClient(ResourceOwner):
         if checkpoint:
             checkpoint()
         vi = _wrap_existing_vi(raw_vi)
+        if self._pinned_application:
+            self._require_reference_path(vi, str(vi_path), "target_reference_identity", checkpoint)
         for method in ("Run", "GetControlValue", "SetControlValue", "Abort"):
             if checkpoint:
                 checkpoint()
@@ -1067,8 +1187,8 @@ class ViAdvisorClient(ResourceOwner):
     def probe_vi_type(self, vi_path: str | Path) -> tuple[int, list[str]]:
         """Return ``(VIType, callee names)`` for a target VI.
 
-        Metadata only: ``GetVIReference`` plus two property reads on the Main
-        instance, so it needs neither the isolated project nor a VI run.  For a
+        Metadata only: ``GetVIReference`` plus two property reads. The pinned
+        client uses the same project selection as Advisor extraction. For a
         polymorphic VI ``Callees`` is exactly its instance list.  Names come back
         library-qualified (``FileFormat.lvlib:Foo.vi``); ``GetVIReference`` only
         accepts paths, so mapping them to files is the caller's job.
@@ -1077,10 +1197,16 @@ class ViAdvisorClient(ResourceOwner):
         vi_path = str(Path(vi_path).resolve())
 
         def operation(lv, attempt):
+            if self._pinned_application:
+                attempt.set_stage("project_context", self._readiness_timeout())
+                lv = self._advisor_application(lv, vi_path, attempt.checkpoint)
             attempt.set_stage("vi_type_probe")
-            raw = lv.GetVIReference(vi_path)
+            raw = (lv.GetVIReference(vi_path, "", False, 0x20) if self._pinned_application
+                   else lv.GetVIReference(vi_path))
             attempt.checkpoint()
             vi = _wrap_existing_vi(raw)
+            if self._pinned_application:
+                self._require_reference_path(vi, vi_path, "vi_type_reference_identity", attempt.checkpoint)
             attempt.checkpoint()
             vi_type = int(vi.VIType)
             attempt.checkpoint()
@@ -1106,6 +1232,8 @@ class ViAdvisorClient(ResourceOwner):
             raw = lv.GetVIReference(vi_path)
             attempt.checkpoint()
             vi = _wrap_existing_vi(raw)
+            if self._pinned_application:
+                self._require_reference_path(vi, vi_path, "source_state_reference_identity", attempt.checkpoint)
             errors: dict[str, str] = {}
 
             def read(name, expected):
@@ -1148,6 +1276,8 @@ class ViAdvisorClient(ResourceOwner):
             raw = lv.GetVIReference(vi_path)
             attempt.checkpoint()
             vi = _wrap_existing_vi(raw)
+            if self._pinned_application:
+                self._require_reference_path(vi, vi_path, "reentrancy_reference_identity", attempt.checkpoint)
             errors: dict[str, str] = {}
 
             def read(name):
@@ -1316,4 +1446,5 @@ def default_vi_advisor_client() -> ViAdvisorClient:
     return ViAdvisorClient(
         expected_executable=_labview_executable(require_existing=False),
         allow_com_activation=True,
+        pinned_application=True,
     )
