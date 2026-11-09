@@ -29,7 +29,9 @@ class TaskEndedError(AdmissionRejected):
 
 
 class BudgetExceeded(RuntimeError):
-    pass
+    def __init__(self, message, *, account=None):
+        super().__init__(message)
+        self.account = account
 
 
 @dataclass(frozen=True, eq=False)
@@ -136,7 +138,7 @@ class TaskLedger:
         with self._lock:
             epoch = self._epoch(scope)
             if limit is not None and self._counts[kind] + self._reserved[kind] + amount > limit:
-                raise BudgetExceeded('Task {} budget exhausted'.format(kind))
+                raise BudgetExceeded('Task {} budget exhausted'.format(kind), account=kind)
             self._reserved[kind] += amount
             reservation = Reservation(self, scope, kind, amount, epoch)
             self._reservations[reservation] = [scope, kind, amount, epoch, 'reserved']
@@ -250,7 +252,7 @@ class TaskLedger:
                     return False
             if (name == 'context_chars' and self._context_char_limit is not None
                     and (self._measures[name] or 0) + amount > self._context_char_limit):
-                raise BudgetExceeded('Task context_chars budget exhausted')
+                raise BudgetExceeded('Task context_chars budget exhausted', account='context_chars')
             self._measures[name] = (self._measures[name] or 0) + amount
             return True
 

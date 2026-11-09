@@ -218,6 +218,10 @@ class CGenerator(BaseGenerator):
 
         prepared = getattr(self, "prepared_context", None) or prepare_codegen(module, subvis)
         module = prepared.module
+        from ..ir.structured_program import PROFILE
+
+        if module.capability_strategy == PROFILE:
+            raise NotImplementedError("Saved-graph structured profile currently supports Python only")
         from .c_runtime import ABI_VERSION, parameter_declarations, uses_typed_c
         from ..ir.source_ledger import validate_module, verify_generated
         ledger = validate_module(module)

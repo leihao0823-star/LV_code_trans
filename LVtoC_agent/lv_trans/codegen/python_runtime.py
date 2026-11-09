@@ -3,6 +3,13 @@ from __future__ import annotations
 
 # Templates are source, never evaluated by the conversion process.
 _RUNTIME = {
+    "json_i32": '''def _lv_flatten_i32_json(value, node_id):
+    if not isinstance(value, (list, tuple)) or any(
+        type(item) is not int or not -(1 << 31) <= item < (1 << 31) for item in value
+    ):
+        raise NotImplementedError("Flatten To JSON node {}: only one-dimensional I32 arrays are qualified".format(node_id))
+    return json.dumps(list(value), separators=(",", ":"), allow_nan=False)
+''',
     "i32": '''def _lv_i32(value):
     return (value + (1 << 31)) % (1 << 32) - (1 << 31)
 ''',
@@ -85,6 +92,8 @@ def emit_runtime(features):
     if "array_binary" in features:
         features.add("divide")
     imports = []
+    if "json_i32" in features:
+        imports.append("import json")
     if features & {"divide", "sin", "timestamp"}:
         imports.append("import math")
     if "timestamp" in features:

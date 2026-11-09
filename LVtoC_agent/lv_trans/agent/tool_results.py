@@ -187,7 +187,9 @@ def _operation_status(name, value, converts):
         return "degraded"
     if name == "read_vi_section":
         total = value.get("total_chars")
-        return "succeeded" if type(total) is int and total > 0 else "failed"
+        if type(total) is not int or total <= 0:
+            return "failed"
+        return "degraded" if value.get("degraded") is True else "succeeded"
     if value.get("ok") is not True:
         return "failed"
     if any(type(value.get(key)) is int and value[key] > 0

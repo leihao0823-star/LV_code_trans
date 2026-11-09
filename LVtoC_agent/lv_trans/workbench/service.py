@@ -263,6 +263,7 @@ class WorkbenchService:
         publication_factory: Optional[Callable[[ToolExecutionContext], Any]] = None,
         diagnostic_history: tuple = (),
         storage=None,
+        finite_budget_profile=None,
     ) -> "WorkbenchService":
         from ..desktop.controller import DesktopRequestScheduler
 
@@ -323,6 +324,7 @@ class WorkbenchService:
                 artifacts=artifacts,
                 storage=storage,
                 publication_factory=publication_factory,
+                finite_budget_profile=finite_budget_profile,
             )
             # 尚未发布的 engine 没有 run/worker；不能调用 shutdown，因为它
             # 会 close 注入的 scheduler。picker/审批/store 与自建 scheduler

@@ -44,6 +44,7 @@ class LvType:
     fields: list[tuple[str, LvType]] = field(default_factory=list)
     rank: int | None = None
     shape: list[int | None] = field(default_factory=list)
+    numeric_format: dict = field(default_factory=dict)
 
 
 @dataclass

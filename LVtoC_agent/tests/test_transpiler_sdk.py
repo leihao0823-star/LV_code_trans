@@ -251,6 +251,23 @@ def test_signature_lookup_after_load(tmp_path):
     assert [p.name for p in sig.params] == ["x"]
     assert [r.name for r in sig.returns] == ["y"]
 
+def test_compact_sdk_filenames_preserve_long_vi_identity_and_code(tmp_path):
+    sdk = SDKLibrary()
+    paths = [str(tmp_path / folder / (("Long_VI_" * 24) + ".vi"))
+             for folder in ("first", "second")]
+    for path in paths:
+        sdk.add_converted_vi(path, IR, CODE)
+    out = tmp_path / "compact"
+    sdk.save(out, compact_filenames=True)
+    assert all(len(path.stem) == 19 for path in (out / "converted_python").glob("*.py"))
+    assert len(list((out / "converted_python").glob("*.py"))) == 2
+    loaded = SDKLibrary.load(out)
+    assert loaded.converted_python == sdk.converted_python
+    assert loaded.converted_functions == sdk.converted_functions
+    for path in paths:
+        assert loaded.get_subvi_signature(path) == sdk.get_subvi_signature(path)
+
+
 def test_declared_signature_persists_recursive_types_and_slots(tmp_path):
     from lv_trans.ir.type_codec import array_type, terminal_to_dict
     from lv_trans.ir.types import LvType, LvTypeKind, Terminal, TerminalDirection

@@ -21,6 +21,15 @@ function backendPath() {
   return path.join(process.resourcesPath, 'backend', 'LVAgent', 'LVAgent.exe');
 }
 
+function backendArguments() {
+  if (app.isPackaged || !process.env.LV_AGENT_BACKEND_ARGS) return [];
+  const args = JSON.parse(process.env.LV_AGENT_BACKEND_ARGS);
+  if (!Array.isArray(args) || args.some((value) => typeof value !== 'string')) {
+    throw new Error('Invalid development backend arguments');
+  }
+  return args;
+}
+
 function parseReadyUrl(value) {
   const url = new URL(value);
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
@@ -103,7 +112,7 @@ function handleLine(line) {
 
 function startBackend() {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  backend = spawn(backendPath(), [], {
+  backend = spawn(backendPath(), backendArguments(), {
     cwd: app.getPath('userData'),
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -135,6 +144,10 @@ function startBackend() {
       app.quit();
     }
   });
+}
+
+if (!app.isPackaged && process.env.LV_AGENT_DEV_USER_DATA) {
+  app.setPath('userData', path.resolve(process.env.LV_AGENT_DEV_USER_DATA));
 }
 
 if (!app.requestSingleInstanceLock()) {

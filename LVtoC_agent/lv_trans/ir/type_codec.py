@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 from typing import Any
 
 from .types import LvType, LvTypeKind, Terminal, TerminalDirection
@@ -19,13 +20,16 @@ _DTYPE_KINDS = {
 
 
 def type_to_dict(value: LvType) -> dict:
-    return {
+    result = {
         "kind": value.kind.value,
         "element_type": type_to_dict(value.element_type) if value.element_type else None,
         "fields": [{"name": name, "type": type_to_dict(typ)} for name, typ in value.fields],
         "rank": value.rank,
         "shape": list(value.shape),
     }
+    if value.numeric_format:
+        result["numeric_format"] = copy.deepcopy(value.numeric_format)
+    return result
 
 
 def type_from_dict(data: Any) -> LvType:
@@ -56,10 +60,16 @@ def type_from_dict(data: Any) -> LvType:
     names = [entry["name"] for entry in fields]
     if any(not isinstance(name, str) or not name for name in names) or len(set(names)) != len(names):
         raise ValueError("type field names must be unique nonempty strings")
+    numeric = data.get("numeric_format", {})
+    if not isinstance(numeric, dict) or any(
+        not isinstance(key, str) or type(value) not in (str, int, bool)
+        for key, value in numeric.items()
+    ):
+        raise ValueError("numeric format must contain scalar metadata")
     return LvType(
         kind, type_from_dict(element) if element is not None else None,
         [(entry["name"], type_from_dict(entry["type"])) for entry in fields],
-        rank, list(shape),
+        rank, list(shape), copy.deepcopy(numeric),
     )
 
 

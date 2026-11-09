@@ -1,0 +1,889 @@
+"""Owned worker lifecycle and existing Single consumer boundary, without LabVIEW."""
+
+import ast
+import hashlib
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+import uuid
+
+import pytest
+
+from lv_trans.bridge.agent import TargetLanguage
+from lv_trans.experimental.saved_graph_consumer import SavedGraphSinglePipeline
+from lv_trans.experimental.saved_graph_ir import build_saved_graph_module
+from lv_trans.experimental.saved_graph_provider import SavedGraphProvider
+from lv_trans.extraction.models import ExtractionRequest
+from lv_trans.ir.serialize import module_to_dict
+from lv_trans.workbench.storage import ManagedStorage
+
+pytestmark = pytest.mark.contract
+
+
+def saved_workbench(provider, source, workspace):
+    from types import SimpleNamespace
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.experimental.saved_graph_workbench import SavedGraphWorkbenchRegistry
+    from lv_trans.agent.config import EffectiveRunConfig
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.contracts.budgets import BudgetPolicy
+    published = []
+    registry = SavedGraphWorkbenchRegistry(session=SavedGraphSession(provider))
+    registry.bind_execution_context(ExecutionContext(TaskLedger("saved-graph-test",
+        policy=BudgetPolicy(tool_call=20, stage_attempt=100, resource=5))))
+    registry.attach_context(SimpleNamespace(
+        context=SimpleNamespace(request_id="saved-graph-contract-test"),
+        run_configuration=EffectiveRunConfig(agent_mode="auto", vi_permission_mode="ask",
+            approved_folders=(str(source.parent), str(workspace.path))),
+        publish_tool_result=published.append, request_approval=lambda *args, **kwargs: False,
+        is_cancelled=lambda: provider.cancelled))
+    registry.authorize_from_messages([{"role": "user", "content":
+        'Convert to Python: "{}"\n本地 VI 文件夹："{}"'.format(source, source.parent)}])
+    return registry, published
+
+
+def test_saved_graph_workbench_dispatch_tree_paging_and_batch(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    registry, published = saved_workbench(provider, source, workspace)
+    inspected = registry.execute("inspect_vi", {"vi_path": str(source)})
+    assert inspected["ok"] and inspected["logic_tree"]["logic_tree_stats"]["total"] == 1
+    assert inspected["representation"] == "saved-graph-ir-json"
+    tree = json.loads(Path(inspected["logic_tree"]["logic_tree_file"]).read_text(encoding="utf-8"))
+    node = tree["nodes_by_path"][str(source).lower()]
+    assert Path(node["ir_artifact"]["path"]).is_file()
+    registry.record_analysis_status(source, "degraded")
+    tree = json.loads(Path(inspected["logic_tree"]["logic_tree_file"]).read_text(encoding="utf-8"))
+    assert tree["nodes_by_path"][str(source).lower()]["analysis_status"] == "degraded"
+    page = registry.execute("read_vi_section", {"vi_path": str(source), "offset": 500, "max_chars": 500})
+    text = Path(inspected["ir_file"]).read_text(encoding="utf-8")
+    assert page["section_text"] == text[500:1000]
+    converted = registry.execute("convert_vi_batch", {"vi_paths": [str(source)], "target": "python"})
+    assert converted["ok"], converted
+    assert converted["results"][0]["requested_artifact"]["behavior"] == "not_verified"
+    assert published and any(artifact.kind == "code" for artifact in published[-1].artifacts)
+    assert registry.session.worker_requests == 1
+    assert not provider.resource_observation().pending
+
+
+def test_saved_graph_history_requires_authorized_root_and_fresh_source(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    registry, _ = saved_workbench(provider, source, workspace)
+    value = registry.execute("inspect_vi", {"vi_path": str(source)})
+    tree_file = value["logic_tree"]["logic_tree_file"]
+    assert not registry.restore_logic_tree(tree_file)
+    registry.set_user_approved_paths([str(source)], [])
+    registry.authorize_from_messages([{"role": "user", "content": 'Inspect "{}"'.format(source)}])
+    assert registry.restore_logic_tree(tree_file)
+    source.write_bytes(b"changed source")
+    assert not registry.restore_logic_tree(tree_file)
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("inspect_vi_folder", {"recursive": False}),
+    ("convert_vi_folder", {"recursive": False, "target": "python"}),
+    ("convert_vi", {"target": "python"}),
+])
+def test_saved_graph_folder_and_single_dispatch(owned, monkeypatch, tool, args):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    registry, published = saved_workbench(provider, source, workspace)
+    arguments = dict(args)
+    arguments["folder_path" if tool.endswith("folder") else "vi_path"] = str(source.parent if tool.endswith("folder") else source)
+    result = registry.execute(tool, arguments)
+    assert result["ok"], result
+    assert published[-1].tool_name == tool
+
+
+@pytest.mark.parametrize("kind", ["timeout", "cancel", "malformed"])
+def test_saved_graph_workbench_worker_failures_are_published(owned, monkeypatch, kind):
+    provider, source, workspace = owned
+    provider.timeout_seconds = 0.5 if kind == "timeout" else 5
+    command(provider, monkeypatch, "print('malformed')" if kind == "malformed" else "import time;time.sleep(20)")
+    registry, published = saved_workbench(provider, source, workspace)
+    event = threading.Event()
+    registry.set_stop_event(event)
+    timer = threading.Timer(0.2, event.set) if kind == "cancel" else None
+    if timer:
+        timer.start()
+    try:
+        result = registry.execute("inspect_vi", {"vi_path": str(source)})
+    finally:
+        if timer:
+            timer.join()
+    expected = {"timeout": "GRAPH_TIMEOUT", "cancel": "CANCELED", "malformed": "GRAPH_INVALID_REPLY"}[kind]
+    assert not result["ok"] and expected in result["error_codes"], result
+    assert published[-1].status in ("failed", "canceled")
+    assert not provider.resource_observation().pending
+
+
+def test_saved_graph_cache_is_detached_source_checked_and_cancel_aware(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    session = SavedGraphSession(provider)
+    request = ExtractionRequest(source)
+    value = session.extract(request)
+    value.ir.clear()
+    assert session.extract(request).ir and session.worker_requests == 1
+    source.write_bytes(b"changed")
+    assert session.extract(request).errors[0]["code"] == "SOURCE_CHANGED" and session.worker_requests == 1
+    session.request_cancel()
+    assert session.extract(request).errors[0]["code"] == "CANCELED"
+
+
+def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
+    """Finite saved graph fixture with independently chosen failed dependencies."""
+    replies = {}
+    for source in sources:
+        if source.name in failed:
+            replies[str(source)] = {"protocol": 1, "ok": False,
+                "diagnostic": {"code": "UNSUPPORTED_NODE", "detail": "fixture failure", "path": str(source)}}
+            continue
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        program = ast.parse("from typing import NamedTuple\nclass Result(NamedTuple):\n    value: int\ndef fixture():\n    return Result(value=7)\n")
+        program.body[-1].name = source.stem.lower()
+        for child in calls.get(source.name, []):
+            name = child.stem.lower()
+            program.body.insert(1, ast.parse("from .{} import {} as call_{}".format(name, name, name)).body[0])
+            program.body[-1].body.insert(0, ast.parse("call_{}()".format(name)).body[0])
+        pane = [{"arg_name": "value", "direction": "output", "slot": 0,
+                 "type": ["numeric", "NumInt32"]}]
+        graph = {"sha256": digest, "module": source.stem.lower(),
+                 "calls": [{"callee": str(p), "frame_scope": "enabled"} for p in calls.get(source.name, [])]}
+        module = build_saved_graph_module(str(source), graph, program, pane, source_sha256=digest)
+        replies[str(source)] = {"protocol": 1, "ok": True, "ir": module_to_dict(module),
+                               "sources": {str(source): digest}}
+    reply_file = provider.workspace.path / "fixture-replies.json"
+    reply_file.write_text(json.dumps(replies), encoding="utf-8")
+    code = ("import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());"
+            "v=json.loads(Path(" + repr(str(reply_file)) + ").read_text(encoding='utf-8'))")
+    command(provider, monkeypatch, code + ";v=v[r['vi_path']];v['request_id']=r['request_id'];print(json.dumps(v))")
+
+
+@pytest.mark.parametrize("case", ["partial", "cycle", "limit"])
+def test_saved_graph_batch_blocks_incomplete_dependencies(owned, monkeypatch, case):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, root, workspace = owned
+    child = root.with_name("Child.vi")
+    child.write_bytes(b"child")
+    calls = {root.name: [child]}
+    if case == "cycle":
+        calls[child.name] = [root]
+    graph_worker(provider, [root, child], calls, monkeypatch,
+                 failed=[child.name] if case == "partial" else [])
+    session = SavedGraphSession(provider, max_nodes=1 if case == "limit" else 512)
+    batch = SavedGraphBatchConverter(session=session)
+    result = batch.convert_paths([root])
+    assert not result.converted and result.failed
+    codes = {item.error_kind for item in result.items}
+    expected = {"partial": {"UNSUPPORTED_NODE", "GRAPH_DEPENDENCY_FAILED"},
+                "cycle": {"GRAPH_CYCLE_UNQUALIFIED"}, "limit": {"GRAPH_NODE_LIMIT"}}[case]
+    assert codes == expected
+    assert batch._application.last_outcome is not None
+    assert all(not item.source_file for item in result.items)
+
+
+def test_saved_graph_partial_tree_keeps_diagnostics_when_paged(owned, monkeypatch):
+    provider, root, workspace = owned
+    child = root.with_name("Child.vi")
+    child.write_bytes(b"child")
+    graph_worker(provider, [root, child], {root.name: [child]}, monkeypatch, failed=[child.name])
+    registry, published = saved_workbench(provider, root, workspace)
+    inspected = registry.execute("inspect_vi", {"vi_path": str(root)})
+    assert inspected["ok"] and inspected["degraded"]
+    assert inspected["logic_tree"]["logic_tree_stats"]["failed"] == 1
+    page = registry.execute("read_vi_section", {"vi_path": str(root), "offset": 0})
+    assert page["ok"] and page["degraded"] and page["diagnostics"][0]["code"] == "UNSUPPORTED_NODE"
+    assert published[-1].status == "degraded"
+
+
+def test_saved_graph_workbench_permission_and_target_gates_remain(owned, monkeypatch):
+    provider, source, workspace = owned
+    registry, _ = saved_workbench(provider, source, workspace)
+    registry.set_user_approved_paths([], [])
+    registry.authorize_from_messages([{"role": "user", "content": 'Inspect "{}"'.format(source)}])
+    with pytest.raises(PermissionError):
+        registry.execute("inspect_vi", {"vi_path": str(source)})
+    assert provider._process is None
+    registry.set_user_approved_paths([str(source)], [])
+    registry.authorize_from_messages([{"role": "user", "content": 'Convert to Python: "{}"'.format(source)}])
+    with pytest.raises(PermissionError):
+        registry.execute("convert_vi", {"vi_path": str(source), "target": "c"})
+    assert provider._process is None
+
+
+def test_saved_graph_batch_cancellation_reaps_worker(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, source, _ = owned
+    command(provider, monkeypatch, "import time;time.sleep(20)")
+    batch = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    timer = threading.Timer(0.25, batch._application.context.cancel)
+    timer.start()
+    try:
+        result = batch.convert_paths([source])
+    finally:
+        timer.join()
+    assert result.skipped == 1 and result.items[0].error_kind == "CANCELED"
+    assert batch._application.last_outcome.targets[0].status == "cancelled"
+    assert not provider.resource_observation().pending
+
+
+def test_saved_graph_batch_timeout_blocks_caller_but_keeps_independent_vi(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, root, _ = owned
+    child, independent = root.with_name("Child.vi"), root.with_name("Independent.vi")
+    child.write_bytes(b"child")
+    independent.write_bytes(b"independent")
+    graph_worker(provider, [root, child, independent], {root.name: [child]}, monkeypatch)
+    original_command = provider._command
+    def timed_command(request):
+        if Path(json.loads(request.read_text(encoding="utf-8"))["vi_path"]) == child:
+            return [sys.executable, "-I", "-B", "-c", "import time;time.sleep(20)"]
+        return original_command(request)
+    monkeypatch.setattr(provider, "_command", timed_command)
+    provider.timeout_seconds = 1
+    batch = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = batch.convert_paths([root, independent])
+    items = {Path(item.vi_path).name: item for item in result.items}
+    assert items[child.name].error_kind == "GRAPH_TIMEOUT"
+    assert items[root.name].error_kind == "GRAPH_DEPENDENCY_FAILED"
+    assert items[independent.name].source_file
+    assert result.failed == 2 and result.converted == 1
+    assert not provider.resource_observation().pending
+
+
+@pytest.mark.parametrize("experimental_budget", [False, True])
+def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monkeypatch, experimental_budget):
+    from dataclasses import replace
+    from lv_trans.experimental.saved_graph_workbench import SavedGraphWorkbenchRegistry
+    from lv_trans.workbench.service import WorkbenchService
+    from lv_trans.experimental.saved_graph_workbench import open_saved_graph_workbench
+    from test_workbench_execution import FakeScheduler
+    _, source, workspace = owned
+    scheduler = FakeScheduler()
+    created = []
+    def provider_factory(current_workspace):
+        provider = SavedGraphProvider(python_executable=sys.executable, dependency_path=source.parent,
+            workspace=current_workspace, allowed_roots=[source.parent], timeout_seconds=5)
+        successful_worker(provider, source, monkeypatch)
+        created.append(provider)
+        return provider
+    class Client:
+        def agent_stream(self, messages, stop, registry, **callbacks):
+            registry.authorize_from_messages(messages)
+            arguments = {"vi_path": str(source), "target": "python"}
+            callbacks["on_tool"]("start", "convert_vi", arguments)
+            result = registry.execute("convert_vi", arguments)
+            assert result["ok"], result
+            callbacks["on_tool"]("done", "convert_vi", result)
+            yield "Generated candidate; behavior not verified."
+    options = dict(launch_session="saved-graph-engine", storage=workspace.storage,
+                   client_factory=Client, scheduler_factory=lambda: scheduler)
+    if experimental_budget:
+        service = open_saved_graph_workbench(source.parent / "engine.db",
+            provider_factory=provider_factory, **options)
+        assert service.engine._finite_budget_profile.accounts.stage_attempt == 16416
+    else:
+        service = WorkbenchService.open(source.parent / "engine.db", **options,
+            registry_factory=lambda: SavedGraphWorkbenchRegistry(storage=workspace.storage,
+                provider_factory=provider_factory))
+        assert service.engine._finite_budget_profile.accounts.stage_attempt == 26
+    try:
+        conversation = service.create_conversation()
+        state = service.get_conversation_state(conversation.id)
+        service.save_conversation_state(conversation.id, state.revision,
+            replace(state, approved_vi_paths=(str(source),)))
+        run = service.send_message(conversation.id, 'Convert to Python: "{}"'.format(source), idempotency_key="once")
+        assert len(created) == 1
+        assert workspace.storage.artifact_binding(created[0].workspace.path / "candidate.py", run.request_id)
+        scheduler.run_next()
+        assert service.runs.get_run(run.request_id).status == "completed"
+        records = service.artifacts.list_for_run(run.request_id)
+        assert any(record.kind == "code" for record in records), records
+        assert all(record.request_id == run.request_id for record in records)
+        events = service.get_run_events(conversation.id, run.request_id)
+        assert any(event.type.value == "tool.completed" for event in events)
+        assert not created[0].resource_observation().pending
+        assert workspace.storage.state(created[0].workspace.unit_id) == "retained"
+    finally:
+        service.close()
+
+
+def test_saved_graph_default_batch_budget_sdk_and_checkpoint_revalidation(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.batch.state import BatchStateStore
+    provider, root, workspace = owned
+    sources = [root] + [root.with_name("Child{}.vi".format(i)) for i in range(7)]
+    for source in sources[1:]:
+        source.write_bytes(source.name.encode())
+    graph_worker(provider, sources, {root.name: sources[1:]}, monkeypatch)
+    session = SavedGraphSession(provider)
+    sdk_sizes = []
+    generate = SavedGraphSinglePipeline._attempt_generation
+    def observe_sdk(pipeline, work, sdk, subvis, target):
+        sdk_sizes.append(len(sdk.converted_python))
+        assert set(sdk.converted_python) == {str(Path(p).resolve()).lower() for p in work.module.callees}
+        return generate(pipeline, work, sdk, subvis, target)
+    monkeypatch.setattr(SavedGraphSinglePipeline, "_attempt_generation", observe_sdk)
+    first = SavedGraphBatchConverter(session=session)
+    result = first.convert_paths([root])
+    assert result.converted == 8 and result.failed == 0
+    assert len(first.sdk.converted_python) == len(first.sdk.subvi_signatures) == 8
+    for item in result.items:
+        key = str(Path(item.vi_path).resolve()).lower()
+        assert first.sdk.converted_python[key] == Path(item.source_file).read_text(encoding="utf-8")
+        signature = first.sdk.subvi_signatures[key]
+        assert signature.returns[0].type_name == "I32"
+        assert signature.returns[0].type_details
+    second = SavedGraphBatchConverter(session=session, resume=True)
+    resumed = second.convert_paths([root])
+    assert resumed.validation_preflight["resume_revalidated"] == 8
+    assert resumed.reused == 0 and resumed.converted == 8
+    assert all(item.cache["generation_skipped"] is False for item in resumed.items)
+    assert session.worker_requests == 8
+    assert sdk_sizes.count(0) == 14 and sdk_sizes.count(7) == 2
+    state = BatchStateStore(workspace.path).load(str(root.parent), "python", str(workspace.path))
+    assert len(state.tasks) == 8 and all(t.producer == "saved_graph" for t in state.tasks.values())
+
+
+@pytest.mark.parametrize("tamper", ["source", "checkpoint", "artifact", "outside"])
+def test_saved_graph_resume_rebuilds_stale_or_untrusted_hints(owned, monkeypatch, tamper):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    first = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = first.convert_paths([source])
+    generated = Path(result.items[0].source_file)
+    expected = generated.read_bytes()
+    path = workspace.path / "reports" / "saved_graph_checkpoint.json"
+    payload = json.loads(path.read_text())
+    record = payload["records"][str(source).lower()]
+    if tamper == "source":
+        source.write_bytes(b"changed source")
+        successful_worker(provider, source, monkeypatch)
+    elif tamper == "checkpoint":
+        payload["schema"] = 999
+    elif tamper == "artifact":
+        generated.write_bytes(b"raise RuntimeError('untrusted')")
+        record["source_sha256"] = hashlib.sha256(generated.read_bytes()).hexdigest()
+    else:
+        record["relative_source"] = str(source)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    second = SavedGraphBatchConverter(session=SavedGraphSession(provider), resume=True)
+    rebuilt = second.convert_paths([source])
+    assert rebuilt.converted == 1 and not rebuilt.failed
+    assert rebuilt.validation_preflight["resume_revalidated"] == 0
+    assert Path(rebuilt.items[0].source_file).read_bytes() == expected
+
+
+@pytest.mark.parametrize("tamper", [None, "source", "code", "version", "extra_file"])
+def test_persistent_sdk_is_shared_only_after_fresh_generation(owned, monkeypatch, tamper):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, root, workspace = owned
+    child = root.with_name("Child.vi")
+    child.write_bytes(b"child")
+    graph_worker(provider, [root, child], {root.name: [child]}, monkeypatch)
+    first = SavedGraphBatchConverter(session=SavedGraphSession(provider), persistent_sdk=True)
+    assert first.convert_paths([root]).converted == 2
+    pointer = workspace.path / "reports/saved_graph_sdk.json"
+    manifest = json.loads(pointer.read_text(encoding="utf-8"))
+    directory = workspace.path / manifest["directory"]
+    if tamper == "source":
+        child.write_bytes(b"changed child")
+    elif tamper == "code":
+        next((directory / "converted_python").glob("*.py")).write_text("forged", encoding="utf-8")
+    elif tamper == "version":
+        manifest["implementation"] = "old"
+        pointer.write_text(json.dumps(manifest), encoding="utf-8")
+    elif tamper == "extra_file":
+        (directory / "converted_functions/extra.json").write_text("{}", encoding="utf-8")
+    workspace.storage.finish(workspace.unit_id, retained=True)
+    new = workspace.storage.begin("sdk-shared-" + uuid.uuid4().hex)
+    other = SavedGraphProvider(python_executable=sys.executable, dependency_path=root.parent,
+        workspace=new, allowed_roots=[root.parent], timeout_seconds=5)
+    try:
+        graph_worker(other, [root, child], {root.name: [child]}, monkeypatch)
+        second = SavedGraphBatchConverter(session=SavedGraphSession(other), persistent_sdk=True)
+        result = second.convert_paths([root])
+        assert result.converted == 2 and not result.failed and result.reused == 0
+        receipt = result.validation_preflight["shared_sdk"]
+        assert receipt["status"] == "saved"
+        if tamper is None:
+            assert receipt["loaded"] == 2 and receipt["used"] == 1
+        elif tamper == "source":
+            assert receipt["used"] == 0
+        else:
+            assert receipt["loaded"] == 0 and receipt["used"] == 0
+            assert receipt["diagnostics"][0]["code"] == "GRAPH_SHARED_SDK_REJECTED"
+        assert all(str(new.path) in item.source_file for item in result.items)
+    finally:
+        workspace.storage.finish(new.unit_id, released=lambda: not other.resource_observation().pending)
+
+
+def test_persistent_sdk_cancellation_at_atomic_commit_does_not_publish(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.experimental import saved_graph_sdk
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    batch = SavedGraphBatchConverter(session=SavedGraphSession(provider), persistent_sdk=True)
+    write = saved_graph_sdk.atomic_write_text
+    def cancel_pointer(path, value, **options):
+        batch._application.context.scope.cancel()
+        return write(path, value, **options)
+    monkeypatch.setattr(saved_graph_sdk, "atomic_write_text", cancel_pointer)
+    result = batch.convert_paths([source])
+    assert result.items[0].error_kind == "CANCELED" and result.converted == 0
+    assert not batch.sdk.converted_python
+    assert not (workspace.path / "reports/saved_graph_sdk.json").exists()
+
+
+def test_current_model_read_is_scoped_and_never_copies_credentials(tmp_path, monkeypatch):
+    import sqlite3
+    from lv_trans.experimental import saved_graph_app
+    from lv_trans.workbench.model_settings import canonical_fields, service_identity
+    fields = canonical_fields({"provider": "Custom", "base_url": "https://fixture.invalid/v1",
+                               "model": "fixture-model", "protocol": "openai"})
+    record = {"id": "selected", "fields": fields, "credential_ref": "fixture-slot",
+              "models": [{"wire_id": "fixture-model"}]}
+    database = tmp_path / "workbench.db"
+    with sqlite3.connect(str(database)) as connection:
+        connection.execute("CREATE TABLE settings_metadata(scope TEXT, metadata_json TEXT)")
+        connection.executemany("INSERT INTO settings_metadata VALUES (?,?)", [
+            ("chat", json.dumps(fields)),
+            ("chat-connections", json.dumps({"active_id": "selected", "items": [record]}))])
+    before = database.read_bytes()
+    reads = []
+    def load_secret(store, identity):
+        reads.append(identity)
+        return "fixture-only-secret"
+    monkeypatch.setattr(saved_graph_app.DpapiSecretStore, "load", load_secret)
+    profile, secrets = saved_graph_app.current_model(tmp_path)
+    assert reads == ["fixture-slot"] and profile == fields
+    assert secrets.load(service_identity(fields)) == "fixture-only-secret"
+    assert secrets.load("another-endpoint") is None
+    assert database.read_bytes() == before and list(tmp_path.iterdir()) == [database]
+    record["fields"] = dict(fields, base_url="https://changed.invalid/v1")
+    with sqlite3.connect(str(database)) as connection:
+        connection.execute("UPDATE settings_metadata SET metadata_json=? WHERE scope='chat-connections'",
+            (json.dumps({"active_id": "selected", "items": [record]}),))
+    with pytest.raises(ValueError, match="no longer matches"):
+        saved_graph_app.current_model(tmp_path)
+    assert reads == ["fixture-slot"]
+
+
+def test_saved_graph_resume_new_workspace_and_partial_failure(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, source, workspace = owned
+    failed = source.with_name("Failed.vi")
+    failed.write_bytes(b"retry me")
+    graph_worker(provider, [source, failed], {}, monkeypatch, failed=[failed.name])
+    first = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = first.convert_paths([source, failed])
+    assert result.converted == 1 and result.failed == 1
+    new = workspace.storage.begin("saved-graph-resumed-request")
+    try:
+        other = SavedGraphProvider(python_executable=sys.executable, dependency_path=source.parent,
+            workspace=new, allowed_roots=[source.parent], timeout_seconds=5)
+        graph_worker(other, [source, failed], {}, monkeypatch)
+        resumed = SavedGraphBatchConverter(session=SavedGraphSession(other), resume=True,
+            resume_from=workspace.path)
+        value = resumed.convert_paths([source, failed])
+        assert value.converted == 2 and value.validation_preflight["resume_revalidated"] == 1
+        assert all(str(new.path) in item.source_file for item in value.items)
+        assert len(resumed.sdk.converted_python) == 2
+    finally:
+        workspace.storage.finish(new.unit_id, released=lambda: not other.resource_observation().pending)
+
+
+def test_saved_graph_explicit_budget_remains_binding(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.contracts.budgets import BudgetPolicy
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    converter = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    context = ExecutionContext(TaskLedger("small-budget", policy=BudgetPolicy(
+        identity="explicit-small", model_call=0, http_attempt=0, tool_call=1, stage_attempt=0, resource=0)))
+    converter._application.bind_context(context)
+    result = converter.convert_paths([source])
+    assert result.failed and result.items[0].error_kind == "GRAPH_BUDGET_EXCEEDED"
+    assert converter._application.context is context and provider._process is None
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_saved_graph_sdk_commit_rejects_cancellation(owned, monkeypatch, ended):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.sdk.library import SDKLibrary
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    converter = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    original = SDKLibrary.prepare_converted_vi
+    def cancel_before_commit(sdk, *args, **kwargs):
+        proposal = original(sdk, *args, **kwargs)
+        if ended:
+            converter._application.context.ledger.seal()
+        else:
+            converter._application.context.cancel()
+        return proposal
+    monkeypatch.setattr(SDKLibrary, "prepare_converted_vi", cancel_before_commit)
+    result = converter.convert_paths([source])
+    assert result.items[0].error_kind == ("GRAPH_TASK_ENDED" if ended else "CANCELED")
+    assert result.failed == int(ended) and result.skipped == int(not ended)
+    assert not converter.sdk.converted_python and not result.items[0].source_file
+
+
+def test_saved_graph_new_batch_does_not_retain_stale_sdk(owned, monkeypatch):
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    converter = SavedGraphBatchConverter(session=SavedGraphSession(provider), resume=True)
+    assert converter.convert_paths([source]).converted == 1
+    assert len(converter.sdk.converted_python) == 1
+    source.write_bytes(b"source changed")
+    result = converter.convert_paths([source])
+    assert result.failed == 1 and result.items[0].error_kind == "SOURCE_CHANGED"
+    assert not converter.sdk.converted_python
+
+
+def test_saved_graph_derived_member_inherits_only_verified_archive_access(owned, monkeypatch):
+    provider, root, workspace = owned
+    archive = root.with_name("Library.llb")
+    archive.write_bytes(b"synthetic archive")
+    cache = workspace.path / "cache"
+    cache.mkdir()
+    member = cache / "Member.vi"
+    member.write_bytes(b"synthetic exact member")
+    provider.allowed_roots += (workspace.path,)
+    graph_worker(provider, [root, member], {root.name: [member]}, monkeypatch)
+    replies_path = workspace.path / "fixture-replies.json"
+    replies = json.loads(replies_path.read_text())
+    origin = {"archive": str(archive), "member": member.name,
+              "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+              "sha256": hashlib.sha256(member.read_bytes()).hexdigest()}
+    replies[str(root)]["derived_members"] = {str(member): origin}
+    replies[str(root)]["sources"].update({str(archive): origin["archive_sha256"],
+                                         str(member): origin["sha256"]})
+    replies_path.write_text(json.dumps(replies), encoding="utf-8")
+    registry, _ = saved_workbench(provider, root, workspace)
+    registry.set_user_approved_paths([str(root)], [str(root.parent)])
+    registry.authorize_from_messages([{"role": "user", "content": 'Inspect "{}"'.format(root)}])
+    result = registry.execute("inspect_vi", {"vi_path": str(root)})
+    assert result["ok"] and result["logic_tree"]["logic_tree_stats"]["succeeded"] == 2
+    assert registry._validated_vi_path(member) == member
+    assert str(archive) in registry.session.extract(ExtractionRequest(member)).diagnostics["sources"]
+    unknown = cache / "Unrelated.vi"
+    unknown.write_bytes(b"not a bound member")
+    with pytest.raises(PermissionError):
+        registry._validated_vi_path(unknown)
+    archive.write_bytes(b"changed archive")
+    with pytest.raises(ValueError, match="SOURCE_CHANGED"):
+        registry._validated_vi_path(member)
+    assert registry.session.extract(ExtractionRequest(member)).errors[0]["code"] == "SOURCE_CHANGED"
+
+
+def test_saved_graph_invalid_member_hash_cannot_grant_cache_access(owned, monkeypatch):
+    provider, source, workspace = owned
+    graph_worker(provider, [source], {}, monkeypatch)
+    replies_path = workspace.path / "fixture-replies.json"
+    replies = json.loads(replies_path.read_text())
+    replies[str(source)]["derived_members"] = {str(source): {
+        "archive": str(source), "member": "../outside.vi", "sha256": "bad", "archive_sha256": "bad"}}
+    replies_path.write_text(json.dumps(replies), encoding="utf-8")
+    value = provider.extract(ExtractionRequest(source))
+    assert not value.ok and value.errors[0]["code"] == "GRAPH_INVALID_REPLY"
+
+
+@pytest.fixture
+def owned(tmp_path):
+    source = tmp_path / "Fixture.vi"
+    source.write_bytes(b"explicit synthetic saved-file fixture")
+    storage = ManagedStorage(tmp_path.parent / uuid.uuid4().hex[:8], maintenance_seconds=0)
+    workspace = storage.begin("saved-graph-contract-test")
+    provider = SavedGraphProvider(python_executable=sys.executable, dependency_path=tmp_path,
+                                  workspace=workspace, allowed_roots=[tmp_path], timeout_seconds=5)
+    try:
+        yield provider, source, workspace
+    finally:
+        provider.request_cancel()
+        assert not provider.resource_observation().pending
+        storage.finish(workspace.unit_id, released=lambda: not provider.resource_observation().pending)
+        storage.close()
+
+
+def command(provider, monkeypatch, code):
+    monkeypatch.setattr(provider, "_command", lambda request: [sys.executable, "-I", "-B", "-c", code, str(request)])
+
+
+def successful_worker(provider, source, monkeypatch):
+    program = ast.parse('from typing import NamedTuple\nclass Result(NamedTuple):\n    value: int\ndef fixture():\n    return Result(value=7)\n')
+    pane = [{"arg_name": "value", "direction": "output", "slot": 0,
+             "type": ["numeric", "NumInt32"]}]
+    module = build_saved_graph_module(str(source), {"sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "module": "fixture", "calls": []},
+                                     program, pane, source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    reply = {"protocol": 1, "ok": True, "ir": module_to_dict(module),
+             "sources": {str(source): hashlib.sha256(source.read_bytes()).hexdigest()}}
+    code = "import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());v=" + repr(reply)
+    command(provider, monkeypatch, code + ";v['request_id']=r['request_id'];print(json.dumps(v))")
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("print('not json')", "GRAPH_INVALID_REPLY"),
+    ("print('[]')", "GRAPH_INVALID_REPLY"),
+    ("import sys;sys.exit(7)", "GRAPH_WORKER_EXIT"),
+    ("print('x'*100000)", "GRAPH_RESPONSE_LIMIT"),
+    ("import time;time.sleep(20)", "GRAPH_TIMEOUT"),
+])
+def test_owned_worker_failure_is_bounded_and_released(owned, monkeypatch, code, expected):
+    provider, source, _ = owned
+    provider.timeout_seconds = 0.5 if expected == "GRAPH_TIMEOUT" else 10
+    provider.max_response_bytes = 1024
+    command(provider, monkeypatch, code)
+    result = provider.extract(ExtractionRequest(source))
+    assert not result.ok and result.errors[0]["code"] == expected
+    assert not result.fallback_used and result.ir is None
+    assert not result.diagnostics["worker"]["pending"]
+    assert provider._process.poll() is not None
+
+
+def test_cancel_reaps_owned_process_and_refuses_reuse(owned, monkeypatch):
+    provider, source, _ = owned
+    command(provider, monkeypatch, "import time;time.sleep(20)")
+    results = []
+    thread = threading.Thread(target=lambda: results.append(provider.extract(ExtractionRequest(source))))
+    thread.start()
+    deadline = time.monotonic() + 3
+    while provider._process is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert provider._process is not None
+    provider.request_cancel()
+    thread.join(4)
+    assert not thread.is_alive()
+    assert results[0].errors[0]["code"] == "CANCELED"
+    assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "CANCELED"
+
+
+def test_typed_ir_uses_existing_single_consumer_without_advisor(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    pipeline = SavedGraphSinglePipeline(provider=provider, workspace=workspace)
+    result = pipeline.run_target(source, TargetLanguage.PYTHON)
+    assert result.errors == []
+    assert result.validation["syntax_ok"]
+    assert result.validation["artifacts"]["python"]["behavior"] == "not_verified"
+    assert result.validation["extraction"]["provider"] == "lvkit_saved_graph"
+    namespace = {}
+    exec(Path(result.source_file).read_text(encoding="utf-8"), namespace)
+    assert namespace["Fixture"]() == 7
+    assert pipeline._application.last_outcome is not None
+    assert not provider.resource_observation().pending
+
+
+def test_late_acceptance_is_rejected(owned, monkeypatch):
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    accept = provider._accept
+    def late(*args):
+        result = accept(*args)
+        provider.request_cancel()
+        return result
+    monkeypatch.setattr(provider, "_accept", late)
+    assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "CANCELED"
+
+
+def test_source_mutation_before_acceptance_is_not_success(owned, monkeypatch):
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    accept = provider._accept
+    def changed(*args):
+        source.write_bytes(b"changed")
+        return accept(*args)
+    monkeypatch.setattr(provider, "_accept", changed)
+    assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "SOURCE_CHANGED"
+
+
+def test_preflight_refuses_missing_file_and_unqualified_options(owned):
+    provider, source, _ = owned
+    assert provider.extract(ExtractionRequest(source.with_name("Missing.vi"))).errors[0]["code"] == "VI_NOT_FOUND"
+    assert provider.extract(ExtractionRequest(source, need_pic=True)).errors[0]["code"] == "GRAPH_OPTIONS_UNSUPPORTED"
+    assert provider._process is None
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_consumer_projects_timeout_and_cancellation(owned, monkeypatch, cancel):
+    provider, source, workspace = owned
+    provider.timeout_seconds = 0.5
+    command(provider, monkeypatch, "import time;time.sleep(20)")
+    pipeline = SavedGraphSinglePipeline(provider=provider, workspace=workspace)
+    timer = threading.Timer(0.2, provider.request_cancel) if cancel else None
+    if timer:
+        timer.start()
+    try:
+        result = pipeline.run_target(source, TargetLanguage.PYTHON)
+    finally:
+        if timer:
+            timer.join()
+    expected = "CANCELED" if cancel else "GRAPH_TIMEOUT"
+    outcome = pipeline._application.last_outcome
+    assert outcome.targets[0].status == ("cancelled" if cancel else "failed")
+    assert outcome.diagnostics[0].code == expected
+    assert outcome.diagnostics[0].resource_health == "healthy"
+    assert not result.source_file and not outcome.candidates
+
+
+def test_application_scope_cancellation_rejects_late_owner_result(owned, monkeypatch):
+    provider, source, workspace = owned
+    command(provider, monkeypatch, "import time;time.sleep(20)")
+    pipeline = SavedGraphSinglePipeline(provider=provider, workspace=workspace)
+    timer = threading.Timer(0.2, pipeline._application.context.scope.cancel)
+    timer.start()
+    try:
+        result = pipeline.run_target(source, TargetLanguage.PYTHON)
+    finally:
+        timer.join()
+    assert not result.source_file
+    assert pipeline._application.last_outcome.targets[0].status == "cancelled"
+    assert not provider.resource_observation().pending
+
+
+def test_consumer_generation_failure_remains_structured(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    pipeline = SavedGraphSinglePipeline(provider=provider, workspace=workspace)
+    def reject(work):
+        raise ValueError("unsupported contract fixture")
+    monkeypatch.setattr(pipeline, "_generate_single_artifacts", reject)
+    result = pipeline.run_target(source, TargetLanguage.PYTHON)
+    assert result.validation["diagnostics"][0]["cause"] == "ValueError"
+    assert pipeline._application.last_outcome.diagnostics[0].code == "GRAPH_CONSUMER_FAILED"
+    assert pipeline._application.last_outcome.targets[0].status == "failed"
+    assert not result.source_file
+
+
+def test_graph_failure_preserves_node_and_saved_path(owned, monkeypatch):
+    provider, source, _ = owned
+    code = ("import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());"
+            "print(json.dumps(dict(protocol=1,request_id=r['request_id'],ok=False,"
+            "diagnostic=dict(code='GRAPH_LOWERING_FAILED',path=r['vi_path'],node='783',detail='unknown conversion'))))")
+    command(provider, monkeypatch, code)
+    result = provider.extract(ExtractionRequest(source))
+    assert result.errors[0]["node"] == "783"
+    assert result.errors[0]["path"] == str(source)
+    assert result.errors[0]["code"] == "GRAPH_LOWERING_FAILED"
+
+
+def test_completed_owner_can_serve_next_independent_request(owned, monkeypatch):
+    provider, source, _ = owned
+    successful_worker(provider, source, monkeypatch)
+    first = provider.extract(ExtractionRequest(source))
+    second = provider.extract(ExtractionRequest(source))
+    assert first.ok and second.ok
+    assert first.diagnostics["worker"]["request_id"] != second.diagnostics["worker"]["request_id"]
+    assert first.ir == second.ir
+
+
+def test_owned_storage_failure_never_grants_success(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    original = workspace.checkpoint
+    calls = []
+    def fail_final():
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("quota fixture")
+        original()
+    monkeypatch.setattr(workspace, "checkpoint", fail_final)
+    result = provider.extract(ExtractionRequest(source))
+    assert not result.ok and result.errors[0]["code"] == "GRAPH_STORAGE_FAILED"
+    assert not result.diagnostics["worker"]["pending"]
+
+
+def test_transient_worker_staging_rename_is_reconciled_after_exit(owned, monkeypatch):
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    previous_command = provider._command
+    def slow(request):
+        arguments = previous_command(request)
+        arguments[-2] = "import time;time.sleep(1.3);" + arguments[-2]
+        return arguments
+    monkeypatch.setattr(provider, "_command", slow)
+    original = workspace.checkpoint
+    calls = []
+    def rename_race():
+        calls.append(1)
+        if len(calls) == 2:
+            raise FileNotFoundError("worker moved its staging file during inventory")
+        original()
+    monkeypatch.setattr(workspace, "checkpoint", rename_race)
+    result = provider.extract(ExtractionRequest(source))
+    assert result.ok and len(calls) >= 3
+    assert not result.diagnostics["worker"]["pending"]
+
+
+@pytest.mark.parametrize("mode", ["transient", "persistent", "cancel"])
+def test_checkpoint_sharing_failure_is_bounded_and_preserves_cancellation(owned, monkeypatch, mode):
+    from lv_trans.batch.state import BatchStateStore
+    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    converter = SavedGraphBatchConverter(session=SavedGraphSession(provider), resume=True)
+    original = BatchStateStore.save
+    attempts = []
+
+    def sharing_failure(store, state):
+        attempts.append(1)
+        if mode == "persistent" or len(attempts) == 1:
+            if mode == "cancel":
+                converter._application.context.scope.cancel()
+            error = PermissionError("checkpoint sharing violation fixture")
+            error.winerror = 32
+            raise error
+        return original(store, state)
+
+    monkeypatch.setattr(BatchStateStore, "save", sharing_failure)
+    result = converter.convert_paths([source])
+    checkpoint = workspace.path / "reports" / "saved_graph_checkpoint.json"
+    if mode == "transient":
+        assert len(attempts) == 2 and result.converted == 1
+        assert len(json.loads(checkpoint.read_text(encoding="utf-8"))["records"]) == 1
+    else:
+        assert len(attempts) == (5 if mode == "persistent" else 1)
+        assert result.converted == 0 and not result.items[0].source_file
+        assert result.items[0].error_kind == ("GRAPH_CHECKPOINT_WRITE_FAILED" if mode == "persistent" else "CANCELED")
+        assert not checkpoint.exists()
+        assert not converter.sdk.converted_python
+        if mode == "persistent":
+            assert not result.agent_report_file
+            outcome = converter._application.last_outcome
+            assert outcome.targets[0].status == "failed"
+            assert outcome.diagnostics[0].code == "GRAPH_CHECKPOINT_WRITE_FAILED"
+    assert not provider.resource_observation().pending
+
+
+def test_timeout_releases_previous_worker_before_new_request(owned, monkeypatch):
+    provider, source, _ = owned
+    provider.timeout_seconds = 0.05
+    command(provider, monkeypatch, "import time;time.sleep(20)")
+    assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "GRAPH_TIMEOUT"
+    previous = provider._process
+    assert previous.poll() is not None
+    provider.timeout_seconds = 10
+    successful_worker(provider, source, monkeypatch)
+    assert provider.extract(ExtractionRequest(source)).ok
+    assert provider._process is not previous

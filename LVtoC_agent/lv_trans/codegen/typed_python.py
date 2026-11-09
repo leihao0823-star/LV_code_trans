@@ -111,6 +111,15 @@ class TypedPythonEmitter:
 
     def nodes(self, nodes, depth):
         for node in nodes:
+            if node.attrs.get("structured"):
+                from ..ir.structured_program import PROFILE
+
+                if self.module.capability_strategy != PROFILE:
+                    raise ValueError("Structured statements require an explicit saved-graph profile")
+                from .structured_python import statement
+
+                statement(self, node, depth)
+                continue
             before = len(self.lines)
             operand = None
             attrs = node.attrs
@@ -189,6 +198,12 @@ class TypedPythonEmitter:
         self.emit('raise ValueError("Case selector has no supported frame")', depth + 1)
 
     def generate(self):
+        from ..ir.structured_program import PROFILE
+
+        if self.module.capability_strategy == PROFILE:
+            from .structured_python import generate
+
+            return generate(self)
         from ..ir.source_ledger import begin_emission, emission_receipt, record_python_outputs
         begin_emission(self, "python")
         module = self.module

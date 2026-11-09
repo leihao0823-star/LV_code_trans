@@ -26,7 +26,7 @@ from lv_trans.llm.defaults import DEFAULT_SYSTEM_PROMPT
 from lv_trans.contracts.model import FrozenModelProfile, credential_identity
 from lv_trans.agent.host_ports import AgentHostPorts, ModelCallPort, ChildRuntimeFactory, ChildRuntimeContext
 from lv_trans.agent.cancellation import CancellationScope
-from lv_trans.application.context import ExecutionContext
+from lv_trans.application.context import BudgetExceeded, ExecutionContext
 from lv_trans.agent.config import EffectiveRunConfig
 from lv_trans.agent.contracts import AgentEvent, RunMemoryUpdate, TurnTermination, TerminationReason, thaw
 from lv_trans.agent.prompts import PromptCompiler
@@ -1234,9 +1234,13 @@ class RuntimeCore(SubtaskCoordinator):
             raise
         except Exception as exc:
             pending_error = exc
+            account = exc.account if isinstance(exc, BudgetExceeded) else None
             reason = (TerminationReason.CONTEXT_BUDGET if isinstance(exc, ContextBudgetExceeded)
+                      or account == 'context_chars'
                       else TerminationReason.TOOL_BUDGET if isinstance(exc, ToolBudgetExceeded)
+                      or account == 'tool_call'
                       else TerminationReason.CANCELLED if stop_event.is_set()
+                      else TerminationReason.ROUND_BUDGET if account in ('model_call', 'http_attempt')
                       else TerminationReason.FAILED)
             self.termination = TurnTermination(reason, str(exc))
         finally:
@@ -2036,6 +2040,41 @@ class RuntimeCore(SubtaskCoordinator):
         on_reasoning: Optional[Callable[[str], None]],
     ) -> Iterator[str]:
         """Send each VI result to the model in an independent bounded turn."""
+
+        if reports and all(isinstance(report, dict) and report.get("representation") == "saved-graph-ir"
+                           and report.get("tool") in {"convert_vi_batch", "convert_vi_folder"}
+                           for report in reports):
+            summaries = []
+            for report in reports:
+                summary = {key: report[key] for key in (
+                    "tool", "target", "representation", "ok", "degraded", "canceled",
+                    "total_files", "processed_files", "succeeded", "degraded_files", "failed",
+                    "sdk_entries", "shared_sdk", "report_file") if key in report}
+                summary["results"] = []
+                for index, item in enumerate(self._full_batch_results(report), start=1):
+                    row = {key: item[key] for key in (
+                        "ok", "degraded", "syntax_ok", "requested_target_status",
+                        "errors", "error_codes") if key in item}
+                    row.update(index=index, vi_name=Path(str(item.get("vi_path", ""))).name)
+                    if item.get("ok") is False:
+                        row["vi_path"] = item.get("vi_path", "")
+                    summary["results"].append(row)
+                summaries.append(summary)
+            prompt = ("用户请求：\n" + user_request + "\n\n保存图批量转换的实际结果：\n"
+                      + json.dumps(summaries, ensure_ascii=False, default=str)
+                      + "\n请一次简要汇总，不逐个依赖发起模型说明。total_files 是请求根数量，"
+                      "processed_files 是包含依赖的处理数；直接采用状态和计数，不自行改判。"
+                      "输入是保存图 IR，无 Advisor 伪代码不代表失败。syntax_ok 仅代表语法；"
+                      "生成候选、SDK 共享与行为等价/生产替换分别说明。行为未验证，不推测节点逻辑；"
+                      "失败、取消、降级和共享诊断如实保留。HLS 仍是外部调用。")
+            yield from self.stream([{"role": "user", "content": prompt}], stop_event,
+                                   on_reasoning=on_reasoning)
+            if (not stop_event.is_set()
+                    and (self.termination is None or self.termination.reason == TerminationReason.COMPLETED)
+                    and not any(item.get("ok") is True for summary in summaries
+                                for item in summary["results"])):
+                self.termination = TurnTermination(TerminationReason.FAILED, "没有成功生成的 VI")
+            return
 
         jobs: List[tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
         failures: List[Dict[str, Any]] = []

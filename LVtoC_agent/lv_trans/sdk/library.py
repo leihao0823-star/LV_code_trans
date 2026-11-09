@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import weakref
 import threading
 from dataclasses import asdict, dataclass, field
@@ -487,10 +488,11 @@ class SDKLibrary:
         self.save(sdk_dir)
         return sdk_dir
 
-    def save(self, directory: str | Path) -> None:
+    def save(self, directory: str | Path, *, compact_filenames: bool = False) -> None:
         """
         持久化到目录：JSON 存结构，converted_* 按 stem 拆文件。
         index.json 把 stem 映回原始路径键，load 时才能恢复跨机路径。
+        compact_filenames 仅缩短文件名；索引、接口及代码内容保持原格式。
         """
         _publication_write_root(self, directory)
         root = Path(directory)
@@ -512,7 +514,8 @@ class SDKLibrary:
         index: dict[str, str] = {}
         used: set[str] = set()
         for k, ir in self.converted_functions.items():
-            stem = Path(k).stem.replace(" ", "_")
+            stem = ("vi_" + hashlib.sha256(k.encode("utf-8")).hexdigest()[:16]
+                    if compact_filenames else Path(k).stem.replace(" ", "_"))
             base, i = stem, 2
             while stem in used:
                 stem = f"{base}_{i}"

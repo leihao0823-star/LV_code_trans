@@ -1,0 +1,756 @@
+{
+  "oracle": "LabVIEW 2020 x64 20.0.1f1; live readback 2026-11-08; FXP verified through native saved DFDS",
+  "source_sha256": {
+    "Mapping_Trans_Common_Change_AO_Limit_For_16vAO.vi": "479bc86aeba2d14d3f9a93363c1d9675fe4abe8a9cff839131dc3ee87c3aa060",
+    "FPGA_Sim_Trans_Machine_Hall theta.vi": "919f38a59fad01cd97f6ec6e1409dc72c3b2afd0c3b1e037160879798f56b83a",
+    "FPGA_Sim_Trans_Machine_Zpulse.vi": "7f0d15421df6ffb2db918f2b03605b72f4f04ee5229fbee5a6576e7b1676229c",
+    "SHIL_Utility_Dgree_to_1.vi": "9cc95079bb9b1d73c4fecf49ede9291f25d287a366d7216df025b9367f240922",
+    "FPGA_Sim_Trans_Hall to and or.vi": "7ca9b8429dae51ffca1de40279dfb6faf2d9b0f1e39d09370df159a46a6112e9"
+  },
+  "cases": [
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -720.0,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -360.0,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -180.001,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -180.0,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -179.999,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -90.0,
+      "native": {
+        "output_11": -0.5
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -1.0,
+      "native": {
+        "output_11": -0.00555419921875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 0.0,
+      "native": {
+        "output_11": 0.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 1.0,
+      "native": {
+        "output_11": 0.00555419921875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 90.0,
+      "native": {
+        "output_11": 0.5
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 179.999,
+      "native": {
+        "output_11": 0.999969482421875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.0,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.001,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 359.0,
+      "native": {
+        "output_11": -0.00555419921875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 360.0,
+      "native": {
+        "output_11": 0.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 540.0,
+      "native": {
+        "output_11": 0.999969482421875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 720.0,
+      "native": {
+        "output_11": 0.999969482421875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -0.01922607421875,
+      "native": {
+        "output_11": -0.0001220703125
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -0.01373291015625,
+      "native": {
+        "output_11": -6.103515625e-05
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -0.00823974609375,
+      "native": {
+        "output_11": -6.103515625e-05
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": -0.00274658203125,
+      "native": {
+        "output_11": 0.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 0.00274658203125,
+      "native": {
+        "output_11": 0.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 0.00823974609375,
+      "native": {
+        "output_11": 6.103515625e-05
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 0.01373291015625,
+      "native": {
+        "output_11": 6.103515625e-05
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 0.01922607421875,
+      "native": {
+        "output_11": 0.0001220703125
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 179.98077392578125,
+      "native": {
+        "output_11": 0.9998779296875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 179.98626708984375,
+      "native": {
+        "output_11": 0.99993896484375
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 179.99176025390625,
+      "native": {
+        "output_11": 0.99993896484375
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 179.99725341796875,
+      "native": {
+        "output_11": 0.999969482421875
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.00274658203125,
+      "native": {
+        "output_11": -1.0
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.00823974609375,
+      "native": {
+        "output_11": -0.99993896484375
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.01373291015625,
+      "native": {
+        "output_11": -0.99993896484375
+      }
+    },
+    {
+      "module": "shil_utility_dgree_to_1",
+      "input": 180.01922607421875,
+      "native": {
+        "output_11": -0.9998779296875
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -720.0,
+      "native": {
+        "array": [
+          -2147483646
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -1.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -360.0,
+      "native": {
+        "array": [
+          -2147483646
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -1.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -180.00100708007812,
+      "native": {
+        "array": [
+          -2147483646
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -1.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -180.0,
+      "native": {
+        "array": [
+          -2147483646
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -1.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -179.99899291992188,
+      "native": {
+        "array": [
+          -2147471614
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -0.9999943971633911
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -90.0,
+      "native": {
+        "array": [
+          -1073741822
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -0.5
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -1.0,
+      "native": {
+        "array": [
+          -11930622
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -0.005555629730224609
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 0.0,
+      "native": {
+        "array": [
+          2
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 1.0,
+      "native": {
+        "array": [
+          11930370
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.005555510520935059
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 90.0,
+      "native": {
+        "array": [
+          1073741826
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.5
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 179.99899291992188,
+      "native": {
+        "array": [
+          2147471618
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.9999943971633911
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 180.0,
+      "native": {
+        "array": [
+          2147483394
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.9999998807907104
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 180.00100708007812,
+      "native": {
+        "array": [
+          2147483394
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.9999998807907104
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 360.0,
+      "native": {
+        "array": [
+          2147483394
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.9999998807907104
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 720.0,
+      "native": {
+        "array": [
+          2147483394
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.9999998807907104
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -7.510185241699219e-05,
+      "native": {
+        "array": [
+          -1022
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -4.76837158203125e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -5.364418029785156e-05,
+      "native": {
+        "array": [
+          -766
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -3.5762786865234375e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -3.218650817871094e-05,
+      "native": {
+        "array": [
+          -510
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -2.384185791015625e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": -1.0728836059570312e-05,
+      "native": {
+        "array": [
+          -254
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": -1.1920928955078125e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 1.0728836059570312e-05,
+      "native": {
+        "array": [
+          2
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 0.0
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 3.218650817871094e-05,
+      "native": {
+        "array": [
+          258
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 1.1920928955078125e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 5.364418029785156e-05,
+      "native": {
+        "array": [
+          514
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 2.384185791015625e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_zpulse",
+      "input": 7.510185241699219e-05,
+      "native": {
+        "array": [
+          770
+        ],
+        "rising_edge": 2,
+        "z_pulse_start_angle": 3.5762786865234375e-07
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -1.0,
+      "native": {
+        "array": [
+          -2147483645
+        ],
+        "uvw": 3
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.999969482421875,
+      "native": {
+        "array": [
+          -2147418109
+        ],
+        "uvw": 3
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.66668701171875,
+      "native": {
+        "array": [
+          -1431699453
+        ],
+        "uvw": 3
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.666656494140625,
+      "native": {
+        "array": [
+          -1431633919
+        ],
+        "uvw": 1
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.6666259765625,
+      "native": {
+        "array": [
+          -1431568383
+        ],
+        "uvw": 1
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.5,
+      "native": {
+        "array": [
+          -1073741823
+        ],
+        "uvw": 1
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.333343505859375,
+      "native": {
+        "array": [
+          -715849727
+        ],
+        "uvw": 1
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.33331298828125,
+      "native": {
+        "array": [
+          -715784187
+        ],
+        "uvw": 5
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -0.333282470703125,
+      "native": {
+        "array": [
+          -715718651
+        ],
+        "uvw": 5
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": -3.0517578125e-05,
+      "native": {
+        "array": [
+          -65531
+        ],
+        "uvw": 5
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.0,
+      "native": {
+        "array": [
+          4
+        ],
+        "uvw": 4
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 3.0517578125e-05,
+      "native": {
+        "array": [
+          65540
+        ],
+        "uvw": 4
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.333282470703125,
+      "native": {
+        "array": [
+          715718660
+        ],
+        "uvw": 4
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.33331298828125,
+      "native": {
+        "array": [
+          715784198
+        ],
+        "uvw": 6
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.333343505859375,
+      "native": {
+        "array": [
+          715849734
+        ],
+        "uvw": 6
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.6666259765625,
+      "native": {
+        "array": [
+          1431568390
+        ],
+        "uvw": 6
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.666656494140625,
+      "native": {
+        "array": [
+          1431633922
+        ],
+        "uvw": 2
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.66668701171875,
+      "native": {
+        "array": [
+          1431699458
+        ],
+        "uvw": 2
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.99993896484375,
+      "native": {
+        "array": [
+          2147352578
+        ],
+        "uvw": 2
+      }
+    },
+    {
+      "module": "fpga_sim_trans_machine_hall_theta",
+      "input": 0.999969482421875,
+      "native": {
+        "array": [
+          2147418114
+        ],
+        "uvw": 2
+      }
+    },
+    {
+      "module": "mapping_trans_common_change_ao_limit_for_16vao",
+      "input": {
+        "limit_max": 16.0,
+        "limit_min": -16.0,
+        "scale": 1.600000023841858
+      },
+      "native": {
+        "limit_max_out": 65535.0,
+        "limit_min_out": 0.0
+      }
+    },
+    {
+      "module": "mapping_trans_common_change_ao_limit_for_16vao",
+      "input": {
+        "limit_max": 10.0,
+        "limit_min": -10.0,
+        "scale": 1.0
+      },
+      "native": {
+        "limit_max_out": 65535.0,
+        "limit_min_out": 0.0
+      }
+    },
+    {
+      "module": "mapping_trans_common_change_ao_limit_for_16vao",
+      "input": {
+        "limit_max": 0.0,
+        "limit_min": 0.0,
+        "scale": 1.600000023841858
+      },
+      "native": {
+        "limit_max_out": 32767.5,
+        "limit_min_out": 32767.5
+      }
+    },
+    {
+      "module": "mapping_trans_common_change_ao_limit_for_16vao",
+      "input": {
+        "limit_max": 1.25,
+        "limit_min": -2.5,
+        "scale": 2.0
+      },
+      "native": {
+        "limit_max_out": 34815.46875,
+        "limit_min_out": 28671.5625
+      }
+    },
+    {
+      "module": "mapping_trans_common_change_ao_limit_for_16vao",
+      "input": {
+        "limit_max": -16.0,
+        "limit_min": 16.0,
+        "scale": 1.600000023841858
+      },
+      "native": {
+        "limit_max_out": 0.0,
+        "limit_min_out": 65535.0
+      }
+    }
+  ]
+}

@@ -726,11 +726,61 @@ def test_batch_transport_keeps_entire_latest_request_including_middle_and_tail(m
     assert request in captured[0]['messages'][-1]['content']
 
 
+@pytest.mark.parametrize('all_failed', [False, True])
+def test_saved_graph_conversion_summarizes_closure_in_one_bounded_model_turn(monkeypatch, all_failed):
+    config = EffectiveRunConfig(agent_fields={'max_agent_rounds': 1}, api_key='test-key')
+    client = AgentRuntime(ModelSettings(api_key='test-key'), run_configuration=config)
+    report = {'tool': 'convert_vi_batch', 'representation': 'saved-graph-ir',
+              'ok': False, 'total_files': 35, 'processed_files': 156,
+              'succeeded': 0, 'degraded_files': 0 if all_failed else 155, 'failed': 156 if all_failed else 1,
+              'shared_sdk': {'loaded': 156, 'used': 154}, 'results': [
+                  {'vi_path': 'D:/approved{}.vi'.format(i), 'ok': i != 155 and not all_failed,
+                   'degraded': i != 155 and not all_failed, 'syntax_ok': i != 155 and not all_failed,
+                   'requested_target_status': 'not_verified' if i != 155 and not all_failed else 'failed',
+                   'error_codes': [] if i != 155 and not all_failed else ['GRAPH_DEPENDENCY_FAILED'],
+                   'generated_source': 'excluded large generated body'} for i in range(156)]}
+    captured = []
+    replay(monkeypatch, [Response({'role': 'assistant', 'content': 'Candidate summary'})], captured)
+    text = ''.join(client._stream_batch_reports([report], 'Convert approved VIs to Python',
+                                               threading.Event(), None))
+    assert text == 'Candidate summary' and len(captured) == 1
+    prompt = captured[0]['messages'][-1]['content']
+    assert 'approved155.vi' in prompt and 'GRAPH_DEPENDENCY_FAILED' in prompt
+    assert ('not_verified' in prompt) is not all_failed
+    assert '"total_files": 35' in prompt
+    assert '"used": 154' in prompt and 'excluded large generated body' not in prompt
+    assert 'pseudo_chars=0' not in prompt
+    if all_failed:
+        assert client.termination.reason == TerminationReason.FAILED
+    else:
+        assert client.termination is None
+
+
 def test_batch_request_overflow_fails_before_actual_http(monkeypatch):
     from lv_trans.agent.context import ContextBudgetExceeded
     client = AgentRuntime(ModelSettings(api_key='test-key', max_input_chars=16000))
     with pytest.raises(ContextBudgetExceeded):
         list(client._stream_batch_reports([batch_report()], 'x' * 17000, threading.Event(), None))
+
+
+@pytest.mark.parametrize('account,reason', [('model_call', TerminationReason.ROUND_BUDGET),
+                                         ('http_attempt', TerminationReason.ROUND_BUDGET),
+                                         ('context_chars', TerminationReason.CONTEXT_BUDGET)])
+def test_task_budget_exhaustion_preserves_runtime_failure_reason(monkeypatch, account, reason):
+    from dataclasses import replace
+    from lv_trans.application.context import BudgetExceeded, ExecutionContext, TaskLedger
+    from lv_trans.contracts.budgets import default_finite_budget_profile
+    profile = default_finite_budget_profile()
+    profile = (replace(profile, context_chars=1) if account == 'context_chars' else
+               replace(profile, accounts=replace(profile.accounts, **{account: 0})))
+    client = AgentRuntime(ModelSettings(api_key='test-key'))
+    client.bind_execution_context(ExecutionContext(TaskLedger('budget-diagnostic', finite_profile=profile)))
+    captured = []
+    replay(monkeypatch, [], captured)
+    with pytest.raises(BudgetExceeded) as caught:
+        list(client.agent_stream([{'role': 'user', 'content': 'Hello'}], threading.Event(), Registry()))
+    assert caught.value.account == account and not captured
+    assert client.termination.reason == reason
 
 
 @pytest.mark.parametrize('continuation', [False, True])

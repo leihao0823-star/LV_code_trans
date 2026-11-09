@@ -44,7 +44,8 @@ def _assert_launcher_released(launcher):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is required for the Electron host contract")
-def test_electron_uses_one_memory_session_for_the_window_and_permission_policy(tmp_path):
+@pytest.mark.parametrize("packaged", [False, True])
+def test_electron_uses_one_memory_session_for_the_window_and_permission_policy(tmp_path, packaged):
     program = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -52,13 +53,15 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const source = fs.readFileSync(process.argv[1], 'utf8');
-let selected, options, permission, preferences;
+let selected, options, permission, preferences, backendArgs, userData;
+const packaged = process.argv[3] === 'true';
 const memory = { setPermissionRequestHandler(callback) { permission = callback; } };
 const sessions = { fromPartition(name, values) { selected = name; options = values; return memory; } };
 Object.defineProperty(sessions, 'defaultSession', { get() { throw new Error('persistent default session used'); } });
 const app = new EventEmitter();
 Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
-  getPath: () => process.argv[2], isPackaged: true });
+  getPath: () => process.argv[2], isPackaged: packaged,
+  setPath(name, value) { assert.equal(name, 'userData'); userData = value; } });
 const child = new EventEmitter();
 child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
 child.stderr = { resume() {} }; child.stdin = { write() {} };
@@ -68,12 +71,17 @@ class Window extends EventEmitter {
   loadURL() { return Promise.resolve(); }
 }
 const electron = { app, session: sessions, BrowserWindow: Window, Menu: { setApplicationMenu() {} }, dialog: {} };
-const dependencies = { electron, 'node:child_process': { spawn: () => child },
+const dependencies = { electron, 'node:child_process': { spawn: (_exe, args) => { backendArgs = args; return child; } },
   'node:fs': { mkdirSync() {} }, 'node:path': path };
 vm.runInNewContext(source, { require: (name) => dependencies[name],
-  process: { env: {}, resourcesPath: '/owned/resources' }, __dirname: '/owned/app', URL });
+  process: { env: { LV_AGENT_BACKEND_EXE: '/owned/python.exe',
+    LV_AGENT_BACKEND_ARGS: '["-B","-m","lv_trans.experimental.saved_graph_app"]',
+    LV_AGENT_DEV_USER_DATA: process.argv[2] }, resourcesPath: '/owned/resources' },
+  __dirname: '/owned/app', URL });
 (async () => {
   await Promise.resolve();
+  assert.equal(JSON.stringify(backendArgs), packaged ? '[]' : '["-B","-m","lv_trans.experimental.saved_graph_app"]');
+  assert.equal(userData, packaged ? undefined : path.resolve(process.argv[2]));
   child.stdout.emit('data', 'LVAGENT_READY http://127.0.0.1:8312/#bootstrap=synthetic_nonce\n');
   assert.equal(selected, 'lvagent-workbench');
   assert.equal(selected.startsWith('persist:'), false);
@@ -86,7 +94,7 @@ vm.runInNewContext(source, { require: (name) => dependencies[name],
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     result = subprocess.run([shutil.which("node"), "-e", program,
-        str(Path(__file__).resolve().parents[1] / "desktop/main.cjs"), str(tmp_path)],
+        str(Path(__file__).resolve().parents[1] / "desktop/main.cjs"), str(tmp_path), str(packaged).lower()],
         capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
 

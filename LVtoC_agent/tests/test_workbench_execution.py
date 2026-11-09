@@ -1674,6 +1674,9 @@ def test_result_adapter_fail_closed_missing_proof_target_and_progress(tmp_path):
     assert normalize_tool_status("inspect_vi_batch", {"ok": True, "results": [{"ok": False}]}) == "failed"
     assert normalize_tool_status("read_vi_section", {"section_text": "raw"}) == "failed"
     assert normalize_tool_status("read_vi_section", {"total_chars": 2, "section_text": "raw"}) == "succeeded"
+    assert normalize_tool_status("read_vi_section", {"total_chars": 2, "section_text": "raw", "degraded": True}) == "degraded"
+    assert normalize_tool_status("read_vi_section", {"total_chars": 0, "degraded": True}) == "failed"
+    assert normalize_tool_status("read_vi_section", {"total_chars": 2, "degraded": True, "canceled": True}) == "canceled"
     assert proof_summary(dict(proof, error="secret", runtime="private-path", source="raw", compile="passed")) == {
             "generated": True, "status": "succeeded", "contract": "passed", "code_review": "passed",
             "lowering": "success",

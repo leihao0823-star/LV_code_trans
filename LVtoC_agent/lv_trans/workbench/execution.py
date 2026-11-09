@@ -256,6 +256,7 @@ class ExecutionEngine:
         hooks_factory: Optional[Callable[[threading.Event], CancelHooks]] = None,
         force_ttl_seconds: float = FORCE_CHALLENGE_TTL_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
+        finite_budget_profile=None,
     ) -> None:
         self._committer = run_committer
         self._runs = run_repository
@@ -271,6 +272,11 @@ class ExecutionEngine:
         self._hooks_factory = hooks_factory
         self._force_ttl = float(force_ttl_seconds)
         self._monotonic = monotonic
+        from ..contracts.budgets import FiniteBudgetProfile
+        self._finite_budget_profile = (default_finite_budget_profile()
+                                       if finite_budget_profile is None else finite_budget_profile)
+        if type(self._finite_budget_profile) is not FiniteBudgetProfile:
+            raise TypeError("Expected a FiniteBudgetProfile")
         # RLock：submit 的关闭分支在持锁状态下也会走 _fail_silent 的句柄清理。
         self._lock = threading.RLock()
         self._handles: Dict[str, _ActiveRun] = {}
@@ -328,7 +334,7 @@ class ExecutionEngine:
             client=None,
             config_summary=dict(config_summary or {}),
             run_configuration=run_configuration,
-            execution_context=ExecutionContext(TaskLedger(request_id, finite_profile=default_finite_budget_profile()), owner_resources=self._owner_resources),
+            execution_context=ExecutionContext(TaskLedger(request_id, finite_profile=self._finite_budget_profile), owner_resources=self._owner_resources),
         )
         handle = _ActiveRun(execution=execution)
         execution.publish_tool_result = lambda result: self._publish_tool_result(handle, result)

@@ -11,9 +11,9 @@
       "version": "lv-trans 0.3.0; 2026-11-03 current docs and synchronized project-change workflow"
     },
     "README.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "docs/README.md": {
       "acceptance": "默认桌面统一运行文件、配额/租约/回收及设置入口已接线；旧数据不自动迁移，外部进程写入按阶段核对；验证、完整门禁及包字节以更新记录为准，不提升既有未验资格。",
@@ -59,9 +59,9 @@
       "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/文档治理/运行与开发.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "docs/项目更新文档.md": {
       "acceptance": "目录/当前状态/记录分区及原生便携规则同步；仅文档静态核对，不提高产品、实机、性能或发布资格。",
@@ -74,9 +74,9 @@
       "version": "lv-trans 0.3.0; 2026-10-30 docs consolidation; product implementation through section 123"
     },
     "docs/项目架构文档/VIRobotics逆向可行性评估.md": {
-      "acceptance": "IOExpansion 同源 35 个样本完成只读消费和正式 IR 差分。主 VI 和同批 34 个子 VI 已从保存图 IR 发射 Python。11 个样本直测 33 组、672 字一致，29 个样本经主链进入。真实打包 HLS 两槽及四组主 VI 完整 452 字一致。生产转换与未覆盖分支待验。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "proposed",
-      "version": "lv-trans 0.3.0; IOExpansion saved-graph main IR differential 2026-11-07"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "docs/项目架构文档/代码生成与测试交付门禁设计.md": {
       "acceptance": "本机桌面exe目标；构建准备/冻结入口/导入失败定向合同，不代表实际构建安装或高级生成代码行为资格；VM非本期前置",
@@ -89,19 +89,19 @@
       "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目架构文档/当前项目代码流程.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "docs/项目架构文档/当前项目代码说明.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "docs/项目架构文档/架构优化阶段总结与剩余工作.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
+      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
     },
     "web/README.md": {
       "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",

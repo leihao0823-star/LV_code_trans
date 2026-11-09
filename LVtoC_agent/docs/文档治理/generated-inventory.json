@@ -1104,7 +1104,7 @@
     }
   ],
   "tool_result_source": "lv_trans/agent/tool_results.py",
-  "tool_result_source_sha256": "5ba3bfa363ca52d2417402596aae627c060d5ef63f04cbf25210018ca38f5c04",
+  "tool_result_source_sha256": "73a335e1060a468b420a2fc3d7d5663e93158e55d637085cb34472b513a2e14f",
   "tool_source": "lv_trans/agent/tool_definitions.py",
   "tool_source_sha256": "18bce8128502d03b017670fe2057c1ac2d333484f52ae9bcd92fa4305535e96b",
   "tools": [

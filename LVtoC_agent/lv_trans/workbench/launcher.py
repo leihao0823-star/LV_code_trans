@@ -110,6 +110,7 @@ class WorkbenchLauncher:
         stop_is_final: Optional[threading.Event] = None,
         stop_busy: Optional[Callable[[], None]] = None,
         failure_reporter: Optional[Callable[[str], None]] = None,
+        service_factory: Optional[Callable[..., Any]] = None,
         stderr: Any = None,
     ) -> None:
         self._data_dir_override = data_dir
@@ -120,6 +121,7 @@ class WorkbenchLauncher:
         self._stop_is_final = stop_is_final
         self._stop_busy = stop_busy
         self._failure_reporter = failure_reporter
+        self._service_factory = service_factory
         self._stderr = stderr or sys.stderr
         # 运行期状态（start 后可观测，供测试断言线程回收/端口等）。
         self.service: Any = None
@@ -240,7 +242,7 @@ class WorkbenchLauncher:
             def settings_reader() -> Any:
                 return cell["service"].settings
 
-            self.service = WorkbenchService.open(
+            self.service = (self._service_factory or WorkbenchService.open)(
                 db_path,
                 launch_session=launch_session,
                 client_factory=make_client_factory(
