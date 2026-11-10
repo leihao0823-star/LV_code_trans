@@ -210,9 +210,16 @@ def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
                                "sources": {str(source): digest}}
     reply_file = provider.workspace.path / "fixture-replies.json"
     reply_file.write_text(json.dumps(replies), encoding="utf-8")
-    code = ("import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());"
-            "v=json.loads(Path(" + repr(str(reply_file)) + ").read_text(encoding='utf-8'))")
-    command(provider, monkeypatch, code + ";v=v[r['vi_path']];v['request_id']=r['request_id'];print(json.dumps(v))")
+    code = """import json, sys
+from pathlib import Path
+values = json.loads(Path({reply_file!r}).read_text(encoding="utf-8"))
+for _ in (sys.stdin if "--serve" in sys.argv else [None]):
+    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    value = values[request["vi_path"]]
+    value["request_id"] = request["request_id"]
+    print(json.dumps(value), flush=True)
+""".format(reply_file=str(reply_file))
+    command(provider, monkeypatch, code)
 
 
 @pytest.mark.parametrize("case", ["partial", "cycle", "limit"])
@@ -449,6 +456,8 @@ def test_persistent_sdk_is_shared_only_after_fresh_generation(owned, monkeypatch
     pointer = workspace.path / "reports/saved_graph_sdk.json"
     manifest = json.loads(pointer.read_text(encoding="utf-8"))
     directory = workspace.path / manifest["directory"]
+    assert manifest["schema"] == 2 and len(manifest["files"]) == 2
+    assert all(Path(name).suffix == ".py" for name in manifest["files"])
     if tamper == "source":
         child.write_bytes(b"changed child")
     elif tamper == "code":
@@ -457,7 +466,7 @@ def test_persistent_sdk_is_shared_only_after_fresh_generation(owned, monkeypatch
         manifest["implementation"] = "old"
         pointer.write_text(json.dumps(manifest), encoding="utf-8")
     elif tamper == "extra_file":
-        (directory / "converted_functions/extra.json").write_text("{}", encoding="utf-8")
+        (directory / "extra.json").write_text("{}", encoding="utf-8")
     workspace.storage.finish(workspace.unit_id, retained=True)
     new = workspace.storage.begin("sdk-shared-" + uuid.uuid4().hex)
     other = SavedGraphProvider(python_executable=sys.executable, dependency_path=root.parent,
@@ -711,8 +720,11 @@ def test_owned_worker_failure_is_bounded_and_released(owned, monkeypatch, code, 
     assert provider._process.poll() is not None
 
 
-def test_cancel_reaps_owned_process_and_refuses_reuse(owned, monkeypatch):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_cancel_reaps_owned_process_and_refuses_reuse(owned, monkeypatch, persistent):
     provider, source, _ = owned
+    if persistent:
+        provider.open_reader()
     command(provider, monkeypatch, "import time;time.sleep(20)")
     results = []
     thread = threading.Thread(target=lambda: results.append(provider.extract(ExtractionRequest(source))))
@@ -746,6 +758,7 @@ def test_typed_ir_uses_existing_single_consumer_without_advisor(owned, monkeypat
 
 def test_saved_graph_c_batch_delivers_native_artifact(owned, monkeypatch):
     from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_checkpoint import SavedGraphCheckpoint
     from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     from test_c_typed_runtime import compile_and_run
     provider, source, workspace = owned
@@ -757,6 +770,13 @@ def test_saved_graph_c_batch_delivers_native_artifact(owned, monkeypatch):
     assert item.artifact["abi"] == "saved-graph-value-c-v1"
     assert item.artifact["behavior"] == "not_verified"
     assert item.source_file.endswith(".c")
+    c_checkpoint = SavedGraphCheckpoint(workspace, source.parent, target="c")
+    c_checkpoint.load()
+    assert len(c_checkpoint.previous) == 1 and not c_checkpoint.diagnostics
+    python_checkpoint = SavedGraphCheckpoint(workspace, source.parent, target="python")
+    python_checkpoint.load()
+    assert not python_checkpoint.previous
+    assert python_checkpoint.diagnostics == ["checkpoint_schema_mismatch"]
     files = {Path(p).name: Path(p).read_text(encoding="utf-8") for p in item.artifact["files"]}
     compile_and_run('''#include "Fixture.h"
 int main(void) {
@@ -1006,3 +1026,211 @@ def test_frozen_worker_uses_packaged_source_archive(owned, tmp_path, monkeypatch
     archive = tmp_path / "lv_trans_worker_sources.zip"
     archive.write_bytes(b"source archive fixture")
     assert str(archive) in provider._command(workspace.path / "request.json")
+
+
+def test_parallel_workbench_cache_revalidates_sources_dependencies_and_targets(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    original, root, workspace = owned
+    store = workspace.storage
+    left, right = root.with_name("Left.vi"), root.with_name("Right.vi")
+    left.write_bytes(b"left")
+    right.write_bytes(b"right")
+    calls = {root.name: [left, right]}
+    serial_fork = SavedGraphProvider.fork
+
+    def fork(self, child_workspace):
+        child = serial_fork(self, child_workspace)
+        graph_worker(child, [root, left, right], calls, monkeypatch)
+        return child
+
+    monkeypatch.setattr(SavedGraphProvider, "fork", fork)
+
+    def convert(target):
+        unit = store.begin("parallel-cache-regression")
+        provider = serial_fork(original, unit)
+        graph_worker(provider, [root, left, right], calls, monkeypatch)
+        session = SavedGraphSession(provider, parse_workers=3, persistent_sources=True)
+        converter = SavedGraphBatchConverter(session=session, convert_workers=3, persistent_emission=True)
+        result = converter.convert_paths([root], target)
+        assert result.failed == result.skipped == 0 and len(result.items) == 3
+        assert not session.resource_observation().pending
+        store.finish(unit.unit_id, retained=True)
+        for _ in range(20):
+            if not store.collect()["pending"]:
+                break
+        else:
+            pytest.fail("Released parser shards did not drain")
+        return result.validation_preflight["saved_graph_cache"], unit
+
+    cold, _ = convert(TargetLanguage.PYTHON)
+    warm, _ = convert(TargetLanguage.PYTHON)
+    assert (cold["source_hits"], cold["emission_hits"]) == (0, 0)
+    assert (warm["source_hits"], warm["emission_hits"]) == (3, 3)
+    left.write_bytes(b"left changed")
+    incremental, _ = convert(TargetLanguage.PYTHON)
+    assert (incremental["source_hits"], incremental["emission_hits"]) == (2, 1)
+    first_c, c_unit = convert(TargetLanguage.C)
+    assert (first_c["source_hits"], first_c["emission_hits"]) == (3, 0)
+    pointer = c_unit.path / "reports/saved_graph_emission_c.json"
+    # A corrupt local file must not acquire producer trust from its own metadata.
+    pointer.write_bytes(pointer.read_bytes() + b" ")
+    rebuilt, _ = convert(TargetLanguage.C)
+    assert (rebuilt["source_hits"], rebuilt["emission_hits"]) == (3, 0)
+    assert rebuilt["diagnostics"] == ["GRAPH_EMISSION_CACHE_REJECTED"]
+
+
+def test_parallel_closure_still_authorizes_cached_dependencies(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    provider, root, workspace = owned
+    child = root.with_name("Child.vi")
+    child.write_bytes(b"child")
+    calls = {root.name: [child]}
+    graph_worker(provider, [root, child], calls, monkeypatch)
+    first = SavedGraphSession(provider, persistent_sources=True)
+    _, tree, _ = first.walk([root])
+    assert tree.succeeded == 2
+    workspace.storage.finish(workspace.unit_id, retained=True)
+
+    fresh_workspace = workspace.storage.begin("new-authorization")
+    fresh = provider.fork(fresh_workspace)
+    graph_worker(fresh, [root, child], calls, monkeypatch)
+    second = SavedGraphSession(fresh, parse_workers=2, persistent_sources=True)
+
+    def authorize(path):
+        if path == child:
+            raise PermissionError("child approval revoked")
+
+    try:
+        with pytest.raises(PermissionError, match="approval revoked"):
+            second.walk([root], authorize=authorize)
+        assert not second.resource_observation().pending
+    finally:
+        workspace.storage.finish(fresh_workspace.unit_id)
+
+
+def test_workbench_explicit_refresh_reloads_saved_sources(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
+
+    provider, root, workspace = owned
+    successful_worker(provider, root, monkeypatch)
+    storage = workspace.storage
+    assert SavedGraphSession(provider, persistent_sources=True).walk([root])[1].succeeded == 1
+    storage.finish(workspace.unit_id, retained=True)
+
+    unit = storage.begin("explicit-reread")
+    fresh = provider.fork(unit)
+    successful_worker(fresh, root, monkeypatch)
+    session = SavedGraphSession(fresh, persistent_sources=True)
+    registry = SavedGraphWorkbenchRegistry(session=session)
+    registry.set_user_approved_paths([str(root)])
+    try:
+        assert session.walk([root])[1].succeeded == 1
+        assert session.persisted_hits == 1 and session.worker_requests == 0
+        registry.authorize_from_messages([{"role": "user", "content": '\u91cd\u65b0\u89e3\u6790 "' + str(root) + '"'}])
+        assert session.walk([root], authorize=registry._validated_vi_path)[1].succeeded == 1
+        assert session.persisted_hits == 1 and session.worker_requests == 1
+    finally:
+        storage.finish(unit.unit_id)
+
+
+def test_workbench_batch_cancellation_before_preflight_is_reported(owned, monkeypatch):
+    from lv_trans.application.context import AdmissionRejected
+
+    provider, source, workspace = owned
+    registry, _ = saved_workbench(provider, source, workspace)
+
+    def cancel(*args, **kwargs):
+        provider.request_cancel()
+        raise AdmissionRejected("canceled before the batch preflight")
+
+    monkeypatch.setattr(registry.session, "walk", cancel)
+    result = registry.execute("convert_vi_batch", {"vi_paths": [str(source)], "target": "python"})
+    assert not result["ok"] and result["canceled"]
+    item, = result["results"]
+    assert item["error_codes"] == ["CANCELED"] and not item["source_file"]
+
+def test_reader_reuses_process_only_while_the_closure_owns_it(owned, monkeypatch):
+    provider, source, _ = owned
+    child = source.with_name("Child.vi")
+    child.write_bytes(b"child")
+    graph_worker(provider, [source, child], {}, monkeypatch)
+    provider.open_reader()
+    try:
+        first = provider.extract(ExtractionRequest(source))
+        second = provider.extract(ExtractionRequest(child))
+        assert first.ok and second.ok
+        a, b = (result.diagnostics["worker"] for result in (first, second))
+        assert a["pid"] == b["pid"] and a["request_id"] != b["request_id"]
+        assert provider.can_read() and provider.resource_observation().pending
+    finally:
+        provider.close_reader()
+    assert not provider.resource_observation().pending
+    assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "CANCELED"
+
+
+@pytest.mark.parametrize("failure", ["GRAPH_TIMEOUT", "GRAPH_RESPONSE_LIMIT", "GRAPH_INVALID_REPLY"])
+def test_reader_fault_retires_process_before_another_vi(owned, monkeypatch, failure):
+    provider, source, _ = owned
+    child = source.with_name("Child.vi")
+    child.write_bytes(b"child")
+    provider.timeout_seconds = 1 if failure == "GRAPH_TIMEOUT" else 10
+    provider.max_response_bytes = 1024
+    code = """import json, sys, time
+from pathlib import Path
+for _ in sys.stdin:
+    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    if Path(request["vi_path"]).name == {name!r}:
+        if {failure!r} == "GRAPH_TIMEOUT":
+            time.sleep(20)
+        elif {failure!r} == "GRAPH_RESPONSE_LIMIT":
+            print("x" * 2000, flush=True)
+        else:
+            print("invalid reply", flush=True)
+        continue
+    print(json.dumps(dict(protocol=1, request_id=request["request_id"], ok=False,
+        diagnostic=dict(code="UNSUPPORTED_NODE", detail="fixture", path=request["vi_path"]))), flush=True)
+""".format(name=source.name, failure=failure)
+    command(provider, monkeypatch, code)
+    provider.open_reader()
+    try:
+        first = provider.extract(ExtractionRequest(source))
+        retired = provider._process
+        assert first.errors[0]["code"] == failure and retired.poll() is not None
+        assert first.diagnostics["worker"]["pid"] == retired.pid
+        assert first.diagnostics["worker"]["exit_code"] == retired.poll()
+        assert first.diagnostics["worker"]["request_id"]
+        assert not provider.resource_observation().pending
+        provider.timeout_seconds = 10
+        second = provider.extract(ExtractionRequest(child))
+        assert second.errors[0]["code"] == "UNSUPPORTED_NODE"
+        assert provider._process is not retired
+    finally:
+        provider.close_reader()
+
+
+def test_worker_xml_slots_bind_saved_path_and_content(owned, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from lv_trans.saved_graph.saved_graph_worker import _per_vi_xml_cache
+
+    _, source, workspace = owned
+    neighbor = source.with_name("Neighbor.vi")
+    neighbor.write_bytes(source.read_bytes())
+    old = lambda path: workspace.path / "one-directory"
+    extractor = SimpleNamespace(_cache_target=old)
+    cache_paths = SimpleNamespace(cleanup_legacy_cache=lambda: None,
+                                  classify=lambda path, kind: (old(path), path.name, "adhoc"))
+    monkeypatch.setitem(sys.modules, "lvkit", SimpleNamespace(extractor=extractor, cache_paths=cache_paths))
+    with _per_vi_xml_cache():
+        initial = extractor._cache_target(source)
+        assert initial != extractor._cache_target(neighbor)
+        assert initial == extractor._cache_target(source)
+        observed = source.stat()
+        source.write_bytes(b"x" * observed.st_size)
+        os.utime(source, ns=(observed.st_atime_ns, observed.st_mtime_ns))
+        assert initial != extractor._cache_target(source)
+    assert extractor._cache_target is old

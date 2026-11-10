@@ -157,6 +157,8 @@ class ManagedStorage:
             self._db.execute("CREATE TABLE IF NOT EXISTS policy (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, value TEXT NOT NULL)")
             self._db.execute("CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY, role TEXT NOT NULL, owner TEXT NOT NULL, session TEXT NOT NULL, created REAL NOT NULL, accessed REAL NOT NULL, bytes INTEGER NOT NULL, files INTEGER NOT NULL, identity TEXT NOT NULL)")
             self._db.execute("CREATE INDEX IF NOT EXISTS units_role_access ON units(role,accessed,id)")
+            self._db.execute("CREATE TABLE IF NOT EXISTS material_seals (unit_id TEXT NOT NULL, member TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(unit_id,member))")
+            self._db.execute("CREATE TRIGGER IF NOT EXISTS drop_unit_seals AFTER DELETE ON units BEGIN DELETE FROM material_seals WHERE unit_id=OLD.id; END")
             self._db.execute("PRAGMA user_version=1")
             row = self._db.execute("SELECT value FROM policy WHERE id=1").fetchone()
             if row is None:
@@ -405,18 +407,18 @@ class ManagedStorage:
             self._db.execute("UPDATE units SET bytes=bytes+?,files=files+? WHERE id=?",
                 (length - old_size, int(not existed), unit_id))
 
-    def finish(self, unit_id: str, *, retained: bool = False,
+    def finish(self, unit_id: str, *, retained: bool = False, discard: bool = False,
                released: Callable[[], bool] = lambda: True, on_released=None) -> None:
         with self._lock:
             row = self._row(unit_id)
             if row is None or row["role"] != "active" or row["session"] != self._session or unit_id in self._pending:
                 return
-            self._pending[unit_id] = (released, retained, on_released)
+            self._pending[unit_id] = (released, retained, discard, on_released)
             self._settle(only=unit_id)  # Account for this producer; do not collect others.
             self.collect()
 
     def _settle(self, *, only: Optional[str] = None) -> None:
-        for unit_id, (probe, retained, on_released) in list(self._pending.items()):
+        for unit_id, (probe, retained, discard, on_released) in list(self._pending.items()):
             if only is not None and unit_id != only:
                 continue
             if only is None and self._activity_busy.is_set():
@@ -431,7 +433,7 @@ class ManagedStorage:
             try:
                 size, files = self._measure(row)
                 role = "retained" if retained else "cache"
-                if not retained and (files <= 1 or size > self.policy.workspace_max_bytes or files > self.policy.workspace_max_files):
+                if not retained and (discard or files <= 1 or size > self.policy.workspace_max_bytes or files > self.policy.workspace_max_files):
                     role = "deleting"
             except OSError:
                 # The writer is known released, even if its files were changed.
@@ -483,8 +485,42 @@ class ManagedStorage:
                 return "expired"
             return row["role"]
 
+    def seal_material(self, unit_id: str, path: Path, content: bytes) -> None:
+        """Bind the exact producer bytes in the catalog while it still owns the writer."""
+        import hashlib
+        with self._lock:
+            row = self._row(unit_id)
+            if row is None or row["role"] != "active" or row["session"] != self._session or not self._leases.get(unit_id):
+                raise OSError("Cache material requires an active producer")
+            relative = Path(path).relative_to(self._path(row))
+            _ancestors(path)
+            if path.read_bytes() != content:
+                raise OSError("Cache material changed before sealing")
+            self._db.execute("INSERT OR REPLACE INTO material_seals VALUES (?,?,?)",
+                             (unit_id, relative.as_posix(), hashlib.sha256(content).hexdigest()))
+
+    def read_sealed_material(self, path: Path, *, limit: int) -> bytes:
+        import hashlib
+        path = Path(path)
+        unit_id = self.unit_for_path(path)
+        with self._lock:
+            row = self._row(unit_id)
+            if row is None or row["role"] == "deleting" or not self._leases.get(unit_id):
+                raise OSError("Cache material requires a live reader")
+            relative = path.relative_to(self._path(row))
+            expected = self._db.execute("SELECT digest FROM material_seals WHERE unit_id=? AND member=?",
+                                        (unit_id, relative.as_posix())).fetchone()
+        _ancestors(path)
+        if expected is None:
+            raise ValueError("Unsealed cache material")
+        with path.open("rb") as reader:
+            content = reader.read(limit + 1)
+        if len(content) > limit or hashlib.sha256(content).hexdigest() != expected[0]:
+            raise ValueError("Cache material bytes changed or exceeded the limit")
+        return content
+
     @contextmanager
-    def borrow_latest(self, relative: str):
+    def borrow_latest(self, relative: str, *, sealed: bool = False):
         """Borrow a producer's known relative material, never enroll a path.
 
         Search is bounded and only catalogued cache/retained units qualify.
@@ -499,6 +535,9 @@ class ManagedStorage:
             rows = self._db.execute("SELECT * FROM units WHERE role IN ('cache','retained') ORDER BY created DESC LIMIT ?",
                 (self.policy.cache_max_units,)).fetchall()
             for row in rows:
+                if sealed and self._db.execute("SELECT 1 FROM material_seals WHERE unit_id=? AND member=?",
+                                               (row["id"], member.as_posix())).fetchone() is None:
+                    continue
                 lease = self.lease(row["id"])
                 entered = False
                 try:

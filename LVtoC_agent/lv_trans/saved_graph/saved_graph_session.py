@@ -6,6 +6,7 @@ from collections import OrderedDict, deque
 from copy import deepcopy
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 from ..agents.contracts import ViCallNode, ViLogicTree
@@ -17,7 +18,7 @@ from ..ir.serialize import module_from_dict
 class SavedGraphSession(ResourceOwner):
     name = "lvkit_saved_graph"
 
-    def __init__(self, provider, *, max_cache_bytes=64 * 1024 * 1024, max_nodes=512):
+    def __init__(self, provider, *, max_cache_bytes=64 * 1024 * 1024, max_nodes=512, parse_workers=1, persistent_sources=False):
         if max_cache_bytes <= 0 or max_nodes <= 0:
             raise ValueError("Positive cache and closure limits required")
         self.provider = provider
@@ -29,6 +30,27 @@ class SavedGraphSession(ResourceOwner):
         self.worker_requests = 0
         self.cache_hits = 0
         self._derived_members = {}
+        self.persistent_sources = persistent_sources
+        self.persisted_hits = 0
+        self.parse_workers = max(1, min(4, int(parse_workers)))
+        self._readers = []
+        self._reader_lock = threading.Lock()
+
+    def _register_reader(self, owner):
+        with self._reader_lock:
+            self._readers.append(owner)
+            if self.cancelled:
+                owner.request_cancel()
+
+    def _prune_readers(self):
+        with self._reader_lock:
+            self._readers = [owner for owner in self._readers if owner.resource_observation().pending]
+
+    def refresh_sources(self):
+        """Honor an explicit reread without deleting other requests' material."""
+        self.persistent_sources = False
+        self._cache.clear()
+        self._cache_bytes = 0
 
     def derived_origin(self, path):
         """Only worker-bound members of an unchanged archive may inherit access."""
@@ -49,13 +71,22 @@ class SavedGraphSession(ResourceOwner):
         return self.provider.resource_ledger()
 
     def resource_observation(self):
-        return self.provider.resource_observation()
+        observed = self.provider.resource_observation()
+        with self._reader_lock:
+            pending = any(owner.resource_observation().pending for owner in self._readers)
+        if not pending:
+            return observed
+        from .saved_graph_provider import WorkerObservation
+        return WorkerObservation(observed.supported, True)
 
     def capture_resource_cancel(self):
-        return self.provider.capture_resource_cancel()
+        return self.request_cancel
 
     def request_cancel(self):
         self.provider.request_cancel()
+        with self._reader_lock:
+            for owner in self._readers:
+                owner.request_cancel()
 
     def _failure(self, *args, **kwargs):
         return self.provider._failure(*args, **kwargs)
@@ -108,14 +139,20 @@ class SavedGraphSession(ResourceOwner):
                 result.diagnostics["sources"][origin["archive"]] = origin["archive_sha256"]
             self._derived_members.update({str(Path(p).resolve()).lower(): deepcopy(origin)
                 for p, origin in result.diagnostics.get("derived_members", {}).items()})
-            size = len(json.dumps(result.ir).encode("utf-8"))
-            while self._cache and self._cache_bytes + size > self.max_cache_bytes:
-                _, (_, evicted_size) = self._cache.popitem(last=False)
-                self._cache_bytes -= evicted_size
-            if size <= self.max_cache_bytes:
-                self._cache[key] = (deepcopy(result), size)
-                self._cache_bytes += size
+            self._remember(key, result)
         return result
+
+    def _remember(self, key, result):
+        existing = self._cache.pop(key, None)
+        if existing:
+            self._cache_bytes -= existing[1]
+        size = len(json.dumps(result.ir).encode("utf-8"))
+        while self._cache and self._cache_bytes + size > self.max_cache_bytes:
+            _, (_, evicted_size) = self._cache.popitem(last=False)
+            self._cache_bytes -= evicted_size
+        if size <= self.max_cache_bytes:
+            self._cache[key] = (deepcopy(result), size)
+            self._cache_bytes += size
 
     def walk(self, roots, *, authorize=lambda p: p):
         """Return artifacts and a schema-v2 tree; never guess a callee by name."""
@@ -125,55 +162,76 @@ class SavedGraphSession(ResourceOwner):
         artifacts, names, external = {}, {}, []
         activity = self.workspace.storage.begin_activity()
         try:
-            while pending:
-                path, depth = pending.popleft()
-                key = str(path).lower()
-                if key in artifacts:
-                    continue
-                if len(artifacts) >= self.max_nodes:
-                    tree.truncated_reason = "GRAPH_NODE_LIMIT"
-                    break
-                authorize(path)
-                artifact = self.extract(ExtractionRequest(path))
-                if artifact.ok:
-                    module = module_from_dict(artifact.ir)
-                    entry = module.body[0].attrs["entry"]
-                    if entry in names and names[entry] != key:
-                        artifact = self._failure(path, "GRAPH_MODULE_COLLISION", entry, "closure")
+            from .saved_graph_cache import borrow_saved_sources
+            with borrow_saved_sources(self) as cache:
+                observed = {}
+                if self.parse_workers > 1 and callable(getattr(self.provider, "fork", None)):
+                    from .parallel_walk import preload_closure
+                    observed = preload_closure(self, roots, authorize, cache)
+                while pending:
+                    path, depth = pending.popleft()
+                    key = str(path).lower()
+                    if key in artifacts:
+                        continue
+                    if len(artifacts) >= self.max_nodes:
+                        tree.truncated_reason = "GRAPH_NODE_LIMIT"
+                        break
+                    artifact = observed.get(key)
+                    if artifact is None:
+                        authorize(path)
+                        artifact = cache.get(path) if cache is not None and key not in self._cache else None
+                        if artifact is None:
+                            artifact = self.extract(ExtractionRequest(path))
+                    if artifact.ok and not self.cancelled and (key in observed or key not in self._cache):
+                        self._remember(key, artifact)
+                    if artifact.ok:
+                        module = module_from_dict(artifact.ir)
+                        entry = module.body[0].attrs["entry"]
+                        if entry in names and names[entry] != key:
+                            artifact = self._failure(path, "GRAPH_MODULE_COLLISION", entry, "closure")
+                        else:
+                            names[entry] = key
+                    artifacts[key] = artifact
+                    node = ViCallNode(str(path), path.name, depth=depth)
+                    node.extraction_diagnostics = artifact.errors
+                    node.status = "succeeded" if artifact.ok else "failed"
+                    node.extraction_status = node.parse_status = node.status
+                    if artifact.ok:
+                        node.dependencies = list(module.callees)
+                        node.resolved_children = list(module.callees)
+                        node.interface = {"terminals": artifact.ir["terminals"],
+                                          "connector_bindings": module.body[0].attrs["connector_bindings"]}
+                        stat = path.stat()
+                        node.source_fingerprint = {"sha256": module.body[0].attrs["source_sha256"],
+                                                   "mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
+                        node.semantic_summary = "Saved graph IR; enabled diagrams only"
+                        external.extend(module.body[0].attrs["saved_graph"].get("external_calls", []))
+                        pending.extend((Path(p).resolve(), depth + 1) for p in module.callees)
                     else:
-                        names[entry] = key
-                artifacts[key] = artifact
-                node = ViCallNode(str(path), path.name, depth=depth)
-                node.extraction_diagnostics = artifact.errors
-                node.status = "succeeded" if artifact.ok else "failed"
-                node.extraction_status = node.parse_status = node.status
-                if artifact.ok:
-                    node.dependencies = list(module.callees)
-                    node.resolved_children = list(module.callees)
-                    node.interface = {"terminals": artifact.ir["terminals"],
-                                      "connector_bindings": module.body[0].attrs["connector_bindings"]}
-                    stat = path.stat()
-                    node.source_fingerprint = {"sha256": module.body[0].attrs["source_sha256"],
-                                               "mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
-                    node.semantic_summary = "Saved graph IR; enabled diagrams only"
-                    external.extend(module.body[0].attrs["saved_graph"].get("external_calls", []))
-                    pending.extend((Path(p).resolve(), depth + 1) for p in module.callees)
-                else:
-                    codes = [e["code"] for e in artifact.errors]
-                    node.diagnostics = codes
-                    if "GRAPH_TIMEOUT" in codes:
-                        node.status = "timed_out"
-                    if "CANCELED" in codes:
-                        node.status = "canceled"
-                tree.nodes_by_path[key] = node
-                tree.edges[key] = [str(Path(p).resolve()).lower() for p in node.dependencies]
-                tree.max_depth_reached = max(tree.max_depth_reached, depth)
-                if self.cancelled or self.resource_observation().pending:
-                    tree.truncated_reason = "CANCELED" if self.cancelled else "GRAPH_OWNER_PENDING"
-                    break
-            tree.total = len(artifacts)
-            tree.succeeded = sum(a.ok for a in artifacts.values())
-            tree.failed = tree.total - tree.succeeded
-            return artifacts, tree, external
+                        codes = [e["code"] for e in artifact.errors]
+                        node.diagnostics = codes
+                        if "GRAPH_TIMEOUT" in codes:
+                            node.status = "timed_out"
+                        if "CANCELED" in codes:
+                            node.status = "canceled"
+                    tree.nodes_by_path[key] = node
+                    tree.edges[key] = [str(Path(p).resolve()).lower() for p in node.dependencies]
+                    tree.max_depth_reached = max(tree.max_depth_reached, depth)
+                    if self.cancelled or self.resource_observation().pending:
+                        tree.truncated_reason = "CANCELED" if self.cancelled else "GRAPH_OWNER_PENDING"
+                        break
+                tree.total = len(artifacts)
+                tree.succeeded = sum(a.ok for a in artifacts.values())
+                tree.failed = tree.total - tree.succeeded
+                if cache is not None:
+                    self.persisted_hits += cache.hits
+                    if not self.cancelled and not tree.failed and not tree.truncated_reason:
+                        from ..workbench.errors import WorkbenchError
+                        try:
+                            cache.save(artifacts)
+                        except (ValueError, OSError, TypeError, WorkbenchError):
+                            # Cache admission is optional; the already verified closure remains usable.
+                            pass
+                return artifacts, tree, external
         finally:
             activity.finish(released=lambda: not self.resource_observation().pending)

@@ -1,5 +1,8 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import pytest
 
 from lv_trans.pipeline.code_quality_gate import (
     CodeQualityGateConfig,
@@ -45,6 +48,23 @@ def test_quality_gate_rejects_removed_lowering_evidence_and_writes_report():
         assert any("evidence" in item for item in result.diagnostics)
         assert result.review is not None
         assert Path(result.report_file).is_file()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path limit")
+def test_quality_report_compacts_long_source_keys_without_collisions(tmp_path):
+    output = tmp_path / ("x" * max(1, 170 - len(str(tmp_path)) - 1))
+    vi_name = "long_report_source_" * 4
+    reports = []
+    for folder in ("left", "right"):
+        result = run_code_quality_gate(
+            vi_name=vi_name, target="python", source="def demo():\n    return 1\n",
+            vi_path=tmp_path / folder / (vi_name + ".vi"), output_dir=output,
+            config=CodeQualityGateConfig(review_with_ai=False),
+        )
+        report = Path(result.report_file)
+        assert report.is_file() and len(str(report)) < 260
+        reports.append(report)
+    assert reports[0] != reports[1]
 
 
 def test_quality_gate_retains_baseline_when_optimizer_fails():

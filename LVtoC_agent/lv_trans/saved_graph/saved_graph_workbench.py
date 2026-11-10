@@ -20,7 +20,7 @@ from .saved_graph_session import SavedGraphSession
 
 class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
     def __init__(self, *, session=None, storage=None, provider_factory=None, conversations=None,
-                 resume=False, resume_from=None, persistent_sdk=False):
+                 resume=False, resume_from=None, persistent_sdk=False, parse_workers=1, convert_workers=1, persistent_cache=False):
         if (session is None) == (provider_factory is None):
             raise ValueError("Supply a session or a deferred provider factory")
         if session is None and storage is None:
@@ -29,6 +29,11 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         self._saved_provider_factory = provider_factory
         self._saved_owner_resources = session.resource_ledger() if session is not None else ResourceLedger()
         self._saved_inspections = {}
+        self._saved_cache = persistent_cache
+        self._refresh_sources = False
+        self._ai_local_names = False
+        self._parse_workers = parse_workers
+        self._convert_workers = convert_workers
         self._saved_resume = resume
         self._saved_resume_from = resume_from
         self._saved_persistent_sdk = persistent_sdk
@@ -47,7 +52,22 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
             provider = self._saved_provider_factory(self._storage_workspace)
             if provider.workspace is not self._storage_workspace:
                 raise ValueError("Provider must use this accepted request's workspace")
-            self.session = SavedGraphSession(provider)
+            self.session = SavedGraphSession(provider, parse_workers=self._parse_workers,
+                                             persistent_sources=self._saved_cache and not self._refresh_sources)
+
+    def authorize_from_messages(self, messages):
+        messages = list(messages)
+        current = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+        self._ai_local_names = isinstance(current, str) and (
+            "[ai naming]" in current.lower() or "[AI 命名]" in current or "[AI命名]" in current)
+        return super().authorize_from_messages(messages)
+
+    def _clear_analysis_cache(self):
+        super()._clear_analysis_cache()
+        self._saved_inspections.clear()
+        self._refresh_sources = True
+        if self.session is not None:
+            self.session.refresh_sources()
 
     def _load_sdk_cache(self):
         # Saved graph checkpoints never grant legacy registry qualification.
@@ -195,11 +215,18 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
 
     def _convert_vi_batch(self, vi_path_values, target):
         paths = [self._validated_vi_path(p) for p in vi_path_values]
+        advisor = None
+        if self._ai_local_names and self._wb_execution is not None:
+            from .name_advisor import suggest_workbench_names
+            execution = self._wb_execution
+            advisor = lambda artifacts: suggest_workbench_names(execution, self.session.workspace, artifacts)
         converter = SavedGraphBatchConverter(session=self.session, authorize=self._validated_vi_path,
                                                resume=self._saved_resume, resume_from=self._saved_resume_from,
-                                               persistent_sdk=self._saved_persistent_sdk)
+                                               persistent_sdk=self._saved_persistent_sdk, convert_workers=self._convert_workers,
+                                               persistent_emission=self._saved_cache, name_advisor=advisor)
         converter._application.bind_context(self._task_execution_context().child())
         batch = converter.convert_paths(paths, TargetLanguage(target))
+        preflight = batch.validation_preflight or {}
         self._saved_sdk = converter.sdk
         results = []
         for item in batch.items:
@@ -221,13 +248,16 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         return {"tool": "convert_vi_batch", "target": target, "representation": "saved-graph-ir",
                 "ok": batch.failed == 0 and batch.skipped == 0,
                 "degraded": bool(batch.degraded or batch.failed or
-                                 batch.validation_preflight.get("shared_sdk", {}).get("diagnostics")),
-                "canceled": self.session.cancelled, "results": results, "total_files": len(paths),
+                                 preflight.get("shared_sdk", {}).get("diagnostics")),
+                "canceled": self.session.cancelled or any(row["canceled"] for row in results),
+                "results": results, "total_files": len(paths),
                 "processed_files": len(results), "succeeded": batch.success, "failed": batch.failed,
                 "degraded_files": batch.degraded, "report_file": batch.agent_report_file,
                 "reused": batch.reused, "sdk_entries": len(self._saved_sdk.converted_python),
-                "resume_revalidated": batch.validation_preflight.get("resume_revalidated", 0),
-                "shared_sdk": batch.validation_preflight.get("shared_sdk", {}),
+                "resume_revalidated": preflight.get("resume_revalidated", 0),
+                "shared_sdk": preflight.get("shared_sdk", {}),
+                "saved_graph_cache": preflight.get("saved_graph_cache", {}),
+                "saved_graph_naming": preflight.get("saved_graph_naming", {}),
                 "output_dir": str(self.session.workspace.path)}
 
     def _convert_dependency_closure(self, vi_path, target):

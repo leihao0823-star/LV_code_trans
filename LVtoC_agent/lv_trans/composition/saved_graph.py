@@ -80,7 +80,7 @@ def conversion_session(output_dir, *, source_roots=(), config=None):
     session = None
     try:
         workspace = storage.begin("conversion-" + uuid.uuid4().hex)
-        session = SavedGraphSession(create_provider(workspace, source_roots=source_roots, config=config))
+        session = SavedGraphSession(create_provider(workspace, source_roots=source_roots, config=config), parse_workers=4)
         yield session
     finally:
         pending = session is not None and session.resource_observation().pending

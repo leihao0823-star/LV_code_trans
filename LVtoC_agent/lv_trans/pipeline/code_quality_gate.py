@@ -237,6 +237,8 @@ def _run_code_quality_gate(
         from ..output_layout import internal_artifact_key
         report_key = internal_artifact_key(Path(vi_path)) + "." + target if vi_path else _safe_name(vi_name)
         report_path = report_dir / "{}.code_quality.json".format(report_key)
+        if os.name == "nt" and len(str(report_path).encode("utf-16-le")) // 2 >= 260:
+            report_path = report_dir / "{}.{}.code_quality.json".format(sha256_text(report_key)[:16], target)
         write_output_text(report_path,
             json.dumps(
                 {

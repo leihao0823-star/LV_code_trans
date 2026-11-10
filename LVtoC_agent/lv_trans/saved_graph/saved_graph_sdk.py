@@ -8,6 +8,7 @@ from pathlib import Path
 import uuid
 
 from ..common.atomic import atomic_write_text
+from ..common.output import write_output_bytes
 from ..application.context import AdmissionRejected
 from ..sdk.library import SDKLibrary
 from ..types.naming import vi_to_function_name
@@ -16,6 +17,7 @@ from ..registry.hashing import GENERATOR_VERSION
 
 
 POINTER = "reports/saved_graph_sdk.json"
+MAX_CODE_BYTES = 64 * 1024 * 1024
 
 
 def _digest(value):
@@ -26,7 +28,7 @@ def _digest(value):
 def _implementation():
     root = Path(__file__).resolve().parents[1]
     files = sorted({p for folder in ("saved_graph", "codegen", "ir", "types", "sdk")
-                    for p in (root / folder).glob("*.py")})
+                    for p in (root / folder).glob("*") if p.suffix in (".py", ".h", ".lvkit")})
     return _digest({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in files})
 
@@ -47,7 +49,7 @@ def _fingerprint(artifact, origins):
         if isinstance(value, list):
             return [metadata(v) for v in value]
         if isinstance(value, dict):
-            return {k: metadata(v) for k, v in value.items()}
+            return {metadata(k): metadata(v) for k, v in value.items()}
         if isinstance(value, str):
             for path, identity in identities.items():
                 if value.lower() == path:
@@ -118,7 +120,7 @@ class SavedGraphSharedSDK:
             if pointer.stat().st_size > 4 * 1024 * 1024:
                 raise ValueError("GRAPH_SHARED_SDK_LIMIT")
             manifest = json.loads(pointer.read_text(encoding="utf-8"))
-            if (manifest["schema"] != 1 or manifest["generator"] != GENERATOR_VERSION
+            if (manifest["schema"] != 2 or manifest["generator"] != GENERATOR_VERSION
                     or manifest["implementation"] != self._implementation):
                 raise ValueError("GRAPH_SHARED_SDK_VERSION")
             old_root = pointer.parent.parent
@@ -130,24 +132,22 @@ class SavedGraphSharedSDK:
             for name, expected in files.items():
                 path = self._member(root, name)
                 total += path.stat().st_size
-                if total > 64 * 1024 * 1024 or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                if total > MAX_CODE_BYTES or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                     raise ValueError("GRAPH_SHARED_SDK_BYTES")
             actual = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
             if actual != set(files):
                 raise ValueError("GRAPH_SHARED_SDK_MANIFEST")
-            loaded = SDKLibrary.load(root)
-            index = json.loads((root / "converted_functions/index.json").read_text(encoding="utf-8"))
-            code_paths = {key: self._member(root, "converted_python/" + stem + ".py")
-                          for stem, key in index.items()}
             for key, artifact in artifacts.items():
                 if not artifact.ok:
                     continue
                 record = manifest["entries"].get(_identity(key, self.origins))
                 if record is None or record["fingerprint"] != _fingerprint(artifact, self.origins):
                     continue
-                old_key = record["key"]
-                code = loaded.converted_python[old_key]
-                path = code_paths[old_key]
+                relative = record["code"]
+                if relative not in files:
+                    raise ValueError("GRAPH_SHARED_SDK_MANIFEST")
+                path = self._member(root, relative)
+                code = path.read_bytes().decode("utf-8")
                 metadata = dict(artifact.ir, source_file=str(path),
                                 function_name=vi_to_function_name(Path(artifact.vi_path), TargetLanguage.PYTHON))
                 self.sdk.prepare_converted_vi(artifact.vi_path, metadata, code,
@@ -178,16 +178,25 @@ class SavedGraphSharedSDK:
             raise ValueError("GRAPH_SHARED_SDK_CANCELED")
         relative = Path("sdk") / uuid.uuid4().hex
         directory = self.workspace.path / relative
-        sdk.save(directory, compact_filenames=True)
-        files = {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in directory.rglob("*") if p.is_file()}
+        (directory / "converted_python").mkdir(parents=True)
+        # The current accepted IR supplies the interface at load time. The
+        # private snapshot only needs code and its source/dependency identity.
+        files = {}
         entries = {}
-        for key, code in sdk.converted_python.items():
+        total = 0
+        for index, (key, code) in enumerate(sorted(sdk.converted_python.items())):
             artifact = self.artifacts[key]
             self._validate(artifact, Path(sdk.converted_functions[key]["source_file"]), code)
+            data = code.encode("utf-8")
+            total += len(data)
+            if total > MAX_CODE_BYTES:
+                raise ValueError("GRAPH_SHARED_SDK_LIMIT")
+            member = str(Path("converted_python") / "{:03d}.py".format(index))
+            write_output_bytes(directory / member, data)
+            files[member] = hashlib.sha256(data).hexdigest()
             entries[_identity(key, self.origins)] = {
-                "key": key, "fingerprint": _fingerprint(artifact, self.origins)}
-        manifest = {"schema": 1, "generator": GENERATOR_VERSION,
+                "code": member, "fingerprint": _fingerprint(artifact, self.origins)}
+        manifest = {"schema": 2, "generator": GENERATOR_VERSION,
                     "implementation": self._implementation, "directory": str(relative),
                     "entries": entries, "files": files, "qualification": "candidate_only"}
         self.context.scope.epoch()

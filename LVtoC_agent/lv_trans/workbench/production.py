@@ -417,7 +417,7 @@ def make_registry_factory(
         return SavedGraphWorkbenchRegistry(
             provider_factory=lambda workspace: create_provider(workspace),
             conversations=conversations_reader(), storage=storage,
-            resume=True, persistent_sdk=True)
+            resume=True, persistent_sdk=True, parse_workers=4, convert_workers=4, persistent_cache=True)
 
     return factory
 

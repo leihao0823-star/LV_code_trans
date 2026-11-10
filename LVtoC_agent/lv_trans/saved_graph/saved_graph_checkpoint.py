@@ -17,10 +17,11 @@ class CheckpointWriteFailed(RuntimeError):
 
 
 class SavedGraphCheckpoint:
-    def __init__(self, workspace, root, *, resume_from=None, context=None):
+    def __init__(self, workspace, root, *, target, resume_from=None, context=None):
         self.workspace = workspace
+        self.target = target
         self.store = BatchStateStore(workspace.path)
-        self.state = BatchState(str(root), "python", str(workspace.path))
+        self.state = BatchState(str(root), target, str(workspace.path))
         self.previous = {}
         self.diagnostics = []
         self.resume_from = Path(resume_from).resolve() if resume_from else workspace.path
@@ -54,7 +55,7 @@ class SavedGraphCheckpoint:
                 if path.stat().st_size > 4 * 1024 * 1024:
                     raise ValueError("checkpoint_size_limit")
                 payload = json.loads(path.read_text(encoding="utf-8"))
-                if payload.get("schema") != 1 or payload.get("target") != "python":
+                if payload.get("schema") != 1 or payload.get("target") != self.target:
                     raise ValueError("checkpoint_schema_mismatch")
                 self.previous = payload["records"]
                 if type(self.previous) is not dict:
@@ -82,6 +83,8 @@ class SavedGraphCheckpoint:
                 relative = Path(record.get("relative_source", ""))
                 if relative.is_absolute() or ".." in relative.parts:
                     raise ValueError("checkpoint_path_outside_workspace")
+                if relative.suffix != (".py" if self.target == "python" else ".c"):
+                    raise ValueError("checkpoint_target_mismatch")
                 current = self.resume_from / relative
                 while current != self.resume_from:
                     if current.is_symlink() or getattr(current.lstat(), "st_file_attributes", 0) & 1024:
@@ -108,10 +111,10 @@ class SavedGraphCheckpoint:
         self.state.get(Path(item.vi_path)).touch(status=item.status, attempts=item.attempts,
             message=item.message, error_kind=item.error_kind, source_file=item.source_file,
             artifact=item.artifact, producer="saved_graph", generator_version=GENERATOR_VERSION,
-            generation_target="python", generation_policy="saved-graph-python-v1")
+            generation_target=self.target, generation_policy="saved-graph-python-v1")
         try:
             self._write(lambda: self.store.save(self.state))
-            payload = json.dumps({"schema": 1, "target": "python", "records": self.records,
+            payload = json.dumps({"schema": 1, "target": self.target, "records": self.records,
                 "resume_policy": "fresh_source_ir_generation_and_quality_checks"}, ensure_ascii=True)
             self._write(lambda: atomic_write_text(self.path, payload))
         except AdmissionRejected:

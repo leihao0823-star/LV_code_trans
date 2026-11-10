@@ -11,6 +11,7 @@ import ast
 import copy
 import hashlib
 import json
+from collections import namedtuple
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -19,6 +20,20 @@ from xml.etree import ElementTree as ET
 from .lvkit_numeric_codegen import SavedNumericTypes, numeric_generation
 from .saved_graph_ir import build_saved_graph_module
 from .graph_rules import graph_rules
+from .graph_type_evidence import new_saved_graph
+
+
+_ConnectorTerminal = namedtuple("_ConnectorTerminal", "id name index direction is_error_cluster")
+_ConnectorInterface = namedtuple("_ConnectorInterface", "name inputs outputs off_pane_inputs off_pane_outputs")
+
+
+def _connector_projection(context):
+    def project(terminals):
+        return tuple(_ConnectorTerminal(t.id, t.name, t.index, t.direction, t.is_error_cluster)
+                     for t in terminals)
+
+    return _ConnectorInterface(context.name, project(context.inputs), project(context.outputs),
+                               project(context.off_pane_inputs), project(context.off_pane_outputs))
 
 
 class GraphFrontendError(ValueError):
@@ -30,9 +45,8 @@ class GraphFrontendError(ValueError):
 class DirectGraphFrontend:
     """Single-worker session over freshly loaded graphs and exact saved paths."""
 
-    def __init__(self, *, vilib_root=None, external_calls=None):
+    def __init__(self, *, vilib_root=None, external_calls=None, connector_cache=None):
         from importlib.metadata import version
-        from lvkit.graph import InMemoryVIGraph
 
         if version("lvkit") != "0.8.12":
             raise ValueError("Direct graph frontend is pinned to lvkit 0.8.12")
@@ -40,7 +54,8 @@ class DirectGraphFrontend:
         self.external_records = []
         self.vilib_root = Path(vilib_root).resolve() if vilib_root else None
         self._built = False
-        self.graph = InMemoryVIGraph()
+        self.graph = new_saved_graph()
+        self.connector_cache = connector_cache
         self.contexts = {}
         self.xml = {}
         self.calls = {}
@@ -49,24 +64,28 @@ class DirectGraphFrontend:
         self.derived_members = {}
         self.module_paths = {}
 
-    def load(self, path):
+    def load(self, path, *, connector_only=False):
         from lvkit.graph import LoadMode
         from lvkit.extractor import extract_vi_xml
 
         path = Path(path).resolve(strict=True)
         key = str(path)
-        if key in self.contexts:
+        if key in self.contexts and (connector_only or key in self.xml):
             return key
         self.sources[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        identity = (key, self.sources[key])
+        cache = self.connector_cache
+        if connector_only and cache is not None and identity in cache:
+            context = cache[identity]
+            cache.move_to_end(identity)
+            self._bind_module(key, context.name)
+            self.contexts[key] = context
+            return key
         key = self.graph.load_vi(path, mode=LoadMode.NONE)
         bd, fp, main = extract_vi_xml(path)
         self.xml[key] = (bd, fp, main)
         context = self.graph.get_vi_context(key)
-        from lvkit.codegen.ast_utils import to_function_name
-        module_name = to_function_name(context.name)
-        if module_name in self.module_paths and self.module_paths[module_name] != key:
-            raise GraphFrontendError("MODULE_NAME_COLLISION", path, None, self.module_paths[module_name])
-        self.module_paths[module_name] = key
+        self._bind_module(key, context.name)
         for term in context.inputs + context.outputs:
             if not term.name:
                 term.name = "connector_slot_" + str(term.index)
@@ -83,7 +102,20 @@ class DirectGraphFrontend:
                 continue
             if node is not None and hasattr(node, "active_frame") and item.find("activeDiag") is None:
                 node.active_frame = 0
+        if cache is not None:
+            cache[identity] = _connector_projection(context)
+            cache.move_to_end(identity)
+            if len(cache) > 512:
+                cache.popitem(last=False)
         return key
+
+    def _bind_module(self, key, name):
+        from lvkit.codegen.ast_utils import to_function_name
+
+        module = to_function_name(name)
+        if module in self.module_paths and self.module_paths[module] != key:
+            raise GraphFrontendError("MODULE_NAME_COLLISION", key, None, module)
+        self.module_paths[module] = key
 
     def resolve_call(self, node):
         from lvkit.parser.models import ParsedDependencyRef
@@ -114,7 +146,7 @@ class DirectGraphFrontend:
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
         if path is None or not path.is_file():
             raise GraphFrontendError("SAVED_CALLEE_UNAVAILABLE", node.vi_path, node.id, str(path))
-        key = self.load(path)
+        key = self.load(path, connector_only=True)
         self.calls[node.id] = key
         return key
 
@@ -141,7 +173,7 @@ class DirectGraphFrontend:
         alias = "call_" + function
         inputs = list(callee.inputs)
         outputs = list(callee.outputs)
-        input_names = parameter_names(inputs + callee.off_pane_inputs)
+        input_names = parameter_names(inputs + list(callee.off_pane_inputs))
         output_names = result_field_names(outputs, callee.off_pane_outputs)
         slots = {(t.index, t.direction): t for t in node.terminals}
         keywords = []
@@ -313,11 +345,16 @@ class DirectGraphFrontend:
                     rounding, overflow = saved.quantizers[uid]
                     typ.numeric_format.update(rounding=rounding, overflow=overflow)
             description = type_to_dict(typ)
+            evidence = "saved_vctp_dco" if uid in saved.fixed else "lvkit_terminal"
+            disabled = self.graph.disabled_types.get(reference.id)
+            if disabled is not None and uid not in saved.fixed:
+                description, evidence = disabled
             identity = hashlib.sha256(json.dumps(description, sort_keys=True).encode("utf-8")).hexdigest()
             type_pool.setdefault(identity, description)
-            terminal_types[reference.id] = {"type_id": identity,
-                "evidence": "saved_vctp_dco" if uid in saved.fixed else "lvkit_terminal",
-                "resolved": typ.kind.value != "Unknown"}
+            terminal_types[reference.id] = {"type_id": identity, "evidence": evidence,
+                                            "resolved": description["kind"] != "Unknown"}
+            if disabled is not None:
+                terminal_types[reference.id]["frame_scope"] = "disabled"
         record.update(terminal_types=terminal_types, type_pool=type_pool)
         if hashlib.sha256(Path(key).read_bytes()).hexdigest() != self.sources[key]:
             raise GraphFrontendError("SOURCE_CHANGED", key, None, "source changed during graph build")

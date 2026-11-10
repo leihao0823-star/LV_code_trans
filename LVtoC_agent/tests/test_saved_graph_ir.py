@@ -458,3 +458,127 @@ def test_worker_hooks_restore_on_failure():
         frontend.build("missing-saved-graph.vi")
     assert originals == (builder.classify_error_node, builder.needs_error_handling,
                          Terminal.is_error_cluster, subvi.generate, vi._decode_element)
+
+
+def test_local_call_names_use_saved_selectors_and_preserve_original_ir():
+    from lv_trans.saved_graph.local_names import apply_local_names
+
+    module = fixture("""from typing import NamedTuple
+from .sub import sub as call_sub
+class Result(NamedTuple):
+    array_out: list
+    json_string: str
+def fixture(array_in=None):
+    sub_result_110 = call_sub(ring=5)
+    sub_result_120 = call_sub(ring=4)
+    return Result(array_out=[sub_result_110.out, sub_result_120.out], json_string="panel only")
+""")
+    before = module_to_dict(module)
+    named, evidence = apply_local_names(module)
+    assert module_to_dict(module) == before
+    assert [(row["uid"], row["name"], row["reason"]) for row in evidence] == [
+        ("110", "out_ring_5_result", "saved_selector"),
+        ("120", "out_ring_4_result", "saved_selector"),
+    ]
+    assert named.terminals == module.terminals
+    py, _ = PythonGenerator().generate(named, [])
+    header, source = CGenerator().generate(named, [])
+    assert "sub_result_110" not in py + source and "out_ring_5_result" in py + source
+    assert CGenerator().generate(module, [])[0] == header
+
+
+def test_workbench_naming_child_accepts_only_cited_private_names(tmp_path):
+    from types import SimpleNamespace
+    import threading
+    from lv_trans.saved_graph.name_advisor import suggest_workbench_names
+    from lv_trans.saved_graph.local_names import apply_local_names
+
+    module = fixture("""from typing import NamedTuple
+from .sub import sub as call_sub
+class Result(NamedTuple):
+    array_out: list
+    json_string: str
+def fixture(array_in=None):
+    sub_result_110 = call_sub()
+    sub_result_120 = call_sub()
+    return Result(array_out=[sub_result_110.out, sub_result_120.out], json_string="panel only")
+""")
+    class Child:
+        canceled = False
+        closed = False
+        def stream(self, messages, stop):
+            items = json.loads(messages[-1]["content"])["items"]
+            assert all(set(row) in ({"id", "facts"}, {"id", "facts", "check"}) for row in items)
+            yield json.dumps({"items": [{"id": items[0]["id"], "name": "sub_result", "evidence": ["1"]},
+                                       {"id": items[-1]["id"], "name": "invented_result", "evidence": ["1"]}]})
+        def cancel(self):
+            self.canceled = True
+        def close_scope(self):
+            self.closed = True
+
+    child = Child()
+    execution = SimpleNamespace(client=SimpleNamespace(profile=object(), _new_child_client=lambda _: child),
+                                stop_event=threading.Event())
+    proposals, status = suggest_workbench_names(execution, SimpleNamespace(path=tmp_path),
+        {"fixture": SimpleNamespace(ok=True, ir=module_to_dict(module))})
+    assert proposals == {"fixture": {"sub_result_110": "sub_result"}}
+    assert status["suggested"] == 1 and child.closed and child.canceled
+    _, names = apply_local_names(module, proposals["fixture"])
+    assert [row["reason"] for row in names] == ["subagent_grounded", "structural_ordinal"]
+
+def test_disabled_type_evidence_is_same_frame_and_restores_saved_edges(monkeypatch):
+    from dataclasses import dataclass
+    import sys
+    from types import ModuleType, SimpleNamespace
+    from lv_trans.saved_graph.graph_type_evidence import _disabled_boundaries
+
+    @dataclass
+    class Numeric:
+        underlying_type: str
+        kind: str = "numeric"
+
+    class Diagram(SimpleNamespace):
+        pass
+
+    modules = {name: ModuleType(name) for name in ("lvkit", "lvkit.graph", "lvkit.graph.models", "lvkit.models")}
+    modules["lvkit.graph.models"].DisableStructureNode = Diagram
+    modules["lvkit.models"].DisableStructureKind = SimpleNamespace(DIAGRAM="diagram")
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def terminal(uid, typ=None, *, frame=None):
+        return SimpleNamespace(id=uid, lv_type=typ, boundary="inner" if frame is not None else "outer",
+                               tunnel_type="commentTun", frame=frame)
+
+    disabled = terminal("disabled", frame=0)
+    ambiguous = terminal("ambiguous", frame=0)
+    enabled = terminal("enabled", frame=1)
+    outer = terminal("outer", Numeric("NumInt32"))
+    structure = Diagram(id="structure", kind="diagram", active_frame=1,
+                        frames=[SimpleNamespace(selector_value=0), SimpleNamespace(selector_value=1)],
+                        terminals=[disabled, ambiguous, enabled, outer])
+    same_frame = SimpleNamespace(id="wire", terminals=[terminal("u16", Numeric("NumUInt16")),
+                                                       terminal("i32", Numeric("NumInt32"))])
+
+    def edge(source, dest, tunnel=None):
+        return {"source": SimpleNamespace(node_id=source[0], terminal_id=source[1]),
+                "dest": SimpleNamespace(node_id=dest[0], terminal_id=dest[1]), "tunnel_type": tunnel}
+
+    blocked = edge(("structure", "disabled"), ("structure", "outer"), "commentTun")
+    active = edge(("structure", "enabled"), ("structure", "outer"), "commentTun")
+    wire = edge(("wire", "u16"), ("structure", "disabled"))
+    edges = [blocked, active, wire, edge(("wire", "u16"), ("structure", "ambiguous")),
+             edge(("wire", "i32"), ("structure", "ambiguous"))]
+    graph = SimpleNamespace(out_edges=lambda nid, **_: [(nid, "", 0, e) for e in edges if e["source"].node_id == nid])
+    saved_source = blocked["source"]
+    evidence = {}
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with _disabled_boundaries(graph, [structure, same_frame], evidence):
+            assert blocked["source"] is None and active["source"] is not None and wire["source"] is not None
+            raise RuntimeError("interrupted")
+    assert blocked["source"] is saved_source
+    assert set(evidence) == {"disabled", "ambiguous"}
+    desc, provenance = evidence["disabled"]
+    assert desc["numeric_format"]["encoding"] == "NumUInt16" and provenance == "saved_disabled_frame_wire"
+    desc, provenance = evidence["ambiguous"]
+    assert desc["kind"] == "Unknown" and provenance == "disabled_frame_type_unresolved"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import json
@@ -61,7 +62,63 @@ class SavedGraphProvider(ResourceOwner):
         self._process = None
         self._readers = []
         self._active = False
+        self._serve = False
+        self._ready = False
+        self._stderr = deque(maxlen=4)
         self._ledger = ResourceLedger()
+
+    def fork(self, workspace):
+        return SavedGraphProvider(python_executable=self.python_executable, dependency_path=self.dependency_path,
+            workspace=workspace, allowed_roots=self.allowed_roots, vilib_root=self.vilib_root,
+            external_calls=self.external_calls, timeout_seconds=self.timeout_seconds,
+            max_response_bytes=self.max_response_bytes)
+
+    def open_reader(self):
+        """A closure owns this lane until close_reader, including idle time."""
+        self._serve = True
+
+    def can_read(self):
+        return self._ready or not self.resource_observation().pending
+
+    def close_reader(self):
+        with self._serial:
+            if self._serve:
+                self._cancel.set()
+                self._stop_reader(graceful=True)
+
+    def _stop_reader(self, *, graceful=False):
+        self._ready = False
+        process = self._process
+        if process is None:
+            return
+        try:
+            if graceful and process.poll() is None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+            for stop in (process.terminate, process.kill):
+                if process.poll() is not None:
+                    break
+                try:
+                    stop()
+                    process.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        finally:
+            for reader in self._readers:
+                if reader.ident is not None:
+                    reader.join(timeout=1)
+            if process.poll() is not None and not any(t.is_alive() for t in self._readers):
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def resource_ledger(self):
         return self._ledger
@@ -120,7 +177,7 @@ class SavedGraphProvider(ResourceOwner):
         if not self._serial.acquire(blocking=False):
             return self._failure(path, "GRAPH_WORKER_BUSY", "This request owner already has an active extraction", "admission")
         try:
-            if self.resource_observation().pending:
+            if not self.can_read():
                 return self._failure(path, "GRAPH_OWNER_PENDING", "Previous worker has not exited", "admission")
             with self._state_lock:
                 self._active = True
@@ -134,7 +191,7 @@ class SavedGraphProvider(ResourceOwner):
                 self._active = False
             self._serial.release()
         result.diagnostics["worker"] = {**result.diagnostics.get("worker", {}),
-                                        "pending": self.resource_observation().pending}
+                                        "pending": not self.can_read()}
         return result
 
     def _extract(self, path):
@@ -151,6 +208,8 @@ class SavedGraphProvider(ResourceOwner):
         self.workspace.checkpoint()
         if self._cancel.is_set():
             return self._failure(path, "CANCELED", "Canceled before worker start", "admission")
+        if self._serve:
+            return self._exchange(path, original, request_id, request_file, start)
         output, error_output = bytearray(), bytearray()
         overflow = threading.Event()
 
@@ -245,6 +304,123 @@ class SavedGraphProvider(ResourceOwner):
                 else:
                     result.diagnostics["storage_error"] = str(error)
         return result
+
+    def _start_reader(self, request_file):
+        process = subprocess.Popen(self._command(request_file) + ["--serve"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        stderr = deque(maxlen=4)
+
+        def drain():
+            with process.stderr as stream:
+                for chunk in iter(lambda: stream.read1(1024), b""):
+                    stderr.append(chunk)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        with self._state_lock:
+            self._process, self._readers, self._stderr = process, [reader], stderr
+        reader.start()
+
+    def _exchange(self, path, original, request_id, request_file, start):
+        self._ready = False
+        try:
+            result = self._request_frame(path, original, request_id, request_file, start)
+        finally:
+            if not self._ready:
+                self._stop_reader()
+        process = self._process
+        if process is not None:
+            result.diagnostics["worker"] = {"pid": process.pid, "exit_code": process.poll(),
+                "elapsed_seconds": time.monotonic() - start, "request_id": request_id,
+                "stderr_tail": b"".join(self._stderr.copy()).decode("utf-8", errors="replace")[-4096:]}
+        return result
+
+    def _request_frame(self, path, original, request_id, request_file, start):
+        reply = []
+        received = threading.Event()
+        failure = None
+        try:
+            if self._process is None or self._process.poll() is not None:
+                self._stop_reader()
+                if any(t.is_alive() for t in self._readers):
+                    return self._failure(path, "GRAPH_OWNER_PENDING", "Previous reader is still pending", "admission")
+                with self._state_lock:
+                    self._process, self._readers = None, []
+                self._start_reader(request_file)
+            process = self._process
+
+            def read_frame():
+                try:
+                    reply.append(process.stdout.readline(self.max_response_bytes + 2))
+                except OSError:
+                    reply.append(b"")
+                finally:
+                    received.set()
+
+            reader = threading.Thread(target=read_frame, daemon=True)
+            with self._state_lock:
+                self._readers = [thread for thread in self._readers if thread.is_alive()] + [reader]
+            reader.start()
+            # The private pipe sends one byte per settled request. The request
+            # itself is written atomically inside the owner's workspace.
+            process.stdin.write(b"\n")
+            process.stdin.flush()
+            checkpoint_at = start
+            while not received.wait(0.02):
+                if self.cancelled:
+                    failure = ("CANCELED", "Saved graph request canceled")
+                    break
+                now = time.monotonic()
+                if now - start >= self.timeout_seconds:
+                    failure = ("GRAPH_TIMEOUT", "Saved graph worker exceeded its deadline")
+                    break
+                if now - checkpoint_at >= 1:
+                    try:
+                        self.workspace.checkpoint()
+                    except FileNotFoundError:
+                        # An XML staging rename can race inventory reconciliation.
+                        pass
+                    except (OSError, WorkbenchError) as error:
+                        if self.cancelled:
+                            return self._failure(path, "CANCELED", "Canceled result discarded", "worker")
+                        return self._failure(path, "GRAPH_STORAGE_FAILED", str(error), "storage")
+                    checkpoint_at = now
+            if not failure:
+                reader.join()
+                frame = reply[0]
+                if not frame or process.poll() not in (None, 0):
+                    failure = ("GRAPH_WORKER_EXIT", "Worker exited without a valid result")
+                elif len(frame) > self.max_response_bytes + 1:
+                    failure = ("GRAPH_RESPONSE_LIMIT", "Worker reply exceeded its byte limit")
+                elif not frame.endswith(b"\n"):
+                    failure = ("GRAPH_INVALID_REPLY", "Worker reply has no frame terminator")
+            if self.cancelled:
+                failure = ("CANCELED", "Canceled result discarded")
+            elif not failure and time.monotonic() - start >= self.timeout_seconds:
+                failure = ("GRAPH_TIMEOUT", "Late worker reply discarded")
+            if failure:
+                return self._failure(path, *failure, "worker")
+            result = self._accept(path, original, request_id, frame[:-1])
+            try:
+                self.workspace.checkpoint()
+            except (OSError, WorkbenchError) as error:
+                if self.cancelled:
+                    return self._failure(path, "CANCELED", "Canceled result discarded", "accept")
+                if result.ok:
+                    return self._failure(path, "GRAPH_STORAGE_FAILED", str(error), "storage")
+                result.diagnostics["storage_error"] = str(error)
+                return result
+            if self.cancelled:
+                return self._failure(path, "CANCELED", "Canceled result discarded", "accept")
+            if time.monotonic() - start >= self.timeout_seconds:
+                return self._failure(path, "GRAPH_TIMEOUT", "Late acceptance discarded", "accept")
+            self._ready = process.poll() is None and not any(
+                e["code"] == "GRAPH_INVALID_REPLY" for e in result.errors)
+            return result
+        except OSError as error:
+            if self.cancelled:
+                return self._failure(path, "CANCELED", "Canceled result discarded", "worker")
+            return self._failure(path, "GRAPH_WORKER_EXIT", str(error), "worker")
 
     def _accept(self, path, original, request_id, raw):
         try:

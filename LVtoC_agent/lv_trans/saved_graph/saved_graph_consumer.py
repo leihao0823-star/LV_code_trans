@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..application.context import AdmissionRejected, BudgetExceeded, ResourcePendingError, TaskEndedError
+from ..application.context import AdmissionRejected, BudgetExceeded, ResourceLedger, ResourcePendingError, TaskEndedError
+from ..application.ports import ResourceOwner
 from ..artifacts import reduce_artifact
 from ..bridge.agent import TargetLanguage
 from ..common.atomic import atomic_write_text
@@ -23,13 +25,84 @@ from ..ir.serialize import module_from_dict, module_to_dict
 from ..ir.types import TerminalDirection
 from ..output_layout import ensure_guide_output_tree, guide_ir_dir
 from ..pipeline.single_vi import SingleVIPipeline, SingleVIResult
+from .local_names import apply_local_names
+from .saved_graph_provider import WorkerObservation
+
+
+_RUNTIME_FILES = ("graph_runtime.py", "numeric_semantics.py", "runtime_support.py",
+                  "variant_support.py", "lv_runtime.py", "match_pattern.py", "LICENSE.lvkit", "NOTICE.lvkit")
+
+
+class RuntimeDelivery:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._delivered = set()
+
+    def write(self, destination):
+        from importlib import resources
+        with self._lock:
+            if destination in self._delivered:
+                return
+            for name in _RUNTIME_FILES:
+                atomic_write_text(destination / name, resources.read_text("lv_trans.saved_graph", name, encoding="utf-8"))
+            atomic_write_text(destination / "__init__.py", "")
+            self._delivered.add(destination)
+
+
+class AcceptedSavedArtifact(ResourceOwner):
+    """A conversion child can recheck its own admitted IR without sharing the session LRU."""
+
+    def __init__(self, session, artifact):
+        self._session = session
+        self._artifact = artifact
+        self._resources = ResourceLedger()
+        self._cancel = threading.Event()
+
+    @property
+    def cancelled(self):
+        return self._cancel.is_set() or self._session.cancelled
+
+    def resource_ledger(self):
+        return self._resources
+
+    def resource_observation(self):
+        return WorkerObservation(True, False)
+
+    def capture_resource_cancel(self):
+        return self.request_cancel
+
+    def request_cancel(self):
+        self._cancel.set()
+
+    def _failure(self, *args, **kwargs):
+        return self._session._failure(*args, **kwargs)
+
+    def extract(self, request):
+        path = request.resolved_vi_path
+        if self.cancelled:
+            return self._failure(path, "CANCELED", "Conversion child was canceled", "cache")
+        if path != Path(self._artifact.vi_path).resolve() or request.options or request.need_pic:
+            return self._failure(path, "GRAPH_CHILD_SOURCE_MISMATCH", "Conversion child has a single admitted IR", "cache")
+        try:
+            for observed, expected in self._artifact.diagnostics["sources"].items():
+                if hashlib.sha256(Path(observed).read_bytes()).hexdigest() != expected:
+                    return self._failure(path, "SOURCE_CHANGED", "Saved source changed before generation", "cache")
+        except OSError:
+            return self._failure(path, "SOURCE_CHANGED", "Saved source is no longer readable", "cache")
+        return self._artifact
 
 
 class SavedGraphSinglePipeline(SingleVIPipeline):
-    def __init__(self, *, provider, workspace):
+    def __init__(self, *, provider, workspace, runtime_delivery=None, emission=None, emission_key=None, name_advice=None):
         from ..ai.client import AiClient, AiConfig
         self.provider = provider
         self.workspace = workspace
+        self._runtime_delivery = runtime_delivery or RuntimeDelivery()
+        self._emission = emission
+        self._emission_key = emission_key
+        self.emission_value = None
+        self.emission_hit = False
+        self._name_advice = name_advice
         super().__init__(output_dir=workspace.path,
                          agent=SimpleNamespace(client=provider),
                          ai_client=AiClient(AiConfig(enabled=False)),
@@ -111,7 +184,8 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
 
     def _prepare_single_ir(self, work):
         ensure_guide_output_tree(self.output_dir)
-        module = work.module
+        module, work._local_name_plan = apply_local_names(work.module, self._name_advice)
+        work.module = module
         work.out_name = module.body[0].attrs["entry"] + ".py"
         work.result.ast_ops = len(module.body)
         work.result.subvi_deps = list(module.callees)
@@ -141,7 +215,16 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
             if not aliases:
                 raise ValueError("GRAPH_SDK_CALL_BINDING_MISSING: " + subvi.vi_path)
             bound.extend(replace(subvi, function_name=alias) for alias in sorted(aliases))
-        return super()._attempt_generation(work, sdk, bound, target)
+        if self._emission is not None:
+            value = self._emission.get(self._emission_key, work.module)
+            if value is not None:
+                self._application.context.scope.epoch()
+                self.emission_value = value
+                self.emission_hit = True
+                return value
+        value = super()._attempt_generation(work, sdk, bound, target)
+        self.emission_value = value
+        return value
 
     def _record_single_result(self, work):
         for source, expected in work._saved_sources.items():
@@ -164,16 +247,11 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
             "profile": work.module.capability_strategy,
             "sdk_publication": "not_requested", "equivalence": "not_verified",
             "external_calls": work.module.body[0].attrs["saved_graph"].get("external_calls", []),
+            "local_names": work._local_name_plan,
         }
         if "python" in work.result.validation["artifacts"]:
-            from importlib import resources
             destination = Path(work.result.validation["artifacts"]["python"]["source_file"]).parent
-            support = ["graph_runtime.py", "numeric_semantics.py", "runtime_support.py",
-                       "variant_support.py", "lv_runtime.py", "match_pattern.py",
-                       "LICENSE.lvkit", "NOTICE.lvkit"]
-            for name in support:
-                atomic_write_text(destination / name, resources.read_text("lv_trans.saved_graph", name, encoding="utf-8"))
-            atomic_write_text(destination / "__init__.py", "")
-            work.result.validation["saved_graph"]["runtime_files"] = support
+            self._runtime_delivery.write(destination)
+            work.result.validation["saved_graph"]["runtime_files"] = list(_RUNTIME_FILES)
         self.workspace.checkpoint()
         work.result.steps.append("saved_graph.record")

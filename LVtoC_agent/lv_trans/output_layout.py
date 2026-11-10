@@ -140,4 +140,7 @@ def ensure_guide_output_tree(output_dir: Path) -> None:
         pseudo_dir,
     ):
         fn(output_dir).mkdir(parents=True, exist_ok=True)
-    (tests_dir(output_dir) / "__init__.py").touch(exist_ok=True)
+    marker = tests_dir(output_dir) / "__init__.py"
+    if not marker.exists():
+        from .common.atomic import atomic_write_text
+        atomic_write_text(marker, "")
