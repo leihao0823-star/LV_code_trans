@@ -183,7 +183,6 @@ class WorkbenchLauncher:
 
     def _run_locked(self) -> int:
         from ..desktop.controller import DesktopRequestScheduler
-        from ..concurrency import ComExtractionBroker
         from .json_migration import run_json_migration
         from .models import new_id
         from .production import (
@@ -225,7 +224,6 @@ class WorkbenchLauncher:
 
             stage = "工作台服务装配（请检查数据目录权限与运行依赖）"
             launch_session = new_id()
-            self.com_broker = ComExtractionBroker()
             self.scheduler = DesktopRequestScheduler(max_concurrent=3)
             self.secret_store = DpapiSecretStore(self.data_dir)
             from .storage import ManagedStorage, default_storage_root, relocate_storage_root
@@ -242,6 +240,7 @@ class WorkbenchLauncher:
             def settings_reader() -> Any:
                 return cell["service"].settings
 
+            from ..saved_graph.saved_graph_budget import saved_graph_budget_profile
             self.service = (self._service_factory or WorkbenchService.open)(
                 db_path,
                 launch_session=launch_session,
@@ -256,10 +255,11 @@ class WorkbenchLauncher:
                     storage=self.storage,
                 ),
                 scheduler_factory=lambda: self.scheduler,
-                hooks_factory=make_hooks_factory(self.com_broker),
+                hooks_factory=make_hooks_factory(None),
                 dialog_runner=dialog_runner,
                 secret_store=self.secret_store,
                 storage=self.storage,
+                finite_budget_profile=saved_graph_budget_profile(),
             )
             cell["service"] = self.service
             stage = "本地 HTTP 服务启动/运行（请检查 desktop-web 依赖与回环网络）"

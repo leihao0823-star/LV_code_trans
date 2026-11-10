@@ -74,11 +74,12 @@ def test_real_combined_pipeline_keeps_failed_integration_and_child_stage_facts(t
     graph = GuideDependencyGraph(); graph.levels = {}; graph.conversion_order = []
     monkeypatch.setattr(pipeline._scanner, 'scan', lambda *a, **k: graph)
     monkeypatch.setattr(module, 'run_integration_suite', lambda *a, **k: IntegrationReport(modules_ok=False))
-    original = pipeline._converter._convert_folder_legacy
-    def batch(folder, target, output, **kwargs):
+    from lv_trans.composition import saved_graph
+    original = saved_graph.convert_paths
+    def batch(paths, target, output, **kwargs):
         pipeline._converter._application.attempt('extract', lambda: None)
-        return original(folder, target, output, **kwargs)
-    monkeypatch.setattr(pipeline._converter, '_convert_folder_legacy', batch)
+        return original(paths, target, output, **kwargs)
+    monkeypatch.setattr(saved_graph, 'convert_paths', batch)
     root = tmp_path / 'vis'; root.mkdir()
     result = pipeline.run(root)
     assert result.integration['passed'] is False

@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -82,10 +83,15 @@ class SavedGraphProvider(ResourceOwner):
         return self._cancel.is_set()
 
     def _command(self, request_file):
+        source = Path(__file__).resolve().parents[2]
+        if getattr(sys, "frozen", False):
+            source = Path(sys._MEIPASS) / "lv_trans_worker_sources.zip"
+            if not source.is_file():
+                raise ValueError("GRAPH_WORKER_SOURCE_MISSING: packaged worker sources")
         bootstrap = ("import sys,runpy;sys.path[:0]=sys.argv[1:3];"
-                     "del sys.argv[1:3];runpy.run_module('lv_trans.experimental.saved_graph_worker',run_name='__main__')")
+                     "del sys.argv[1:3];runpy.run_module('lv_trans.saved_graph.saved_graph_worker',run_name='__main__')")
         return [str(self.python_executable), "-I", "-B", "-c", bootstrap,
-                str(Path(__file__).resolve().parents[2]), str(self.dependency_path), str(request_file)]
+                str(source), str(self.dependency_path), str(request_file)]
 
     def _failure(self, path, code, message, stage, **details):
         issue = {"code": code, "message": message, "stage": stage,

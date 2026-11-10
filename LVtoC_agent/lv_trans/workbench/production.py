@@ -412,12 +412,12 @@ def make_registry_factory(
     """registry 工厂；conversations_reader 延迟取用（service 装配晚于工厂）。"""
 
     def factory() -> WorkbenchToolRegistry:
-        return WorkbenchToolRegistry(
-            com_broker=com_broker,
-            conversations=conversations_reader(),
-            output_root=output_root,
-            storage=storage,
-        )
+        from ..composition.saved_graph import create_provider
+        from ..saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
+        return SavedGraphWorkbenchRegistry(
+            provider_factory=lambda workspace: create_provider(workspace),
+            conversations=conversations_reader(), storage=storage,
+            resume=True, persistent_sdk=True)
 
     return factory
 
@@ -522,7 +522,8 @@ def make_hooks_factory(com_broker: Any) -> Callable[[Any], CancelHooks]:
 
     def hooks_factory(stop_event: Any) -> CancelHooks:
         return CancelHooks(
-            request=lambda: bool(com_broker.request_cancel(stop_event)),
+            request=lambda: (bool(com_broker.request_cancel(stop_event)) if com_broker is not None
+                             else bool(stop_event.is_set())),
             # No COM-to-PID mapping: a challenge cannot authorize image-wide kill.
             force=None,
         )

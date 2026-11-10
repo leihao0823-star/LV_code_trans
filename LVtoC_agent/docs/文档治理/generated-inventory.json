@@ -483,12 +483,13 @@
       ],
       "functions": [
         "build_arguments",
+        "prepare_worker_sources",
         "prepare_output",
         "verify_bundle",
         "main"
       ],
       "path": "scripts/build_desktop_agent_exe.py",
-      "sha256": "e8ceae2c998e1323fc7759c0e46a17e6e79c42f85261c3f1324fdceb3b0344c6"
+      "sha256": "7ee0c53ef1b3102bb58db9d77494bb43b0d92d3801947f858675fef3a8a9037f"
     },
     {
       "cli_flags": [],

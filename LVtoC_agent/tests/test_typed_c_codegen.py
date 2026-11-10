@@ -509,4 +509,7 @@ ctl_result=panel.addNumericControl(label="result",is_indicator=True,dtype="I32")
 }''' % (left, right, expected, left, right))
         harness = '#include "Calculation.h"\n#define CHECK(c) do { if (!(c)) return __LINE__; } while (0)\n'
         harness += 'int main(void) {\n' + '\n'.join(checks) + '\nreturn 0;\n}\n'
+        # MSVC treats the magnitude 2147483648 as unsigned; retain the exact
+        # signed boundary without relying on unary minus on that literal.
+        harness = harness.replace('-2147483648', 'INT32_MIN')
         compile_and_run(harness, {'Calculation.h': header, 'Calculation.c': source})

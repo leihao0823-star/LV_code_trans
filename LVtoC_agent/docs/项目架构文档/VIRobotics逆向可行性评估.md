@@ -1,10 +1,12 @@
 # VI 解析器替代可行性评估
 
-适用：lv-trans 0.3.0，2026-11-08 当前工作树。状态：proposed（含隔离真实 VI/模型验证，生产默认未切换）。评估依据包括项目源码、NI 官方文档、开源项目一手说明及下文 lvkit 实测。2026-10-18 的安装包观察见[解析与激活逆向](VIRobotics解析与激活逆向.md)。
+适用：lv-trans 0.3.0，2026-11-09 当前源码。默认链已由用户授权切为 lvkit，后文带日期的阶段记录保留当时结论；当前状态以本节和现状计划为准。
 
 ## 结论与替代范围
 
-**当前结论：自行补充代码后，lvkit 已能在隔离环境中独立完成已保存 IOExpansion→共享 IR→Python 链，并通过真实 Workbench 模型对话及持久 SDK 重启消费；但目前仍不能直接切换生产默认 Advisor。** 35入口、156 VI/252启用边及主VI四组完整I32/HLS对照通过。HLS保留真实外调，生成覆盖不等于全分支行为资格。最新证据和剩余条件见文末“源码窗口、真实模型与持久 SDK 重启消费”。
+**lvkit 加项目补充已接入默认保存 VI 解析链，并保留共享 IR 的 Python/C 生成功能。** 同批 35 个源文件指纹一致，默认 Workbench Python 生成 156 个模块；其新鲜 IR 生成的 Python 和原生 C 在主 VI 四组夹具下各 452 字与保存的 LabVIEW 完整输出一致，本轮真实打包 HLS 的非空槽 1/3 一致。C Cluster To Array 的多字段差异已修复。默认 Workbench C 同样完成 156 模块且无生成失败；C 产物保留未验证状态，独立原生执行证据另存。全仓 6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败，详情见更新记录。
+
+这里的替代范围是已保存 VI 和已支持语义，不能外推任意 VI、所有分支、未保存态或新版本。HLS 内部仍为真实外部调用；一维 I32 JSON 已补，其余类型需验证。新发行包安装和完整 UI/高级发布门禁尚未完成，旧包不自动升级。
 
 “获取所有 VI 数据”应收敛为明确的支持合同：取得目标分析或转换所需的结构和语义，并列出不可读、未知与不支持项。不能仅凭对象遍历成功或 JSON 合格宣称获得全部数据、完整程序含义或行为等价。
 
@@ -12,12 +14,12 @@
 |---|---|---|---|
 | A：自研 Scripting 导出器 + Python 渲染/映射 | Advisor 的对象遍历、结构输出、伪代码生成 | 高频节点可分阶段实现；依赖 LabVIEW，仍有加载/依赖/COM 风险 | 对照和补缺候选 |
 | B：Python 直接访问全部 Scripting 对象 | 希望去掉自研辅助 VI | 已有 ActiveX 调用可运行 VI，不证明完整 GObject API 均向 Python 暴露；本轮未做安装版类型库核验 | 不作为实施前提 |
-| C：以 lvkit 离线解析 .vi | 保存 VI 的图提取、连接板对齐和已验收子集生成 | 156 份启用框图，35 份同源 Advisor 对照。带非空 I32 Variant 和真实 HLS 的两套夹具共四组 452 字一致，13 个子 VI 的 39 组输出一致 | 样本内只读消费通过；Zpulse/Hall/角度及 SGL 本轮已补齐实测。保存图直接前端、共享 IR/Python 和显式消费适配已通；C、任意文件/分支、默认装配及完整发布未资格化，当前不能全量替换 |
+| C：以 lvkit 离线解析 .vi | 保存 VI 的图提取、连接板对齐和已验收子集生成 | 156 份启用框图，35 份同源 Advisor 对照。带非空 I32 Variant 和真实 HLS 的两套夹具共四组 452 字一致，13 个子 VI 的 39 组输出一致 | 样本内只读消费通过；Zpulse/Hall/角度及 SGL 本轮已补齐实测。保存图直接前端、共享 IR/Python 和显式消费适配已通；Python/C 与默认装配已实施；任意文件/分支及完整发布未资格化 |
 | D：复用现有 Advisor | 保持当前能力、提供比较材料 | 已有生产链；其文本可能有信息损失，不能当唯一正确答案 | 迁移期保留 |
 
 ## 当前项目的实际边界
 
-当前桌面读取主链为：
+当前默认桌面主链：SavedGraphWorkbenchRegistry → SavedGraphSession → SavedGraphProvider → 独立 lvkit worker → 共享 IR → Python/C。以下为仍保留的显式 Advisor 对照链：
 
 ```text
 DesktopToolRegistry → ComExtractionBroker / BrokeredAdvisorClient
@@ -27,7 +29,7 @@ DesktopToolRegistry → ComExtractionBroker / BrokeredAdvisorClient
                    → subvi_info + pseudo_code
 ```
 
-[LvTransAgent](../../lv_trans/bridge/agent.py) 依次读取接口与正文；[COM 客户端](../../lv_trans/bridge/client.py) 对内容工具使用同步 Run(False)，返回后检查空闲再读输出。运行的是提取工具，不是目标业务 VI。[工具配置](../../lv_trans/bridge/config.py) 默认仍定位安装目录中的 Advisor。
+[LvTransAgent](../../lv_trans/bridge/agent.py) 依次读取接口与正文；[COM 客户端](../../lv_trans/bridge/client.py) 对内容工具使用同步 Run(False)，返回后检查空闲再读输出。运行的是提取工具，不是目标业务 VI。[工具配置](../../lv_trans/bridge/config.py) 显式旧入口定位安装目录中的 Advisor。
 
 | 现有资产 | 已实现 | 尚不能据此声称 |
 |---|---|---|
@@ -437,7 +439,7 @@ HLS 继续作为真实打包外部调用，不能据此声称重建其内部逻�
 
 ### 数值生成补充与本轮替换结论（2026-11-08）
 
-本轮使用独占输出根 `output/ioexpansion-numeric-generator-20261108/`，LabVIEW 2020 x64 20.0.1f1、Python 3.10 x64、lvkit 0.8.12 与 pylabview 0.1.2。新增 [实验发射器](../../lv_trans/experimental/lvkit_numeric_codegen.py) 和 [数值运行规则](../../lv_trans/experimental/numeric_semantics.py)。按保存 VCTP/DTHP/dco 读取类型、字长、整数位、量化模式和定点常量；规则在 AST 优化前作用于数值产生节点，不按 VI 名称替换最终答案。只重发射 AO 限值、Zpulse、Hall Theta、Hall helper 和角度转换五个模块。
+本轮使用独占输出根 `output/ioexpansion-numeric-generator-20261108/`，LabVIEW 2020 x64 20.0.1f1、Python 3.10 x64、lvkit 0.8.12 与 pylabview 0.1.2。新增 [实验发射器](../../lv_trans/saved_graph/lvkit_numeric_codegen.py) 和 [数值运行规则](../../lv_trans/saved_graph/numeric_semantics.py)。按保存 VCTP/DTHP/dco 读取类型、字长、整数位、量化模式和定点常量；规则在 AST 优化前作用于数值产生节点，不按 VI 名称替换最终答案。只重发射 AO 限值、Zpulse、Hall Theta、Hall helper 和角度转换五个模块。
 
 | 实测项 | 本轮结果与修复 |
 |---|---|

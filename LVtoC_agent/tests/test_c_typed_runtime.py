@@ -23,7 +23,12 @@ def compile_and_run(source, extra_files=None):
         installed = Path("C:/Program Files/LLVM/bin/clang.exe")
         compiler = str(installed) if installed.is_file() else None
     if compiler is None:
-        pytest.skip("Clang unavailable; C compilation and execution are not verified")
+        msvc = sorted(Path(os.environ.get("ProgramFiles", "C:/Program Files")).glob(
+            "Microsoft Visual Studio/*/*/VC/Auxiliary/Build/vcvars64.bat"))
+        if not msvc:
+            pytest.skip("C11 compiler unavailable; C compilation and execution are not verified")
+    else:
+        msvc = []
     _COMPILE_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="c-runtime-test-", dir=str(_COMPILE_OUTPUT_ROOT)) as directory:
         output = Path(directory)
@@ -33,11 +38,14 @@ def compile_and_run(source, extra_files=None):
             (output / name).write_text(contents, encoding="utf-8")
         executable = output / ("test.exe" if os.name == "nt" else "test")
         sources = ["test.c"] + [name for name in (extra_files or {}) if name.endswith(".c")]
-        command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sources, "-o", str(executable)]
-        if os.name != "nt":
+        command = ([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", *sources, "-o", str(executable)]
+                   if compiler else 'cmd /d /s /c ""{}" >nul && cl /nologo /std:c11 /W3 /WX {} /Fe:"{}""'.format(
+                       msvc[-1], " ".join('"{}"'.format(s) for s in sources), executable))
+        if compiler and os.name != "nt":
             command.append("-lm")
-        compiled = subprocess.run(command, cwd=str(output), text=True, capture_output=True, timeout=30)
-        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        compiled = subprocess.run(command, cwd=str(output), text=True, encoding="utf-8",
+                                  errors="replace", capture_output=True, timeout=30)
+        assert compiled.returncode == 0, (compiled.stdout or "") + (compiled.stderr or "")
         result = subprocess.run([str(executable)], cwd=str(output), text=True, capture_output=True, timeout=10)
         assert result.returncode == 0, result.stdout + result.stderr + "\nexit=" + str(result.returncode)
 

@@ -25,7 +25,7 @@ def _digest(value):
 
 def _implementation():
     root = Path(__file__).resolve().parents[1]
-    files = sorted({p for folder in ("experimental", "codegen", "ir", "types", "sdk")
+    files = sorted({p for folder in ("saved_graph", "codegen", "ir", "types", "sdk")
                     for p in (root / folder).glob("*.py")})
     return _digest({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in files})

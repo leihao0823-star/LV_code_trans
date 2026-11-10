@@ -127,7 +127,19 @@ def generate(emitter):
     for record in metadata["imports"]:
         if record["module"] == "typing":
             continue
+        record = dict(record)
+        if record["module"] == "lvkit.runtime.lv":
+            record.update(module="lv_runtime", level=1)
+        elif record["module"] == "lvkit.runtime.match_pattern":
+            record.update(module="match_pattern", level=1)
+        elif record["module"] == "lvkit.runtime":
+            record.update(module=None, level=1,
+                          names=[("lv_runtime" if n == "lv" else n, a or n)
+                                 for n, a in record["names"]])
         names = ", ".join(n + (" as " + a if a else "") for n, a in record["names"])
+        if record["module"] is None and record["level"] == 0 and any(
+                name == "lvkit.runtime.lv" for name, _ in record["names"]):
+            raise ValueError("Unsupported saved runtime import form")
         if record["module"] is None and not record["level"]:
             line = "import " + names
         else:

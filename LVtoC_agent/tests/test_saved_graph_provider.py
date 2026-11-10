@@ -12,9 +12,9 @@ import uuid
 import pytest
 
 from lv_trans.bridge.agent import TargetLanguage
-from lv_trans.experimental.saved_graph_consumer import SavedGraphSinglePipeline
-from lv_trans.experimental.saved_graph_ir import build_saved_graph_module
-from lv_trans.experimental.saved_graph_provider import SavedGraphProvider
+from lv_trans.saved_graph.saved_graph_consumer import SavedGraphSinglePipeline
+from lv_trans.saved_graph.saved_graph_ir import build_saved_graph_module
+from lv_trans.saved_graph.saved_graph_provider import SavedGraphProvider
 from lv_trans.extraction.models import ExtractionRequest
 from lv_trans.ir.serialize import module_to_dict
 from lv_trans.workbench.storage import ManagedStorage
@@ -22,10 +22,61 @@ from lv_trans.workbench.storage import ManagedStorage
 pytestmark = pytest.mark.contract
 
 
+@pytest.mark.parametrize("target", ["python", "c"])
+@pytest.mark.parametrize("route", ["single", "folder", "extract"])
+def test_default_cli_selects_saved_graph_without_advisor(tmp_path, monkeypatch, target, route):
+    from lv_trans import __main__ as cli
+    from lv_trans.composition import saved_graph
+    source = tmp_path / ("project" if route == "folder" else "Main.vi")
+    if route == "folder":
+        source.mkdir()
+    else:
+        source.write_bytes(b"fixture")
+    config = tmp_path / "conversion.json"
+    config.write_text(json.dumps({"target": target, "output_dir": str(tmp_path / "output")}), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(saved_graph, "run_cli", lambda args, options: calls.append((args, options)))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Default CLI must not construct the Advisor chain")
+    monkeypatch.setattr(cli, "LvTransAgent", forbidden)
+    monkeypatch.setattr(cli, "BatchConverter", forbidden)
+    argv = [str(source), "--config", str(config), "--no-ai"]
+    if route == "single":
+        argv.append("--convert")
+    if route == "folder":
+        argv.append("--folder")
+    cli.main(argv)
+    assert len(calls) == 1
+    args, options = calls[0]
+    assert args.frontend == "lvkit" and options.target.value == target
+    assert options.use_ai is False and args.path == str(source)
+
+
+def test_default_workbench_factory_selects_owned_saved_graph(owned):
+    from lv_trans.workbench.production import make_registry_factory
+    from lv_trans.saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
+    provider, source, workspace = owned
+    registry = make_registry_factory(com_broker=object(), conversations_reader=lambda: None,
+                                     output_root=workspace.path, storage=workspace.storage)()
+    assert isinstance(registry, SavedGraphWorkbenchRegistry)
+    assert registry.session is None  # Request identity is captured at attach_context.
+    assert registry._saved_resume and registry._saved_persistent_sdk
+
+
+def test_worker_configuration_is_explicit_and_does_not_fallback(tmp_path, monkeypatch):
+    from lv_trans.composition.saved_graph import worker_configuration
+    wrong = tmp_path / "worker.json"
+    wrong.write_text('{"unexpected":true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="GRAPH_WORKER_CONFIG_INVALID"):
+        worker_configuration(wrong)
+    with pytest.raises(FileNotFoundError):
+        worker_configuration(tmp_path / "missing.json")
+
+
 def saved_workbench(provider, source, workspace):
     from types import SimpleNamespace
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
-    from lv_trans.experimental.saved_graph_workbench import SavedGraphWorkbenchRegistry
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
     from lv_trans.agent.config import EffectiveRunConfig
     from lv_trans.application.context import ExecutionContext, TaskLedger
     from lv_trans.contracts.budgets import BudgetPolicy
@@ -121,7 +172,7 @@ def test_saved_graph_workbench_worker_failures_are_published(owned, monkeypatch,
 
 
 def test_saved_graph_cache_is_detached_source_checked_and_cancel_aware(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, source, _ = owned
     successful_worker(provider, source, monkeypatch)
     session = SavedGraphSession(provider)
@@ -166,8 +217,8 @@ def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
 
 @pytest.mark.parametrize("case", ["partial", "cycle", "limit"])
 def test_saved_graph_batch_blocks_incomplete_dependencies(owned, monkeypatch, case):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, root, workspace = owned
     child = root.with_name("Child.vi")
     child.write_bytes(b"child")
@@ -218,8 +269,8 @@ def test_saved_graph_workbench_permission_and_target_gates_remain(owned, monkeyp
 
 
 def test_saved_graph_batch_cancellation_reaps_worker(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, source, _ = owned
     command(provider, monkeypatch, "import time;time.sleep(20)")
     batch = SavedGraphBatchConverter(session=SavedGraphSession(provider))
@@ -235,8 +286,8 @@ def test_saved_graph_batch_cancellation_reaps_worker(owned, monkeypatch):
 
 
 def test_saved_graph_batch_timeout_blocks_caller_but_keeps_independent_vi(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, root, _ = owned
     child, independent = root.with_name("Child.vi"), root.with_name("Independent.vi")
     child.write_bytes(b"child")
@@ -262,9 +313,9 @@ def test_saved_graph_batch_timeout_blocks_caller_but_keeps_independent_vi(owned,
 @pytest.mark.parametrize("experimental_budget", [False, True])
 def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monkeypatch, experimental_budget):
     from dataclasses import replace
-    from lv_trans.experimental.saved_graph_workbench import SavedGraphWorkbenchRegistry
+    from lv_trans.saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
     from lv_trans.workbench.service import WorkbenchService
-    from lv_trans.experimental.saved_graph_workbench import open_saved_graph_workbench
+    from lv_trans.saved_graph.saved_graph_workbench import open_saved_graph_workbench
     from test_workbench_execution import FakeScheduler
     _, source, workspace = owned
     scheduler = FakeScheduler()
@@ -317,8 +368,8 @@ def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monke
 
 
 def test_saved_graph_default_batch_budget_sdk_and_checkpoint_revalidation(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     from lv_trans.batch.state import BatchStateStore
     provider, root, workspace = owned
     sources = [root] + [root.with_name("Child{}.vi".format(i)) for i in range(7)]
@@ -356,8 +407,8 @@ def test_saved_graph_default_batch_budget_sdk_and_checkpoint_revalidation(owned,
 
 @pytest.mark.parametrize("tamper", ["source", "checkpoint", "artifact", "outside"])
 def test_saved_graph_resume_rebuilds_stale_or_untrusted_hints(owned, monkeypatch, tamper):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
     first = SavedGraphBatchConverter(session=SavedGraphSession(provider))
@@ -387,8 +438,8 @@ def test_saved_graph_resume_rebuilds_stale_or_untrusted_hints(owned, monkeypatch
 
 @pytest.mark.parametrize("tamper", [None, "source", "code", "version", "extra_file"])
 def test_persistent_sdk_is_shared_only_after_fresh_generation(owned, monkeypatch, tamper):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, root, workspace = owned
     child = root.with_name("Child.vi")
     child.write_bytes(b"child")
@@ -431,9 +482,9 @@ def test_persistent_sdk_is_shared_only_after_fresh_generation(owned, monkeypatch
 
 
 def test_persistent_sdk_cancellation_at_atomic_commit_does_not_publish(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
-    from lv_trans.experimental import saved_graph_sdk
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph import saved_graph_sdk
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
     batch = SavedGraphBatchConverter(session=SavedGraphSession(provider), persistent_sdk=True)
@@ -450,7 +501,7 @@ def test_persistent_sdk_cancellation_at_atomic_commit_does_not_publish(owned, mo
 
 def test_current_model_read_is_scoped_and_never_copies_credentials(tmp_path, monkeypatch):
     import sqlite3
-    from lv_trans.experimental import saved_graph_app
+    from lv_trans.saved_graph import saved_graph_app
     from lv_trans.workbench.model_settings import canonical_fields, service_identity
     fields = canonical_fields({"provider": "Custom", "base_url": "https://fixture.invalid/v1",
                                "model": "fixture-model", "protocol": "openai"})
@@ -483,8 +534,8 @@ def test_current_model_read_is_scoped_and_never_copies_credentials(tmp_path, mon
 
 
 def test_saved_graph_resume_new_workspace_and_partial_failure(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, source, workspace = owned
     failed = source.with_name("Failed.vi")
     failed.write_bytes(b"retry me")
@@ -508,8 +559,8 @@ def test_saved_graph_resume_new_workspace_and_partial_failure(owned, monkeypatch
 
 
 def test_saved_graph_explicit_budget_remains_binding(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     from lv_trans.application.context import ExecutionContext, TaskLedger
     from lv_trans.contracts.budgets import BudgetPolicy
     provider, source, _ = owned
@@ -525,8 +576,8 @@ def test_saved_graph_explicit_budget_remains_binding(owned, monkeypatch):
 
 @pytest.mark.parametrize("ended", [False, True])
 def test_saved_graph_sdk_commit_rejects_cancellation(owned, monkeypatch, ended):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     from lv_trans.sdk.library import SDKLibrary
     provider, source, _ = owned
     successful_worker(provider, source, monkeypatch)
@@ -547,8 +598,8 @@ def test_saved_graph_sdk_commit_rejects_cancellation(owned, monkeypatch, ended):
 
 
 def test_saved_graph_new_batch_does_not_retain_stale_sdk(owned, monkeypatch):
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
     provider, source, _ = owned
     successful_worker(provider, source, monkeypatch)
     converter = SavedGraphBatchConverter(session=SavedGraphSession(provider), resume=True)
@@ -691,6 +742,29 @@ def test_typed_ir_uses_existing_single_consumer_without_advisor(owned, monkeypat
     assert namespace["Fixture"]() == 7
     assert pipeline._application.last_outcome is not None
     assert not provider.resource_observation().pending
+
+
+def test_saved_graph_c_batch_delivers_native_artifact(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    from test_c_typed_runtime import compile_and_run
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    converter = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = converter.convert_paths([source], TargetLanguage.C)
+    assert result.failed == 0, result.to_dict()
+    item, = result.items
+    assert item.artifact["abi"] == "saved-graph-value-c-v1"
+    assert item.artifact["behavior"] == "not_verified"
+    assert item.source_file.endswith(".c")
+    files = {Path(p).name: Path(p).read_text(encoding="utf-8") for p in item.artifact["files"]}
+    compile_and_run('''#include "Fixture.h"
+int main(void) {
+    sg_ctx c; sg_init(&c); sg_value *result=Fixture(&c, 0, NULL);
+    int failed=c.status || !result || result->length!=1 || sg_i(result->items[0])!=7;
+    sg_dispose(&c); return failed;
+}
+''', files)
 
 
 def test_late_acceptance_is_rejected(owned, monkeypatch):
@@ -837,8 +911,8 @@ def test_transient_worker_staging_rename_is_reconciled_after_exit(owned, monkeyp
 @pytest.mark.parametrize("mode", ["transient", "persistent", "cancel"])
 def test_checkpoint_sharing_failure_is_bounded_and_preserves_cancellation(owned, monkeypatch, mode):
     from lv_trans.batch.state import BatchStateStore
-    from lv_trans.experimental.saved_graph_batch import SavedGraphBatchConverter
-    from lv_trans.experimental.saved_graph_session import SavedGraphSession
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
 
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
@@ -887,3 +961,48 @@ def test_timeout_releases_previous_worker_before_new_request(owned, monkeypatch)
     successful_worker(provider, source, monkeypatch)
     assert provider.extract(ExtractionRequest(source)).ok
     assert provider._process is not previous
+
+
+@pytest.mark.parametrize("entry", ["single", "batch"])
+@pytest.mark.parametrize("target_name", ["python", "c"])
+def test_public_default_pipeline_uses_saved_graph_without_advisor(owned, monkeypatch, entry, target_name):
+    from contextlib import contextmanager
+    from lv_trans.composition import saved_graph
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    from lv_trans.contracts.targets import TargetLanguage
+    from lv_trans.pipeline import single_vi
+    from lv_trans.batch import orchestrator
+    provider, source, workspace = owned
+    successful_worker(provider, source, monkeypatch)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Default conversion must not construct Advisor")
+    monkeypatch.setattr(single_vi, "LvTransAgent", forbidden)
+    monkeypatch.setattr(orchestrator, "LvTransAgent", forbidden)
+    @contextmanager
+    def session(*args, **kwargs):
+        yield SavedGraphSession(provider)
+    monkeypatch.setattr(saved_graph, "conversion_session", session)
+    target = TargetLanguage(target_name)
+    if entry == "single":
+        converter = single_vi.SingleVIPipeline(output_dir=workspace.path, use_ai=False)
+        result = converter.run_target(source, target, export_ir=False)
+        assert not result.errors and result.source_file
+        assert not list((workspace.path / "ir").glob("*.json"))
+        assert result.validation["extraction"]["provider"] == "lvkit_saved_graph"
+    else:
+        converter = orchestrator.BatchConverter(use_ai=False)
+        result = converter.convert_folder(source.parent, target, workspace.path)
+        assert result.converted == 1 and result.failed == 0
+    assert converter._application.last_outcome is not None
+
+
+def test_frozen_worker_uses_packaged_source_archive(owned, tmp_path, monkeypatch):
+    from lv_trans.saved_graph import saved_graph_provider
+    provider, source, workspace = owned
+    monkeypatch.setattr(saved_graph_provider.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(saved_graph_provider.sys, "_MEIPASS", str(tmp_path), raising=False)
+    with pytest.raises(ValueError, match="GRAPH_WORKER_SOURCE_MISSING"):
+        provider._command(workspace.path / "request.json")
+    archive = tmp_path / "lv_trans_worker_sources.zip"
+    archive.write_bytes(b"source archive fixture")
+    assert str(archive) in provider._command(workspace.path / "request.json")

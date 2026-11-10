@@ -1,4 +1,8 @@
-"""Offline CLI routing tests: conversion policy is not an explicit AI opt-in."""
+"""Explicit legacy CLI routing contracts and shared conversion configuration.
+
+Default lvkit routing is covered by test_saved_graph_provider; Advisor remains
+an explicit comparison route and must preserve its prior result contracts.
+"""
 
 import json
 import sys
@@ -22,6 +26,11 @@ def test_conversion_config_rejects_string_boolean(field):
 
 @pytest.fixture(autouse=True)
 def forbid_external_services(monkeypatch):
+    original_main = cli.main
+    def legacy_main(argv=None, **options):
+        values = list(sys.argv[1:] if argv is None else argv)
+        return original_main(values + ["--frontend", "advisor"], **options)
+    monkeypatch.setattr(cli, "main", legacy_main)
     def forbidden(*args, **kwargs):
         raise AssertionError("Unexpected remote, COM, or AI settings access")
 
@@ -495,7 +504,7 @@ def test_cli_module_entry_propagates_business_exit(tmp_path, monkeypatch, errors
 
     monkeypatch.setattr(pipeline, "SingleVIPipeline", FakeSingle)
     monkeypatch.setattr(ConversionConfig, "load", lambda path: ConversionConfig())
-    monkeypatch.setattr(sys, "argv", ["lv_trans", str(tmp_path / "Main.vi"), "--convert", "--no-ai"])
+    monkeypatch.setattr(sys, "argv", ["lv_trans", str(tmp_path / "Main.vi"), "--convert", "--no-ai", "--frontend", "advisor"])
     if errors:
         with pytest.raises(SystemExit) as raised:
             runpy.run_module("lv_trans", run_name="__main__")

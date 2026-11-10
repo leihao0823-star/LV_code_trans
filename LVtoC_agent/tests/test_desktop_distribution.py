@@ -75,12 +75,12 @@ const dependencies = { electron, 'node:child_process': { spawn: (_exe, args) => 
   'node:fs': { mkdirSync() {} }, 'node:path': path };
 vm.runInNewContext(source, { require: (name) => dependencies[name],
   process: { env: { LV_AGENT_BACKEND_EXE: '/owned/python.exe',
-    LV_AGENT_BACKEND_ARGS: '["-B","-m","lv_trans.experimental.saved_graph_app"]',
+    LV_AGENT_BACKEND_ARGS: '["-B","-m","lv_trans.saved_graph.saved_graph_app"]',
     LV_AGENT_DEV_USER_DATA: process.argv[2] }, resourcesPath: '/owned/resources' },
   __dirname: '/owned/app', URL });
 (async () => {
   await Promise.resolve();
-  assert.equal(JSON.stringify(backendArgs), packaged ? '[]' : '["-B","-m","lv_trans.experimental.saved_graph_app"]');
+  assert.equal(JSON.stringify(backendArgs), packaged ? '[]' : '["-B","-m","lv_trans.saved_graph.saved_graph_app"]');
   assert.equal(userData, packaged ? undefined : path.resolve(process.argv[2]));
   child.stdout.emit('data', 'LVAGENT_READY http://127.0.0.1:8312/#bootstrap=synthetic_nonce\n');
   assert.equal(selected, 'lvagent-workbench');
@@ -163,7 +163,8 @@ def test_desktop_exe_plan_includes_runtime_resources_without_user_data(tmp_path)
     module = runpy.run_path(str(script))
     arguments = module["build_arguments"](tmp_path, tmp_path / "output" / "build")
     data = [arguments[i + 1] for i, arg in enumerate(arguments) if arg == "--add-data"]
-    assert len(data) == 3
+    assert len(data) == len(module["DATA_DIRECTORIES"]) + 1
+    assert any("lv_trans_worker_sources.zip" in value for value in data)
     assert all(any(relative in value.replace("\\", "/") for value in data)
                for relative in module["DATA_DIRECTORIES"])
     assert "--onedir" in arguments and "--console" in arguments
@@ -408,3 +409,20 @@ def test_http_worker_system_exit_is_not_reported_as_success(monkeypatch):
     launcher._run_http_server(server, object())
     assert launcher._cleanup_failed and server.should_exit
     assert "SystemExit: 1" in err.getvalue()
+
+
+def test_packaged_worker_sources_exclude_bytecode_and_configuration(tmp_path):
+    import zipfile
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    package = tmp_path / "lv_trans"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "worker.py").write_text("value = 7", encoding="utf-8")
+    (package / "private.json").write_text("not packaged", encoding="utf-8")
+    (package / "worker.pyc").write_bytes(b"not source")
+    output = tmp_path / "build"
+    output.mkdir()
+    result = module["prepare_worker_sources"](tmp_path, output)
+    with zipfile.ZipFile(result) as archive:
+        assert set(archive.namelist()) == {"lv_trans/__init__.py", "lv_trans/worker.py"}

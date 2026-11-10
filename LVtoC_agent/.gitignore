@@ -7,6 +7,8 @@ Source_code
 
 # Isolated 64-bit desktop runtime verification environment.
 .venv-http-x64-20261031/
+.venv-lvkit/
+config/saved_graph.local.json
 
 # Published desktop binaries are local build artifacts.
 dist/

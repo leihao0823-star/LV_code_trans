@@ -1,4 +1,4 @@
-"""Explicit saved-IR recipe using Batch outcomes and the existing Python backend."""
+"""Saved-IR recipe using Batch outcomes and the shared Python/C backends."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from ..workbench.errors import WorkbenchError
 
 class SavedGraphBatchConverter(BatchConverter):
     def __init__(self, *, session, authorize=lambda p: p, resume=False, resume_from=None,
-                 persistent_sdk=False):
+                 persistent_sdk=False, export_ir=True):
         self.session = session
         self.workspace = session.workspace
         self.authorize = authorize
@@ -36,8 +36,12 @@ class SavedGraphBatchConverter(BatchConverter):
         self.sdk = SDKLibrary()
         self.resume_from = resume_from
         self.persistent_sdk = persistent_sdk
+        self.export_ir = export_ir
         self.shared_sdk = None
+        from ..ai.client import AiClient, AiConfig
+        from ..ai.service import resolve_ai_runtime
         super().__init__(agent=SimpleNamespace(client=session), use_ai=False,
+                         ai_runtime=resolve_ai_runtime(AiClient(AiConfig(enabled=False)), use_ai=False),
                          force=not resume, resume=resume, max_retries=1)
         self._application.bind_context(ExecutionContext(TaskLedger(
             self._application.context.ledger.request_id,
@@ -115,7 +119,7 @@ class SavedGraphBatchConverter(BatchConverter):
                 result.items = [BatchItemResult(str(path), "FAILED", error_kind="GRAPH_RESUME_UNAVAILABLE",
                                                message=str(error)) for path in paths]
                 return self._finish(result)
-        if target != TargetLanguage.PYTHON:
+        if target not in (TargetLanguage.PYTHON, TargetLanguage.C):
             for path in paths:
                 result.items.append(BatchItemResult(str(path), "FAILED", error_kind="GRAPH_TARGET_UNSUPPORTED"))
             return self._finish(result)
@@ -125,7 +129,7 @@ class SavedGraphBatchConverter(BatchConverter):
         except (AdmissionRejected, BudgetExceeded) as error:
             return self._admission_result(paths, target, error)
         self.tree = tree
-        if self.persistent_sdk:
+        if self.persistent_sdk and target == TargetLanguage.PYTHON:
             self.shared_sdk = SavedGraphSharedSDK(self.session, self._application.context)
             self.shared_sdk.load(artifacts)
         all_paths = [Path(a.vi_path) for a in artifacts.values()]
@@ -177,13 +181,13 @@ class SavedGraphBatchConverter(BatchConverter):
                         checkpoint.record(item, fingerprint)
                         continue
                     pipeline._application.bind_context(self._application.context.child())
-                    value = pipeline.run_target(path, target)
+                    value = pipeline.run_target(path, target, export_ir=self.export_ir)
                     self.results[key] = value
-                    proof = reduce_artifact("python", value.validation.get("artifacts", {}).get("python", {}))
+                    proof = reduce_artifact(target.value, value.validation.get("artifacts", {}).get(target.value, {}))
                     accepted = not value.errors and artifact_accepted(proof["status"], "dev")
                     item.artifact = proof
-                    item.source_file = value.source_file if accepted else ""
-                    item.function_name = Path(value.source_file).stem if accepted else ""
+                    item.source_file = proof.get("source_file", value.source_file) if accepted else ""
+                    item.function_name = Path(item.source_file).stem if accepted else ""
                     item.pipeline = list(value.steps)
                     item.message = "; ".join(value.errors)
                     item.status = "SUCCESS" if accepted else "FAILED"
@@ -205,6 +209,10 @@ class SavedGraphBatchConverter(BatchConverter):
                         try:
                             sdk_ir = dict(artifact.ir, source_file=item.source_file,
                                           function_name=vi_to_function_name(path, target))
+                            if target == TargetLanguage.C:
+                                sdk_ir.update(c_source_file=item.source_file,
+                                              c_header_file=proof.get("header_file", ""),
+                                              target_abis={"c": proof.get("abi")})
                             self.sdk.prepare_converted_vi(str(path), sdk_ir, source.decode("utf-8"),
                                 validate=validate, context=self._application.context).commit()
                             value.validation["saved_graph"]["sdk_publication"] = "request_local"

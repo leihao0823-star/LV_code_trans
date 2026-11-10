@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..ir.nodes import IrModule, IrNodeKind, TypedIrNode
 from ..ir.structured_program import PROFILE, identifier, validate_program
-from ..ir.type_codec import array_type
+from ..ir.type_codec import array_type, type_to_dict
 from ..ir.types import LvType, LvTypeKind, Terminal, TerminalDirection
 
 _OPERATORS = {
@@ -67,6 +67,11 @@ def saved_type(shape):
     result = LvType(category)
     if name and (name.startswith(("Num", "Unit")) or name == "FixedPoint"):
         result.numeric_format = {"encoding": name}
+        width = re.search(r"(\d+)$", name)
+        if width:
+            result.numeric_format["width"] = int(width.group(1))
+            result.numeric_format["signed"] = "UInt" not in name
+            result.numeric_format["representation"] = "float" if "Float" in name else "integer"
     return result
 
 
@@ -306,4 +311,12 @@ def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane
                                   if c.get("callee") and c.get("frame_scope") == "enabled")),
         body=[header] + [lowerer.function(f, entry=f is entry) for f in functions])
     validate_program(module)
+    header.attrs["type_contract"] = {
+        "version": 1, "value_model": "tagged-values",
+        "connectors": [{"name": t.name, "direction": t.direction.value,
+                         "type": type_to_dict(t.lv_type)} for t in module.terminals],
+        "saved_terminals": copy.deepcopy(graph_record.get("terminal_types", {})),
+        "type_pool": copy.deepcopy(graph_record.get("type_pool", {})),
+        "unknown_is_dynamic": True,
+    }
     return module

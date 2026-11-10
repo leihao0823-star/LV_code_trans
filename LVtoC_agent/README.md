@@ -1,27 +1,27 @@
 # LVtoC_agent
 
-lvkit 路线已在源码隔离环境中独立完成已保存 IOExpansion→共享 IR→Python 链，旧生成依赖为零。35 个同源入口、156 个 VI/252 条启用边通过；主 VI 四组与 LabVIEW 的完整 I32 Array Out、真实 HLS 槽 1/3 一致。实际 Electron 初始窗口和对话由用户确认，正常 HTTP/SSE 与真实模型回复通过；原窗口在最终确认前关闭；随后用同一轮真实回执在独立 Workbench 历史回放，用户确认最终摘要及转换状态正常显示；同库重启后持久 SDK 加载156项、实际消费155个依赖，仍完整重验源/IR/生成与质量，不宣称缓存提速。该限定样本链具备替代可行性，生产默认仍为 Advisor；生产装配/依赖部署、完整交互矩阵、范围外VI与发布门禁尚未完成。详见[可行性评估](docs/项目架构文档/VIRobotics逆向可行性评估.md)及[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。
+源码默认解析已切换为 lvkit 保存图链，Workbench、CLI、Single、Batch 共用前端与共享 IR，并保留 Python/C 生成。C 为原生 C11 值运行时，不通过 Python 执行。已验证的 IOExpansion 范围保留真实 HLS 外部调用，未知/不支持项明确诊断；生成、编译和行为资格分别报告。配置独立 worker 后使用，详见[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。本轮不宣称旧 exe 已升级或任意 VI 全分支等价。
 
 存储与缓存：解析和转换优先，排队或实际资源仍占用时暂停物理回收，空闲后自动继续；忙时手动清理会排队。设置页可查看新运行文件占用、调整缓存容量/文件数/保留天数并清理缓存。新分析缓存默认保留7天，按512 MiB、2000个文件及256组上限回收；转换交付物和明确保留的整轮结果长期保留，取消保留后回到缓存政策。旧会话、密钥和未接管产物不会被自动删除，详情见[文件生命周期](docs/项目架构文档/架构优化阶段总结与剩余工作.md#用户目录文件生命周期)。
 
 对话中发送“删除记忆，重新解析”会排除本会话旧解析材料、失效解析缓存并重新读取；单独“删除记忆”只处理解析记忆，不代替设置页的磁盘清理。历史消息和已保留结果继续保留，路径授权范围不变；解析缓存另按存储政策回收。路径未授权时可在申请中允许本轮读取，也可通过附件选择实际VI或源文件夹。验证及包信息见[项目更新文档](docs/项目更新文档.md)。
 
-解析重试更新：明确VI不再转为扫描附件整目录；首次读取失败直接显示诊断，“重新解析”沿用原目标。批量失败项不再逐个等待模型；旧COM调用释放后，新请求可重建连接。新加载的Advisor工具短暂未就绪时先有界检查加载状态；持续失败明确显示工具路径，不据工具的eBad判定目标VI损坏。目标VI自身的损坏、运行中或未知状态仍拒绝读取；验证及exe信息见[项目更新文档](docs/项目更新文档.md)。
+显式 Advisor 对照入口：解析重试更新：明确VI不再转为扫描附件整目录；首次读取失败直接显示诊断，“重新解析”沿用原目标。批量失败项不再逐个等待模型；旧COM调用释放后，新请求可重建连接。新加载的Advisor工具短暂未就绪时先有界检查加载状态；持续失败明确显示工具路径，不据工具的eBad判定目标VI损坏。目标VI自身的损坏、运行中或未知状态仍拒绝读取；验证及exe信息见[项目更新文档](docs/项目更新文档.md)。
 
 对话分阶段显示主 VI 读取、子 VI 读取、调用树整理、材料分析和回复生成。继续解析时，复用已有结果也会显示相应阶段。已收到的回复正文会逐段显示，短暂没有后续内容时仍会更新。批量解析、内容读取和转换使用对应中文动作，失败与未验证结果仍单独显示。
 
-COM读取使用非交互加载，不弹出查找缺失依赖的窗口。Agent显式连接后保留LabVIEW应用，释放引用或关闭Agent不会让LabVIEW自动退出，也不自动保存或丢弃用户的VI编辑；不能确认归属的窗口不全局点击。COM成功结果在本次调用清理完成后才交给分析阶段。失败请求结束后仍按实际资源释放状态收尾，退出清理异常显示“退出未完成”，不再误报启动失败。
+显式 Advisor 对照入口：COM读取使用非交互加载，不弹出查找缺失依赖的窗口。Agent显式连接后保留LabVIEW应用，释放引用或关闭Agent不会让LabVIEW自动退出，也不自动保存或丢弃用户的VI编辑；不能确认归属的窗口不全局点击。COM成功结果在本次调用清理完成后才交给分析阶段。失败请求结束后仍按实际资源释放状态收尾，退出清理异常显示“退出未完成”，不再误报启动失败。
 
-目标 VI 属于已打开的唯一 LabVIEW 工程时，Advisor 优先在该工程的本机上下文中读取，减少全局上下文中卸载依赖时触发的保存提示。工具空闲后才写入参数。若已有保存提示、Error 74 或重置窗口仍阻塞解析，对话会给出正在解析的 VI 绝对路径，保留已读结果。已有保存窗中的编辑处理由用户在 LabVIEW 确认。
+显式 Advisor 对照入口：目标 VI 属于已打开的唯一 LabVIEW 工程时，Advisor 优先在该工程的本机上下文中读取，减少全局上下文中卸载依赖时触发的保存提示。工具空闲后才写入参数。若已有保存提示、Error 74 或重置窗口仍阻塞解析，对话会给出正在解析的 VI 绝对路径，保留已读结果。已有保存窗中的编辑处理由用户在 LabVIEW 确认。
 
-续读主 VI 时，如果子 VI 的读取已被弹窗阻塞，对话仍会保留已读正文，同时显示最初受阻的 VI 路径。批量报告沿用原始失败码，后续跳过项与首次失败分别记录。
+显式 Advisor 对照入口：续读主 VI 时，如果子 VI 的读取已被弹窗阻塞，对话仍会保留已读正文，同时显示最初受阻的 VI 路径。批量报告沿用原始失败码，后续跳过项与首次失败分别记录。
 
 同一 Windows 用户更换 exe 后，侧栏继续从 `%APPDATA%/LVAgent/workbench.db` 读取项目和会话。启动时也会检查该目录中的旧版 `conversations.json` 并按迁移记录导入。全新用户目录启动时项目和会话列表为空。删除会话、清除解析记忆和清理磁盘缓存是不同的操作。
 
 开发、测试和临时验证文件的保留规则见 [AGENTS.md](AGENTS.md)。一次性验证文件完成后
 必须删除；正式回归测试与正式入口脚本继续作为项目资产维护。
 
-LabVIEW VI → Python/C 自动转换框架（基于 NI vi_advisor）。
+LabVIEW 已保存 VI → 共享 IR → Python/C 转换框架（默认 lvkit，Advisor 仅显式旧对照）。
 
 ## 当前架构与维护入口
 
@@ -31,44 +31,21 @@ LabVIEW VI → Python/C 自动转换框架（基于 NI vi_advisor）。
 
 ## 快速开始
 
-```bash
-cd LVtoC_agent
+宿主安装 requirements.txt，解析环境单独安装固定依赖。示例须在应用根执行；先改好本机 worker 配置。
+
+~~~powershell
 pip install -r requirements.txt
-# 可选：pip install -e .   # 安装后可在任意目录 python -m lv_trans 或 lv-trans
+py -3.10 -m venv .venv-lvkit
+.venv-lvkit/Scripts/python.exe -m pip install lvkit==0.8.12 pylabview==0.1.2
+Copy-Item config/saved_graph.example.json config/saved_graph.local.json
+# 编辑 local.json 中解释器、依赖、源根和 vi.lib 路径
+python -B -m lv_trans path/to/Main.vi --output output/run
+python -B -m lv_trans path/to/Main.vi --convert --target python --output output/run
+python -B -m lv_trans path/to/Main.vi --convert --target c --output output/run
+python -B -m lv_trans path/to/folder --folder --target c --resume --output output/run
+~~~
 
-# 复制转换配置（目标语言 python | c）
-copy config\conversion.json.example config\conversion.json
-
-# 单 VI 提取（只提取伪代码存档；须在 LVtoC_agent 目录下执行，或 pip install -e .）
-python -m lv_trans path/to/file.vi --output output
-
-# 单 VI 完整转换（M1 管线：伪代码 → IR → Python；--target c 附带 c/<fn>.h/.c）
-python -m lv_trans path/to/file.vi --convert --target c --output output
-# 等价脚本入口（可加 --exec 运行验证）
-python scripts/run_single_vi_pipeline.py path/to/file.vi --exec --emit-c
-
-# 实验脚本（compare_dfig_ai_semantic.py 已自动加入 PYTHONPATH）
-python scripts/compare_dfig_ai_semantic.py
-
-# 批量转换（读取 config/conversion.json，CLI 可覆盖；--target python|c 在此路径生效）
-python -m lv_trans path/to/vi_folder --folder --config config/conversion.json --resume
-
-# 跨项目共享 SDK（M3）：运行前加载、结束回灌，冲突自动改名并重写引用
-python scripts/run_batch_pipeline.py path/to/vi_folder --shared-sdk D:\sdk_store
-
-# C 后端覆盖率报告（M4；扫描 output/**/ir/*.json）
-python scripts/c_coverage_report.py
-```
-
-CLI 退出码：参数/布尔配置错误为 `2`；单 VI 转换的 `errors` 非空、批量 `failed > 0`（包含 `--deps-first` 前置目录失败）或提取结果没有伪代码时为 `1`，在现有诊断输出后退出。其他既有结果继续返回 `0`：这包括仅有警告、降级、部分成功、策略跳过及空目录，不能据 `0` 判断行为验证或发布合格。非空伪代码伴随可恢复提取错误仍保留原降级返回；报告路径与目标含义不变。
-
-以下 `<out>` 为指定的输出根（默认 `output/`，CLI 不统一自动创建 `<run>` 子层）：
-
-- 单 VI 旧链生成代码：`<out>/vi_modules/`；`--target c` 另生成 `<out>/c/` 文件对，仍以 Python 为验证载体；尚未经新交付门禁。
-- CLI 目录旧链批量生成代码：`<out>/python/` 或 `<out>/c/`；文件存在不代表测试合格交付。
-- JSON 报告：`<out>/reports/`（按入口生成逐项记录、批量报告、指标等）。
-- 中间产物：提取缓存位于 `<out>/.lv_trans/pseudo/`；单 VI IR 位于 `<out>/ir/`，批量 IR/semantic 等位于 `<out>/.lv_trans/`。
-- COM 批量可靠性框架：[docs/项目更新文档.md#history](docs/项目更新文档.md#history)（Phase 0 规整 → Preflight → Session Guard）
+默认不运行 LabVIEW 解析工具，读取磁盘保存态。HLS 等外部调用只在执行生成代码时由调用者提供。提取输出共享 IR/调用树，转换包含启用依赖闭包；产物在指定输出根 .saved_graph/objects/<unit>/，以结果中的路径为准。配置错误退出 2、失败/跳过退出 1，降级/未验证不等于等价。图片、自动执行和旧 --deps-first 调度明确不支持默认链；--frontend advisor 可选旧对照，不自动回退。C ABI 与部署细节见[运行说明](docs/文档治理/运行与开发.md)。
 
 ## 目录说明
 
@@ -230,19 +207,19 @@ VI 权限使用独立对话框。Manual/Edit/Plan/Auto
   策略对你是静默的，因此每次放行都会写入日志并随工具结果展示。各策略都只放行真实存在
   的 `.vi` 文件，文件夹批量工具仍必须经文件夹选择器授权。
 - 桌面端的 VI 解析和转换报告写在 `%APPDATA%/LVAgent/runtime/objects/` 的对应运行单元。排查时可从会话的工件面板查看报告和所在目录。
-- `inspect_vi` 只把伪代码开头预览交给模型；伪代码较长时模型用 `read_vi_section` 按
-  `offset` 续读，读取簇字段、后半段分支等预览之外的内容（复用解析缓存，翻页不重跑 LabVIEW）。
+- `inspect_vi` 提供已标注 saved-graph-ir-json 的逻辑视图预览；正文较长时模型用 `read_vi_section` 按
+  `offset` 续读，读取簇字段、后半段分支等预览之外的内容（复用保存图缓存，翻页不重新解析）。
 - “解析、读取、检查、解释、说明 VI”只执行真实提取和分析，不会生成代码。只有当前消息
   同时明确要求转换并指定 Python 或 C 时，桌面宿主才内部调用对应的转换工具；只说“转换”时
   Agent 会先询问目标语言，不会自行选择。
 - 要求“转换为 Python/C”时，宿主依自然语言调用内置`convert_vi`；转换工具不作为模型可见工具。
-  转换侧 AI 配置启用时，内部可进行模型生成。Python/C源及C头均经代码审查，审查未通过
+  默认保存图转换使用确定性生成规则，模型负责解释和汇总。Python/C源及C头均经代码审查，审查未通过
   不返回源码或登记代码产物。桌面产物写入对应的受管运行单元，回答包含独立验证状态和路径。
 - 模型只能访问用户明确提供或在当前对话中已授权的 `.vi` 路径，不能借工具浏览任意本地文件。
 - 对不接受原生 tool-calling 参数的兼容模型，桌面宿主仍会自动完成 VI 读取；当消息
   明确要求转换并指定目标语言时，也会在本地执行全部已提供 VI 的转换，再以普通
   Chat Completions 流式回答。
-- Agent和桌面默认客户端采用`installation_pinned_activation`：显式取得COM对象，核验其安装目录、版本和位数，
+- 以下 COM 条款仅用于显式 Advisor 对照入口。该入口客户端采用`installation_pinned_activation`：显式取得COM对象，核验其安装目录、版本和位数，
   后续调用复核同一对象；不因无关LabVIEW进程的身份读取失败而拒绝该对象。
   目标与工具引用的实际Path必须等于请求路径，否则停止，不读同名副本。
   单独构造`ViAdvisorClient()`仍为严格附着；原严格显式激活策略也保留唯一进程观察门禁，不作失败后回退。
@@ -288,3 +265,5 @@ VI 权限使用独立对话框。Manual/Edit/Plan/Auto
 
 - [docs/项目更新文档.md#history](docs/项目更新文档.md#history) — v3 拍板：IR 优先、CALL+Resolver、CFG、Dependency First
 - [docs/项目更新文档.md#history](docs/项目更新文档.md#history) — 批量编排、COM、Quality Pipeline 工程细节
+
+新建存储库单请求默认上限为 512 MiB / 8000 文件，以容纳保存图 XML、IR 和交付包；总活动上限仍为 1 GiB，旧已保存政策不自动覆盖，超额明确失败，可在既有存储设置调整。

@@ -11,14 +11,14 @@
       "version": "lv-trans 0.3.0; 2026-11-03 current docs and synchronized project-change workflow"
     },
     "README.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/README.md": {
-      "acceptance": "默认桌面统一运行文件、配额/租约/回收及设置入口已接线；旧数据不自动迁移，外部进程写入按阶段核对；验证、完整门禁及包字节以更新记录为准，不提升既有未验资格。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 managed storage lifecycle and shared producer output port"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/专利/最小对照实验与补证数据清单.md": {
       "acceptance": "待实施实验设计：真实样本资格、S/G生成对照、同候选K/R影子重放、14条挑战、27/45次逻辑请求预算及补证清单；确认AddTwo.vi为占位，未运行VI、生成代码或模型，不预填技术效果或创造性结论",
@@ -59,9 +59,9 @@
       "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/文档治理/运行与开发.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/项目更新文档.md": {
       "acceptance": "目录/当前状态/记录分区及原生便携规则同步；仅文档静态核对，不提高产品、实机、性能或发布资格。",
@@ -74,9 +74,9 @@
       "version": "lv-trans 0.3.0; 2026-10-30 docs consolidation; product implementation through section 123"
     },
     "docs/项目架构文档/VIRobotics逆向可行性评估.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "proposed",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/项目架构文档/代码生成与测试交付门禁设计.md": {
       "acceptance": "本机桌面exe目标；构建准备/冻结入口/导入失败定向合同，不代表实际构建安装或高级生成代码行为资格；VM非本期前置",
@@ -89,19 +89,19 @@
       "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/项目架构文档/当前项目代码流程.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/项目架构文档/当前项目代码说明.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "docs/项目架构文档/架构优化阶段总结与剩余工作.md": {
-      "acceptance": "源码Electron初始窗口/对话人工确认、真实glm-5.3/HTTP/SSE通过；原窗口提前关闭，历史回放最终摘要/转换状态获用户确认；实时完成瞬间未验证；35入口/156VI/252边，持久SDK重启加载156并消费155依赖，完整重验无提速主张。主VI四组452字及20 I32 JSON/5332字符一致；最终全仓6674通过36既有失败33跳过3既有错误。修复长路径、模型批量及预算诊断；生产保持Advisor，完整UI/部署/范围外矩阵和发布门禁未完成。",
+      "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; real model Workbench and persistent SDK restart consumption, 2026-11-08"
+      "version": "lv-trans 0.3.0; default saved-graph frontend and native C, 2026-11-09"
     },
     "web/README.md": {
       "acceptance": "文档整理及静态核验；不提升产品、安装、真实环境或性能资格",

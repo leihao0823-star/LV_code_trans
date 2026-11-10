@@ -1,4 +1,4 @@
-"""Opt-in Workbench registry. Default factories and Advisor stay unchanged."""
+"""Saved-graph Workbench registry with the existing authorization contracts."""
 
 from __future__ import annotations
 
@@ -67,6 +67,10 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         return self._saved_owner_resources
 
     def _execute_authorized(self, name, arguments):
+        roots = tuple(Path(p).resolve() for p in
+                      self._approved_vi_folders | self._approved_vi_paths if Path(p).exists())
+        provider = self.session.provider
+        provider.allowed_roots = tuple(dict.fromkeys(provider.allowed_roots + roots))
         activity = self.session.workspace.storage.begin_activity()
         context, stop = self._capture_execution()
         done = threading.Event()
@@ -205,7 +209,9 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
                 "ok": accepted, "degraded": item.artifact.get("status") in ("degraded", "not_verified"),
                 "reused": item.status == "REUSED", "source_file": item.source_file,
                 "generated_source": Path(item.source_file).read_text(encoding="utf-8")[:12000] if accepted else "",
-                "c_sources": {}, "syntax_ok": item.artifact.get("syntax") == "passed" if accepted else None,
+                "c_sources": ({Path(p).name: Path(p).read_text(encoding="utf-8")
+                               for p in item.artifact.get("files", [])} if accepted and target == "c" else {}),
+                "syntax_ok": item.artifact.get("syntax") == "passed" if accepted else None,
                 "lowering_status": item.artifact.get("lowering", "UNKNOWN"), "steps": item.pipeline,
                 "requested_artifact": item.artifact, "requested_target_status": item.artifact.get("status", "failed"),
                 "validation": value.validation if value else {},
@@ -246,7 +252,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
 
 def open_saved_graph_workbench(db_path, *, storage, provider_factory, resume=False,
                                resume_from=None, persistent_sdk=False, **options):
-    """Explicit experimental assembly; production launchers still choose Advisor."""
+    """Explicit assembly with caller-owned storage and worker configuration."""
     from ..workbench.service import WorkbenchService
     from .saved_graph_budget import saved_graph_budget_profile
     options.setdefault("finite_budget_profile", saved_graph_budget_profile())

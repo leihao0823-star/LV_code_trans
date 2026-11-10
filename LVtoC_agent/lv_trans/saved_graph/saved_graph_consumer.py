@@ -27,10 +27,12 @@ from ..pipeline.single_vi import SingleVIPipeline, SingleVIResult
 
 class SavedGraphSinglePipeline(SingleVIPipeline):
     def __init__(self, *, provider, workspace):
+        from ..ai.client import AiClient, AiConfig
         self.provider = provider
         self.workspace = workspace
         super().__init__(output_dir=workspace.path,
                          agent=SimpleNamespace(client=provider),
+                         ai_client=AiClient(AiConfig(enabled=False)),
                          use_ai=False, use_llm_codegen=False)
 
     def run_target(self, vi_path, target, **options):
@@ -65,7 +67,8 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
     def _prepare_single_source(self, work):
         work.vi_path = work.vi_path.resolve()
         work.result = SingleVIResult(str(work.vi_path), work.vi_path.name)
-        if (work.targets != (TargetLanguage.PYTHON,) or work.run_exec or work.pseudo is not None
+        if (any(t not in (TargetLanguage.PYTHON, TargetLanguage.C) for t in work.targets)
+                or work.run_exec or work.pseudo is not None
                 or work.subvi_info is not None or work.extraction_record is not None):
             work.result.errors.append("GRAPH_CONSUMER_OPTIONS_UNSUPPORTED")
             work.result.validation["extraction"] = {"code": "GRAPH_CONSUMER_OPTIONS_UNSUPPORTED"}
@@ -155,10 +158,22 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
         work.result.validation["lowering_status"] = (work.quality_report or {}).get("lowering_status", "UNKNOWN")
         for target, artifact in list(work.result.validation["artifacts"].items()):
             work.result.validation["artifacts"][target] = reduce_artifact(target, artifact)
+        if not work.result.source_file and "c" in work.result.validation["artifacts"]:
+            work.result.source_file = work.result.validation["artifacts"]["c"].get("source_file", "")
         work.result.validation["saved_graph"] = {
             "profile": work.module.capability_strategy,
             "sdk_publication": "not_requested", "equivalence": "not_verified",
             "external_calls": work.module.body[0].attrs["saved_graph"].get("external_calls", []),
         }
+        if "python" in work.result.validation["artifacts"]:
+            from importlib import resources
+            destination = Path(work.result.validation["artifacts"]["python"]["source_file"]).parent
+            support = ["graph_runtime.py", "numeric_semantics.py", "runtime_support.py",
+                       "variant_support.py", "lv_runtime.py", "match_pattern.py",
+                       "LICENSE.lvkit", "NOTICE.lvkit"]
+            for name in support:
+                atomic_write_text(destination / name, resources.read_text("lv_trans.saved_graph", name, encoding="utf-8"))
+            atomic_write_text(destination / "__init__.py", "")
+            work.result.validation["saved_graph"]["runtime_files"] = support
         self.workspace.checkpoint()
         work.result.steps.append("saved_graph.record")

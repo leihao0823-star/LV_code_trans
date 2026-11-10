@@ -180,6 +180,7 @@ class BatchConverter(ConversionApplicationConsumer):
         config: ConversionConfig | None = None,
         ai_runtime=None,
         validation_suites=None,
+        frontend: str = "lvkit",
     ):
         self._validation_suites = None
         if validation_suites is not None:
@@ -187,7 +188,10 @@ class BatchConverter(ConversionApplicationConsumer):
             self._validation_suites = freeze_suites(validation_suites)
         self._validation_observations = {}
         self.config = config
-        self.agent = agent or LvTransAgent()
+        if frontend not in ("lvkit", "advisor"):
+            raise ValueError("Unknown VI frontend: " + frontend)
+        self._saved_graph_default = agent is None and frontend == "lvkit"
+        self._agent = agent
         # config 优先：CLI/JSON 统一入口，避免散落参数与配置不一致
         self.force = force if config is None else config.force
         self.resume = resume if config is None else config.resume
@@ -195,14 +199,31 @@ class BatchConverter(ConversionApplicationConsumer):
         self.run_golden = run_golden if config is None else config.run_golden
         if config is not None and config.use_ai is False:
             use_ai = False
-        self._application = compose_conversion(host_factories={'agent': lambda: self.agent},
+        self._application = compose_conversion(host_factories={
+            'agent': lambda: self._agent if self._saved_graph_default else self.agent},
                                               ai_runtime=ai_runtime, use_ai=use_ai)
+        if self._saved_graph_default:
+            from ..application.context import ExecutionContext, TaskLedger
+            from ..saved_graph.saved_graph_budget import saved_graph_budget_profile
+            self._application.bind_context(ExecutionContext(TaskLedger(
+                self._application.context.ledger.request_id,
+                finite_profile=saved_graph_budget_profile())))
         self.ai_runtime = self._application.model_runtime
         self.ai_client = self.ai_runtime.client
         self.use_ai = self.ai_runtime.effective
         self._ai_fn = make_ai_semantic_fn(self.ai_client) if self.use_ai else None
         self.mode = config.mode if config is not None else ConversionMode.DEV
         self.metrics = MetricsCollector()
+
+    @property
+    def agent(self):
+        if self._agent is None:
+            self._agent = LvTransAgent()
+        return self._agent
+
+    @agent.setter
+    def agent(self, value):
+        self._agent = value
 
     def bind_conversion_application(self, application):
         if application.model_runtime is not self.ai_runtime:
@@ -211,6 +232,16 @@ class BatchConverter(ConversionApplicationConsumer):
 
     def convert_folder(self, folder, target, output_dir, *, recursive=True,
                        skip_path_keys=None, order_paths=None):
+        if type(self) is BatchConverter and self._saved_graph_default and self._application.publication_service is None:
+            from ..composition.saved_graph import convert_paths
+            from ..graph.discovery import discover_vis
+            if skip_path_keys or order_paths or self.run_golden or self._validation_suites:
+                raise ValueError("GRAPH_OPTIONS_UNSUPPORTED: saved graph uses its verified dependency order and explicit execution")
+            return self._application.run('directory', (folder,), (target,),
+                {'target': target, 'output_dir': output_dir, 'recursive': recursive, 'resume': self.resume},
+                lambda targets: convert_paths(discover_vis(Path(folder), recursive=recursive).all_paths(),
+                    targets[0], output_dir, context=self._application.context, resume=self.resume)[0],
+                projector=self._project_result)
         service = self._application.publication_service
         if service is not None:
             from ..delivery.publication import PublicationError

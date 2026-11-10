@@ -160,10 +160,14 @@ class SingleVIPipeline(ConversionApplicationConsumer, ExecutionContextConsumer):
         use_llm_codegen: bool = True,
         ai_runtime: AiRuntime | None = None,
         conversion_application: ConversionApplication | None = None,
+        frontend: str = "lvkit",
     ):
         self.output_dir = output_dir.resolve()
+        if frontend not in ("lvkit", "advisor"):
+            raise ValueError("Unknown VI frontend: " + frontend)
+        self._saved_graph_default = agent is None and frontend == "lvkit"
         self.sdk = sdk or SDKLibrary()
-        self.agent = agent or LvTransAgent()
+        self._agent = agent
         self.parser = PseudocodeParser()
         self.semantic = SemanticAnalyzer()
         if conversion_application is not None:
@@ -173,13 +177,30 @@ class SingleVIPipeline(ConversionApplicationConsumer, ExecutionContextConsumer):
                 raise ValueError('Conversion application must use the captured model runtime')
             self._application = conversion_application
         else:
-            self._application = compose_conversion(host_factories={'agent': lambda: self.agent},
+            self._application = compose_conversion(host_factories={
+                'agent': lambda: self._agent if self._saved_graph_default else self.agent},
                                                   ai_runtime=ai_runtime, ai_client=ai_client, use_ai=use_ai)
         self._ai_runtime = self._application.model_runtime
+        if self._saved_graph_default and conversion_application is None:
+            from ..application.context import ExecutionContext, TaskLedger
+            from ..saved_graph.saved_graph_budget import saved_graph_budget_profile
+            self._application.bind_context(ExecutionContext(TaskLedger(
+                self._application.context.ledger.request_id,
+                finite_profile=saved_graph_budget_profile())))
         self._ai_client = self._ai_runtime.client
         self._ai_fn = make_ai_semantic_fn(self._ai_client) if self._ai_runtime.effective else None
         self._use_llm_codegen = use_llm_codegen
         self._bind_publication_candidate()
+
+    @property
+    def agent(self):
+        if self._agent is None:
+            self._agent = LvTransAgent()
+        return self._agent
+
+    @agent.setter
+    def agent(self, value):
+        self._agent = value
 
     def bind_conversion_application(self, application):
         if application.model_runtime is not self._ai_runtime:
@@ -346,6 +367,13 @@ class SingleVIPipeline(ConversionApplicationConsumer, ExecutionContextConsumer):
         extraction_record: Path | None = None,
         targets: tuple[TargetLanguage, ...] | None = None,
     ) -> SingleVIResult:
+        if (type(self) is SingleVIPipeline and self._saved_graph_default
+                and pseudo is None and subvi_info is None and extraction_record is None
+                and self._application.publication_service is None):
+            from ..composition.saved_graph import convert_single
+            return convert_single(self, vi_path, targets or (
+                (TargetLanguage.PYTHON, TargetLanguage.C) if emit_c else (TargetLanguage.PYTHON,)),
+                run_exec=run_exec, export_ir=export_ir)
         work = _SingleConversionWork(
             vi_path, use_fixture, pseudo, subvi_info, run_exec, export_ir, emit_c, extraction_record,
             targets=targets if targets is not None else (

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import json
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -296,6 +297,28 @@ class DirectGraphFrontend:
                   "calls": records, "external_calls": self.external_records, "producer": "fresh lvkit graph traversal",
                   "diagram_sha256": hashlib.sha256(bd.read_bytes()).hexdigest(),
                   "wire_count": len(context.data_flow), "terminal_count": len(context.terminals)}
+        from .saved_graph_ir import saved_type
+        from ..ir.type_codec import type_to_dict
+        type_pool, terminal_types = {}, {}
+        for reference in context.terminals:
+            terminal = self.graph.get_terminal(reference.id)
+            typ = saved_type(asdict(terminal.lv_type) if terminal is not None and terminal.lv_type else None)
+            uid = reference.id.rsplit("::", 1)[-1]
+            if uid in saved.fixed:
+                typ = saved_type(("numeric", "FixedPoint"))
+                width, integer_bits, signed = saved.fixed[uid]
+                typ.numeric_format.update(encoding="FixedPoint", width=width,
+                                          integer_bits=integer_bits, signed=signed)
+                if uid in saved.quantizers:
+                    rounding, overflow = saved.quantizers[uid]
+                    typ.numeric_format.update(rounding=rounding, overflow=overflow)
+            description = type_to_dict(typ)
+            identity = hashlib.sha256(json.dumps(description, sort_keys=True).encode("utf-8")).hexdigest()
+            type_pool.setdefault(identity, description)
+            terminal_types[reference.id] = {"type_id": identity,
+                "evidence": "saved_vctp_dco" if uid in saved.fixed else "lvkit_terminal",
+                "resolved": typ.kind.value != "Unknown"}
+        record.update(terminal_types=terminal_types, type_pool=type_pool)
         if hashlib.sha256(Path(key).read_bytes()).hexdigest() != self.sources[key]:
             raise GraphFrontendError("SOURCE_CHANGED", key, None, "source changed during graph build")
         module = build_saved_graph_module(key, record, tree, pane, source_sha256=self.sources[key])

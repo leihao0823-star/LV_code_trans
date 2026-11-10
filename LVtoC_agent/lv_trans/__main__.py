@@ -2,9 +2,9 @@
 
 import argparse
 from pathlib import Path
-
 from .batch import BatchConverter
 from .bridge import ConversionTask, LvTransAgent, TargetLanguage
+
 from .conversion_config import ConversionConfig, ConversionConfigError, parse_conversion_integer
 
 
@@ -33,7 +33,7 @@ def main(argv=None, *, publication_service=None, ai_runtime=None) -> None:
     and interactive use share one settings surface.
     """
     parser = argparse.ArgumentParser(
-        description="LabVIEW VI → Python/C conversion via vi_advisor"
+        description="LabVIEW VI → Python/C conversion via lvkit saved graph"
     )
     parser.add_argument(
         "path",
@@ -60,7 +60,7 @@ def main(argv=None, *, publication_service=None, ai_runtime=None) -> None:
     parser.add_argument(
         "--convert",
         action="store_true",
-        help="单文件走 M1 完整转换管线（伪代码→IR→Python；target=c 时附带 .h/.c）。默认仅提取伪代码",
+        help="从 VI 保存图生成 IR 并转换 Python/C；默认提取保存图 IR 和调用树",
     )
     parser.add_argument(
         "--folder",
@@ -116,6 +116,8 @@ def main(argv=None, *, publication_service=None, ai_runtime=None) -> None:
         default=None,
         help="With --deps-first, how many top external callees to prioritize (default 20)",
     )
+    parser.add_argument("--frontend", choices=("lvkit", "advisor"), default="lvkit",
+                        help="Parser frontend; advisor is an explicit legacy comparison route")
     args = parser.parse_args(argv)
 
     try:
@@ -158,10 +160,17 @@ def main(argv=None, *, publication_service=None, ai_runtime=None) -> None:
         return
 
 
+    if args.frontend == "lvkit":
+        from .composition.saved_graph import run_cli
+        try:
+            return run_cli(args, cfg)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+
     if args.folder or input_path.is_dir():
         if not input_path.is_dir():
             parser.error(f"Not a directory: {input_path}")
-        batch = BatchConverter(config=cfg, use_ai=requested_ai)
+        batch = BatchConverter(config=cfg, use_ai=requested_ai, frontend="advisor")
         from .application.folder_conversion import FolderBatchUseCase
 
         outcome = FolderBatchUseCase(batch).run(
@@ -201,7 +210,7 @@ def main(argv=None, *, publication_service=None, ai_runtime=None) -> None:
     if args.convert:
         from .pipeline import SingleVIPipeline
 
-        pipe = SingleVIPipeline(output_dir=output_dir, use_ai=requested_ai)
+        pipe = SingleVIPipeline(output_dir=output_dir, use_ai=requested_ai, frontend="advisor")
         r = pipe.run(
             input_path,
             use_fixture=False,

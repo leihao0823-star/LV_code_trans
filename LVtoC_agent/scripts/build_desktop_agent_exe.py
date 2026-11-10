@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ DATA_DIRECTORIES = (
     "lv_trans/workbench/webassets",
     "lv_trans/agent/resources",
     "lv_trans/extraction/schemas",
+    "lv_trans/saved_graph",
 )
 HIDDEN_IMPORTS = (
     "pythoncom", "pywintypes", "win32com.client.dynamic", "win32timezone",
@@ -29,6 +31,7 @@ HIDDEN_IMPORTS = (
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.off",
 )
 REQUIRED_BUNDLE_FILES = (
+    "lv_trans_worker_sources.zip",
     "lv_trans/workbench/webassets/index.html",
     "lv_trans/agent/resources/vi-inspection.txt",
     "lv_trans/extraction/schemas/vi_graph_v0_1.schema.json",
@@ -46,7 +49,21 @@ def build_arguments(root: Path, output: Path, *, electron_backend: bool = False)
         arguments.extend(("--add-data", str(root / relative) + os.pathsep + relative))
     for module in HIDDEN_IMPORTS:
         arguments.extend(("--hidden-import", module))
+    for header in sorted((root / "lv_trans/codegen").glob("saved_graph_*.h")):
+        arguments.extend(("--add-data", str(header) + os.pathsep + "lv_trans/codegen"))
+    arguments.extend(("--add-data", str(output / "lv_trans_worker_sources.zip") + os.pathsep + "."))
     return arguments
+
+
+def prepare_worker_sources(root: Path, output: Path) -> Path:
+    """Ship source imports for the isolated interpreter, never host bytecode/config."""
+    destination = output / "lv_trans_worker_sources.zip"
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        for source in sorted((root / "lv_trans").rglob("*.py")):
+            if source.is_symlink() or getattr(source.lstat(), "st_file_attributes", 0) & 0x400:
+                raise ValueError("worker source cannot be a reparse point")
+            archive.write(source, source.relative_to(root).as_posix())
+    return destination
 
 
 def prepare_output(root: Path, output: Path) -> Path:
@@ -116,6 +133,7 @@ def main(argv=None) -> int:
         output = prepare_output(ROOT, args.out)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    prepare_worker_sources(ROOT, output)
     arguments = build_arguments(ROOT, output, electron_backend=args.electron_backend)
     (output / "plan.json").write_text(json.dumps(dict(
         target_bitness=args.target_bitness, arguments=arguments,

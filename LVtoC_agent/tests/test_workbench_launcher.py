@@ -1189,7 +1189,7 @@ def test_native_init_failure_exits_before_http(tmp_path, monkeypatch):
     _assert_launcher_released(launcher)
 
 
-@pytest.mark.parametrize("failure", ["broker", "scheduler", "secret", "app", "config", "server", "thread"])
+@pytest.mark.parametrize("failure", ["registry", "scheduler", "secret", "app", "config", "server", "thread"])
 def test_assembly_failure_releases_native_and_resources(tmp_path, monkeypatch, failure):
     runner = FakeNativeRunner()
     launcher = _native_launcher(tmp_path, monkeypatch, runner)
@@ -1198,7 +1198,7 @@ def test_assembly_failure_releases_native_and_resources(tmp_path, monkeypatch, f
         raise RuntimeError("injected {} failure".format(failure))
 
     targets = {
-        "broker": "lv_trans.concurrency.ComExtractionBroker",
+        "registry": "lv_trans.workbench.production.make_registry_factory",
         "scheduler": "lv_trans.desktop.controller.DesktopRequestScheduler",
         "secret": "lv_trans.workbench.production.DpapiSecretStore",
         "app": "lv_trans.workbench.api.app.create_app",
@@ -1332,7 +1332,7 @@ def test_teardown_order_survives_individual_failures(tmp_path, monkeypatch, brok
         # Real service assembly is released first, then instrument only teardown.
         launcher.service.close()
         launcher.scheduler.close(wait=True)
-        launcher.com_broker.close(wait=True)
+        assert launcher.com_broker is None  # Default saved-graph service owns no COM broker.
         launcher.storage.close()
         launcher.storage = SimpleNamespace(close=action("storage"))
         launcher.service = SimpleNamespace(

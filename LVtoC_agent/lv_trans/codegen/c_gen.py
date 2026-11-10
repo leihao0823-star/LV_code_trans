@@ -221,7 +221,17 @@ class CGenerator(BaseGenerator):
         from ..ir.structured_program import PROFILE
 
         if module.capability_strategy == PROFILE:
-            raise NotImplementedError("Saved-graph structured profile currently supports Python only")
+            from .structured_c import ABI_VERSION, StructuredCEmitter
+            emitter = StructuredCEmitter(prepared)
+            header, source, self.last_lowering_report = emitter.generate()
+            self.last_quality_report = self.last_lowering_report.merge_quality_report({
+                "typed_dataflow": module.dataflow_status,
+                "abi": ABI_VERSION,
+                "runtime_delivery": "self-contained-header",
+                "behavior": "not_verified",
+                "external_calls": module.body[0].attrs.get("saved_graph", {}).get("external_calls", []),
+            })
+            return header, source
         from .c_runtime import ABI_VERSION, parameter_declarations, uses_typed_c
         from ..ir.source_ledger import validate_module, verify_generated
         ledger = validate_module(module)

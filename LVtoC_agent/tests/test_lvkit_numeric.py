@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from lv_trans.experimental import numeric_semantics as num
-from lv_trans.experimental.lvkit_numeric_codegen import (
+from lv_trans.saved_graph import numeric_semantics as num
+from lv_trans.saved_graph.lvkit_numeric_codegen import (
     SavedNumericTypes,
     narrow_assignments,
     numeric_generation,

@@ -31,8 +31,8 @@ class StoragePolicy:
     cache_max_files: int = 2000
     cache_max_units: int = 256
     cache_ttl_seconds: int = 7 * 86400
-    workspace_max_bytes: int = 256 * 1024 * 1024
-    workspace_max_files: int = 4000
+    workspace_max_bytes: int = 512 * 1024 * 1024
+    workspace_max_files: int = 8000
     active_max_bytes: int = 1024 * 1024 * 1024
     active_max_units: int = 64
     orphan_grace_seconds: int = 86400
