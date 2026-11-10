@@ -24,7 +24,10 @@ export function activityPhase(phase: string): string {
     parse_tree: "正在整理 VI 调用树…", analyze_subvi: "正在分析 VI 逻辑…",
     analyzing: "正在分析已读取的材料…", responding: "正在生成回复…",
     generate: "正在生成代码…", optimizing: "正在优化…", reviewing: "正在检查结果…",
-    degraded: "未完整完成 / 未验证", canceled: "已取消", failed: "失败",
+    graph_read: "正在读取 VI 及依赖…", graph_ready: "已整理 VI 调用树",
+    graph_naming: "正在整理变量命名建议…", graph_emit: "正在生成并检查代码…",
+    graph_register: "正在汇总结果并登记工件…",
+    degraded: "已结束 · 结果或验证待确认", canceled: "已取消", failed: "失败",
   };
   return labels[phase] ?? "正在处理…";
 }

@@ -65,7 +65,7 @@ def _admit(session, provider, artifact):
         return session._failure(artifact.vi_path, "GRAPH_INVALID_REPLY", str(error), "accept")
 
 
-def preload_closure(session, roots, authorize, cache):
+def preload_closure(session, roots, authorize, cache, on_read=None):
     """Observe and authorize paths once before dispatch; coordinator alone admits IR."""
     owners = []
     storage = session.workspace.storage
@@ -94,6 +94,8 @@ def preload_closure(session, roots, authorize, cache):
             observed[_key(path)] = artifact
             if artifact.ok:
                 pending.extend(Path(p).resolve() for p in artifact.ir["callees"])
+            if on_read is not None:
+                on_read(len(observed))
 
         with ThreadPoolExecutor(max_workers=len(owners)) as pool:
             try:

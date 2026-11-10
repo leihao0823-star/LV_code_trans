@@ -133,14 +133,24 @@
 
 .wb-progress-notes {
   display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0 0 0 14px;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-3);
   border-inline-start: 2px solid var(--border-subtle);
-  list-style: none;
   color: var(--text-secondary);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
+
+.wb-progress-notes ol {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-progress-notes summary { cursor: pointer; }
+.wb-progress-notes details ol { margin-block-start: var(--space-1); }
 
 .wb-tool-row {
   display: flex;

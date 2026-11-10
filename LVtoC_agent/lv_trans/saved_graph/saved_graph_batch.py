@@ -30,7 +30,8 @@ from ..workbench.errors import WorkbenchError
 
 class SavedGraphBatchConverter(BatchConverter):
     def __init__(self, *, session, authorize=lambda p: p, resume=False, resume_from=None,
-                 persistent_sdk=False, export_ir=True, convert_workers=1, persistent_emission=False, name_advisor=None):
+                 persistent_sdk=False, export_ir=True, convert_workers=1, persistent_emission=False,
+                 name_advisor=None, progress=None):
         self.session = session
         self.workspace = session.workspace
         self.authorize = authorize
@@ -43,6 +44,7 @@ class SavedGraphBatchConverter(BatchConverter):
         self.convert_workers = max(1, min(4, int(convert_workers)))
         self.shared_sdk = None
         self.name_advisor = name_advisor
+        self._graph_progress = progress
         self._names = {}
         self.persistent_emission = persistent_emission and name_advisor is None
         self.emission_cache = None
@@ -133,14 +135,22 @@ class SavedGraphBatchConverter(BatchConverter):
             for path in paths:
                 result.items.append(BatchItemResult(str(path), "FAILED", error_kind="GRAPH_TARGET_UNSUPPORTED"))
             return self._finish(result)
+        on_read = None
+        if self._graph_progress is not None:
+            self._graph_progress("graph_start", 0, len(paths))
+            on_read = lambda count: self._graph_progress("graph_read", count, 0)
         try:
             artifacts, tree, external = self._application.owner_call(self.session,
-                lambda: self.session.walk(paths, authorize=self.authorize))
+                lambda: self.session.walk(paths, authorize=self.authorize, on_read=on_read))
         except (AdmissionRejected, BudgetExceeded) as error:
             return self._admission_result(paths, target, error)
         self.tree = tree
+        if self._graph_progress is not None:
+            self._graph_progress("graph_ready", tree.succeeded, tree.total)
         name_status = {"status": "not_requested", "accepted": 0}
         if self.name_advisor is not None and not tree.failed and not tree.truncated_reason and not self.session.cancelled:
+            if self._graph_progress is not None:
+                self._graph_progress("graph_naming", 0, 0)
             self._names, name_status = self.name_advisor(artifacts)
         self.emission_cache = SavedEmissionCache(self.session, target, self._application.context,
                                                  self.persistent_emission)
@@ -159,6 +169,8 @@ class SavedGraphBatchConverter(BatchConverter):
         emission_keys = {}
         emission_hits = 0
         runtime = RuntimeDelivery()
+        if self._graph_progress is not None:
+            self._graph_progress("graph_emit", 0, len(all_paths))
         pool_context = (ThreadPoolExecutor(max_workers=self.convert_workers) if self.convert_workers > 1
                         else nullcontext())
         with pool_context as pool:
@@ -219,6 +231,8 @@ class SavedGraphBatchConverter(BatchConverter):
                                 failed.add(key)
                                 result.items.append(item)
                                 checkpoint.record(item, fingerprint)
+                                if self._graph_progress is not None:
+                                    self._graph_progress("graph_emit", len(result.items), len(all_paths))
                                 continue
                             self.results[key] = value
                             proof = reduce_artifact(target.value, value.validation.get("artifacts", {}).get(target.value, {}))
@@ -274,6 +288,8 @@ class SavedGraphBatchConverter(BatchConverter):
                             failed.add(key)
                         result.items.append(item)
                         checkpoint.record(item, fingerprint)
+                        if self._graph_progress is not None:
+                            self._graph_progress("graph_emit", len(result.items), len(all_paths))
         present = {str(Path(i.vi_path)).lower() for i in result.items}
         for path in paths:
             if str(path).lower() not in present:

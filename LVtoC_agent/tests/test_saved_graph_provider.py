@@ -99,6 +99,8 @@ def test_saved_graph_workbench_dispatch_tree_paging_and_batch(owned, monkeypatch
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
     registry, published = saved_workbench(provider, source, workspace)
+    progress = []
+    registry.set_progress_callback(lambda *event: progress.append(event))
     inspected = registry.execute("inspect_vi", {"vi_path": str(source)})
     assert inspected["ok"] and inspected["logic_tree"]["logic_tree_stats"]["total"] == 1
     assert inspected["representation"] == "saved-graph-ir-json"
@@ -114,6 +116,9 @@ def test_saved_graph_workbench_dispatch_tree_paging_and_batch(owned, monkeypatch
     converted = registry.execute("convert_vi_batch", {"vi_paths": [str(source)], "target": "python"})
     assert converted["ok"], converted
     assert converted["results"][0]["requested_artifact"]["behavior"] == "not_verified"
+    assert [(name, payload["stage"]) for _, name, payload in progress] == [
+        ("convert_vi_batch", stage) for stage in
+        ("graph_start", "graph_read", "graph_ready", "graph_emit", "graph_emit", "graph_register")]
     assert published and any(artifact.kind == "code" for artifact in published[-1].artifacts)
     assert registry.session.worker_requests == 1
     assert not provider.resource_observation().pending
@@ -142,11 +147,15 @@ def test_saved_graph_folder_and_single_dispatch(owned, monkeypatch, tool, args):
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
     registry, published = saved_workbench(provider, source, workspace)
+    progress = []
+    registry.set_progress_callback(lambda *event: progress.append(event))
     arguments = dict(args)
     arguments["folder_path" if tool.endswith("folder") else "vi_path"] = str(source.parent if tool.endswith("folder") else source)
     result = registry.execute(tool, arguments)
     assert result["ok"], result
     assert published[-1].tool_name == tool
+    if tool.startswith("convert"):
+        assert {name for _, name, _ in progress} == {tool}
 
 
 @pytest.mark.parametrize("kind", ["timeout", "cancel", "malformed"])
@@ -323,10 +332,18 @@ def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monke
     from lv_trans.saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
     from lv_trans.workbench.service import WorkbenchService
     from lv_trans.saved_graph.saved_graph_workbench import open_saved_graph_workbench
-    from test_workbench_execution import FakeScheduler
+    from test_workbench_execution import FakeScheduler, _wait_until
     _, source, workspace = owned
     scheduler = FakeScheduler()
     created = []
+    release = threading.Event()
+    generate = SavedGraphSinglePipeline._attempt_generation
+
+    def wait_for_progress(pipeline, *args, **kwargs):
+        assert release.wait(timeout=10)
+        return generate(pipeline, *args, **kwargs)
+
+    monkeypatch.setattr(SavedGraphSinglePipeline, "_attempt_generation", wait_for_progress)
     def provider_factory(current_workspace):
         provider = SavedGraphProvider(python_executable=sys.executable, dependency_path=source.parent,
             workspace=current_workspace, allowed_roots=[source.parent], timeout_seconds=5)
@@ -336,6 +353,7 @@ def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monke
     class Client:
         def agent_stream(self, messages, stop, registry, **callbacks):
             registry.authorize_from_messages(messages)
+            registry.set_progress_callback(callbacks["on_tool"])
             arguments = {"vi_path": str(source), "target": "python"}
             callbacks["on_tool"]("start", "convert_vi", arguments)
             result = registry.execute("convert_vi", arguments)
@@ -361,13 +379,26 @@ def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monke
         run = service.send_message(conversation.id, 'Convert to Python: "{}"'.format(source), idempotency_key="once")
         assert len(created) == 1
         assert workspace.storage.artifact_binding(created[0].workspace.path / "candidate.py", run.request_id)
-        scheduler.run_next()
+        worker = scheduler.run_next_async()
+        detail = lambda: service.get_run(conversation.id, run.request_id)
+        try:
+            assert _wait_until(lambda: "正在生成并检查代码，共 1 个 VI。" in detail().projection.get("progress", ()))
+            assert detail().status == "running" and not detail().projection["text"]
+        finally:
+            release.set()
+            worker.join(timeout=10)
+        assert not worker.is_alive()
         assert service.runs.get_run(run.request_id).status == "completed"
         records = service.artifacts.list_for_run(run.request_id)
         assert any(record.kind == "code" for record in records), records
         assert all(record.request_id == run.request_id for record in records)
         events = service.get_run_events(conversation.id, run.request_id)
         assert any(event.type.value == "tool.completed" for event in events)
+        notes = [event.payload["text"] for event in events if event.type.value == "assistant.progress"]
+        assert notes == ["正在读取 1 个根 VI 及其依赖。", "已处理 1 个 VI 的读取。",
+                         "已整理调用树，1/1 个 VI 获得 IR。", "正在生成并检查代码，共 1 个 VI。",
+                         "代码处理进度 1/1 个 VI。", "正在汇总转换结果并登记工件。", "转换处理已结束。"]
+        assert service.list_messages(conversation.id)[-1].payload["progress"] == notes
         assert not created[0].resource_observation().pending
         assert workspace.storage.state(created[0].workspace.unit_id) == "retained"
     finally:
@@ -1052,9 +1083,15 @@ def test_parallel_workbench_cache_revalidates_sources_dependencies_and_targets(o
         provider = serial_fork(original, unit)
         graph_worker(provider, [root, left, right], calls, monkeypatch)
         session = SavedGraphSession(provider, parse_workers=3, persistent_sources=True)
-        converter = SavedGraphBatchConverter(session=session, convert_workers=3, persistent_emission=True)
+        progress = []
+        converter = SavedGraphBatchConverter(session=session, convert_workers=3, persistent_emission=True,
+                                             progress=lambda *event: progress.append(event))
         result = converter.convert_paths([root], target)
         assert result.failed == result.skipped == 0 and len(result.items) == 3
+        assert [event for event in progress if event[0] == "graph_read"] == [
+            ("graph_read", count, 0) for count in range(1, 4)]
+        assert [event for event in progress if event[0] == "graph_emit"] == [
+            ("graph_emit", count, 3) for count in range(4)]
         assert not session.resource_observation().pending
         store.finish(unit.unit_id, retained=True)
         for _ in range(20):

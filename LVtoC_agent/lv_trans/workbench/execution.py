@@ -42,6 +42,11 @@ from ..application.ports import ExecutionContextConsumer, ResourceOwnerProvider
 FORCE_CHALLENGE_TTL_SECONDS = 60.0
 SHUTDOWN_WAIT_TIMEOUT_SECONDS = 10.0
 _ERROR_TEXT_MAX_CHARS = 512
+_CONVERSION_TOOLS = frozenset({"convert_vi", "convert_vi_batch", "convert_vi_folder"})
+_GRAPH_PROGRESS_PHASES = {
+    "graph_start": "graph_read", "graph_read": "graph_read", "graph_ready": "graph_ready",
+    "graph_naming": "graph_naming", "graph_emit": "graph_emit", "graph_register": "graph_register",
+}
 
 FORCE_CHALLENGE_IMPACT = (
     "强制停止会立即中断当前 LabVIEW 操作（含 COM 提取），"
@@ -81,6 +86,30 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     return value
+
+
+def _graph_progress_note(stage: str, current: Any, total: Any) -> Optional[str]:
+    if type(current) is not int or type(total) is not int or current < 0 or total < 0:
+        return None
+    if stage == "graph_start":
+        return "正在读取 {} 个根 VI 及其依赖。".format(total)
+    if stage == "graph_read":
+        # The dependency total is unknown until the closure is built.
+        if current in (1, 4, 8) or (current > 0 and current % (16 if current <= 128 else 64) == 0):
+            return "已处理 {} 个 VI 的读取。".format(current)
+    if stage == "graph_ready" and current <= total:
+        return "已整理调用树，{}/{} 个 VI 获得 IR。".format(current, total)
+    if stage == "graph_naming":
+        return "正在整理模型提供的变量命名建议。"
+    if stage == "graph_emit" and current <= total:
+        if current == 0:
+            return "正在生成并检查代码，共 {} 个 VI。".format(total)
+        step = max(1, (total + 7) // 8)
+        if current in (1, total) or current % step == 0:
+            return "代码处理进度 {}/{} 个 VI。".format(current, total)
+    if stage == "graph_register":
+        return "正在汇总转换结果并登记工件。"
+    return None
 
 
 class _RunCancelled(Exception):
@@ -699,6 +728,13 @@ class ExecutionEngine:
             return  # 无 start 的迟到回调，直接丢弃
         if phase == "progress":
             phase_text = value.get("phase", value.get("stage")) if isinstance(value, dict) else None
+            graph_progress = (name in _CONVERSION_TOOLS and isinstance(phase_text, str)
+                              and phase_text in _GRAPH_PROGRESS_PHASES)
+            if graph_progress:
+                note = _graph_progress_note(phase_text, value.get("current"), value.get("total"))
+                phase_text = _GRAPH_PROGRESS_PHASES[phase_text]
+            else:
+                note = None
             if name == "inspect_vi" and phase_text in ("extract", "root_read", "tree_ready", "tree_blocked"):
                 path = value.get("vi_path")
                 current, total = value.get("current"), value.get("total")
@@ -712,29 +748,35 @@ class ExecutionEngine:
                     self._publish_progress_note(handle, notes[phase_text])
                 if phase_text != "extract":
                     return
-            if phase_text not in ("run", "extract", "parse", "generate", "parsing",
-                                  "recursive", "read_subvi", "parse_tree"):
+            if not graph_progress and phase_text not in ("run", "extract", "parse", "generate", "parsing",
+                                                        "recursive", "read_subvi", "parse_tree"):
                 phase_text = ""
             with self._lock:
                 if (handle.tool_call_ids.get(name) == tool_call_id
-                        and handle.tool_progress_phases.get(tool_call_id) != phase_text
                         and not handle.execution.stop_event.is_set()):
-                    self._append(handle, [(EventType.tool_progress, {
-                        "tool_call_id": tool_call_id, "phase": phase_text,
-                    })])
-                    handle.tool_progress_phases[tool_call_id] = phase_text
+                    if handle.tool_progress_phases.get(tool_call_id) != phase_text:
+                        self._append(handle, [(EventType.tool_progress, {
+                            "tool_call_id": tool_call_id, "phase": phase_text,
+                        })])
+                        handle.tool_progress_phases[tool_call_id] = phase_text
+                    if note is not None:
+                        self._publish_progress_note(handle, note)
             return
         if phase != "done":
             return
         # Consume once: duplicate/unknown phase callbacks cannot complete twice.
         handle.tool_call_ids.pop(name, None)
-        handle.tool_progress_phases.pop(tool_call_id, None)
+        previous_phase = handle.tool_progress_phases.pop(tool_call_id, None)
         sink_status = handle.tool_result_statuses.pop(name, None)
         status = sink_status or normalize_tool_status(name, value)
         if handle.execution.publication_service is not None:
             definition = TOOL_DEFINITIONS_BY_NAME.get(name)
             if definition is not None and definition.artifact_role == 'convert' and sink_status is None:
                 status = 'failed'  # A producer done DTO cannot replace the root registry sink.
+        if name in _CONVERSION_TOOLS and previous_phase in _GRAPH_PROGRESS_PHASES.values():
+            notes = {"succeeded": "转换处理已结束。", "degraded": "转换处理已结束，结果或验证待确认。",
+                     "failed": "转换失败，请查看本轮诊断。", "canceled": "转换已取消。"}
+            self._publish_progress_note(handle, notes[status])
         if status == "failed":
             self._append(handle, [(EventType.tool_failed, {
                 "tool_call_id": tool_call_id, "error": "工具执行失败，请查看产物报告",

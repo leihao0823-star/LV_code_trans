@@ -507,6 +507,19 @@ it("collapses only confirmed successful activity, never failures/degraded/unknow
   expect(screen.getByRole("alert")).toHaveTextContent("终态失败");
 });
 
+it("shows the latest conversion count with earlier milestones collapsed", () => {
+  const progress = ["正在读取 35 个根 VI 及其依赖。", "已整理调用树，156/156 个 VI 获得 IR。", "代码处理进度 40/156 个 VI。"];
+  useRunsStore.getState().beginTail("conv-1", "progress-run", { ...initialProjection(), status: "running", progress, tools: [
+    { tool_call_id: "batch", tool_name: "convert_vi_batch", status: "progress", phase: "graph_emit" },
+  ] });
+  render(<ActiveTail tail={useRunsStore.getState().tails["progress-run"]!} approvals={[]} />);
+  expect(screen.getByRole("list", { name: "阶段性结果" })).toHaveTextContent("代码处理进度 40/156 个 VI。");
+  const earlier = screen.getByText("此前进度 · 2").closest("details");
+  expect(earlier).not.toHaveAttribute("open");
+  expect(earlier).toHaveTextContent("156/156 个 VI 获得 IR");
+  expect(screen.getByText("正在生成并检查代码…")).toBeInTheDocument();
+});
+
 it.each([
   ["inspect_vi", "正在解析 VI…"], ["inspect_vi_folder", "正在解析文件夹中的 VI…"],
   ["inspect_vi_batch", "正在批量解析 VI…"], ["read_vi_section", "正在读取 VI 内容…"],
@@ -522,6 +535,15 @@ it.each([
   rerender(<ToolRow tool={{ tool_call_id: "t", tool_name: name, status: "failed", error: "路径未授权" }} />);
   expect(screen.getByText("失败")).toBeInTheDocument();
   expect(screen.getByText("路径未授权")).toBeInTheDocument();
+});
+
+it("distinguishes an ended conversion with evidence pending from failure and cancellation", () => {
+  const tool = { tool_call_id: "c-batch", tool_name: "convert_vi_batch", status: "completed", ok: false } as const;
+  const { rerender } = render(<ToolRow tool={{ ...tool, phase: "degraded" }} />);
+  expect(screen.getByText("已结束 · 结果或验证待确认").closest(".wb-tool-row")).toHaveAttribute("data-status", "degraded");
+  expect(screen.queryByText("未完整完成 / 未验证")).not.toBeInTheDocument();
+  rerender(<ToolRow tool={{ ...tool, phase: "canceled" }} />);
+  expect(screen.getByText("已取消")).toBeInTheDocument();
 });
 
 it("renders persisted content instead of JSON and deduplicates the active reply", async () => {

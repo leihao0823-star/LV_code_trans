@@ -126,7 +126,7 @@ flowchart LR
 | 正常限时读取 | 14 个子 VI 均在单项 12 秒预算内读完，单项 1.243–8.955 秒。94 个连接板端子均有类型记录。9 个子 VI 的框图内部共 96 个端子缺类型，按 VI、端子和所有者 UID 记录 |
 | 超时受控试验 | 对真实子 VI 使用冷缓存和刻意收紧的 1 秒预算。在 `describe` 已开始后以 `LVKIT_SUBVI_TIMEOUT` 结束，丢弃未完成输出并回收 worker。以正常预算复读同一源成功 |
 
-工件为 `output/lvkit-lvgraph-20261106/ioexpansion-main.lvgraph.json` 和 `receipt.json`。子 VI 接口和诊断单独记录，主图的依赖接口能力保持 false。样本 SHA256 前后一致。现有证据覆盖结构映射与诊断分支，下一步可验证授权内更深依赖的总预算、其他结构类型和图到 IR 的可转换条件。
+验证摘要见 `output/lvkit-lvgraph-20261106/receipt.json`。本轮生成的完整 LVGraph 转储已回收。子 VI 接口和诊断单独记录，主图的依赖接口能力保持 false。样本 SHA256 前后一致。现有证据覆盖结构映射与诊断分支，下一步可验证授权内更深依赖的总预算、其他结构类型和图到 IR 的可转换条件。
 
 ### IOExpansion 子 VI 逻辑覆盖检查
 
@@ -154,7 +154,7 @@ flowchart LR
 
 从主 VI 的 `Use BCC Check` 沿本地线 2946、调用槽 6 进入 `IOExpansion_Tran_2040_IPTrans_46_BCC_Check.vi`，再沿本地线 264、调用槽 10 到 `Mapping_Trans_BCC_Check_Init.vi` 的同名输入。两次边界的类型均为一维布尔数组。该证据支持沿静态调用点跨层追踪已保存的有类型连线。运行时选择、节点行为、完整业务逻辑与 Advisor 的逐项一致性仍未验收。
 
-初次并行读取中，同目录的部分独立文件落入 lvkit 的同一个缓存槽，7 个源哈希未变的 VI 出现连线或调用差异。复验按源文件规范路径分别隔离缓存，7 个样本用独立冷缓存复读后全部一致。上文统计来自隔离缓存复验。`output/ioexpansion-dataflow-20261106/` 保留数据流 `dataflow.json`、逐项未确认清单 `unconfirmed.json` 和验证回执 `receipt.json`。
+初次并行读取中，同目录的部分独立文件落入 lvkit 的同一个缓存槽，7 个源哈希未变的 VI 出现连线或调用差异。复验按源文件规范路径分别隔离缓存，7 个样本用独立冷缓存复读后全部一致。上文统计来自隔离缓存复验。`output/ioexpansion-dataflow-20261106/` 保留逐项未确认清单 `unconfirmed.json` 和验证回执 `receipt.json`。完整数据流转储已回收。
 
 ### IOExpansion 同源 Advisor 差分
 
@@ -292,7 +292,7 @@ SGL 到 U16 只适配 AO 上下限的两个原语 1144 实例（4574、4834）�
 
 全图第一次冷跑 175 秒超时，缓存复用及隔离适配后最终 134.157 秒完成生成。259 个 Python 模块通过语法检查，包括类型和包装等模块。打包成员的直接调用者有 1 个硬错误，生成包仍缺对应导入。生成结果保留 16 个非 JSON 的显式运行诊断，包括定点、字符串解析、Flatten To String、Replace Substring 及额外多态解析缺口。6 处 Flatten To JSON 单独记录，仅 AO 这一处已验证只关联前面板指示器。用主包的实际依赖执行重新生成的 AO 连接板切片，原冻结 15 组与 LabVIEW 的 409 字参考仍一致。
 
-当前可替代部分静态框图采集，尚未达到 Advisor 全量替换条件。主 VI 未执行，未验证整条 I32 输出的行为等价。生产仍使用 Advisor。验证保留在 `output/ioexpansion-main-logic-20261106/`，包含启用逻辑图、生成诊断和主入口代码预览。
+当前可替代部分静态框图采集，尚未达到 Advisor 全量替换条件。主 VI 未执行，未验证整条 I32 输出的行为等价。生产仍使用 Advisor。生成诊断见 `output/ioexpansion-main-logic-20261106/generation-audit.json`。启用逻辑图转储和主入口代码预览已回收。
 
 ### IOExpansion 启用逻辑补齐与 Advisor 对照
 
@@ -393,7 +393,7 @@ SGL 到 U16 只适配 AO 上下限的两个原语 1144 实例（4574、4834）�
 - 补入 5 个按名拆簇、2 个按位置拆簇、2 个 Index Array 的缺省索引和簇默认值，以及 I32 Multiply。15 个保存常量逐项核对。14 个一致，`Sys Info.dt` 的保存 SGL 为约 `1e-7`，Advisor 正文打印为 `0.000000`。隔离 IR 按保存字节解码。
 - For Loop 按保存自动索引隧道和迭代计数运行，三个普通输入隧道透传。I32 移位寄存器从 Encoder 输出初始化，SFP 每轮写回，末轮输出接到 DI。候选四轮 IP ID 为 48、49、50、51。多通道起始索引为 0、2、4、6。LabVIEW 末轮 SFP 的输入、输出及 DI 的输入逐字一致。另以候选空自动索引控制验证零迭代传递初值。
 - 两套夹具各复跑零通道和多通道，真实打包 HLS 槽 1、槽 3 一致，四组 I32 数组共 452 字逐字一致。39 组子 VI、35 组 AO/SFP 冻结参考和 185 项定向 pytest 通过，另有 2 组子 VI 缺原生参考。170 个候选 Python 模块通过语法检查。
-- 本轮重新发射主 VI 的 Python 入口。当轮其余 34 个样本完成双源 IR 差分。子 VI 保存图发射见下一节，生产转换后端和 C 仍待验收。Flatten To JSON 的实机观察单列，候选回调仍返回空字符串。候选与回执位于 `output/ioexpansion-conversion-ir-20261107/`。
+- 本轮重新发射主 VI 的 Python 入口。当轮其余 34 个样本完成双源 IR 差分。子 VI 保存图发射见下一节，生产转换后端和 C 仍待验收。Flatten To JSON 的实机观察单列，候选回调仍返回空字符串。IR 证据和差分回执位于 `output/ioexpansion-conversion-ir-20261107/`，该轮生成的候选包已回收。
 
 ### IOExpansion 子 VI 保存图 IR 与 Mapping 主链复跑
 
@@ -403,7 +403,7 @@ SGL 到 U16 只适配 AO 上下限的两个原语 1144 实例（4574、4834）�
 - Mapping Search 两处结构省略 activeDiag，对照保存堆和新读图确认第 0 帧启用。修正旧证据后补回 4 个节点、18 对连线及 2 个调用。其余非启用帧单列备注，并核对对应节点与调用未进入发射。
 - LabVIEW 2020 x64 重跑 39 组连接板输入，787 个完整 I32 字逐字一致。其中 34 个样本内的 11 个 VI 占 33 组、672 字，两个补充依赖占 6 组、115 字。AO/SFP 另有 35 组冻结边界用例通过。历史两组非空 Encoder 失败输入保留失败诊断。
 - 两套嵌套簇 Variant 各跑零通道与多通道，共四组、452 字全部一致。四组均将候选生成的 System Info 传给真实打包 HLS，槽 1、槽 3 的数组与 LabVIEW 一致。SFP 循环最后一轮和 DI 输入边界也一致。29 个子 VI 在主链进入，其中 11 个另有直接 I32 实测。其余 5 个完成发射和编译，本轮用例未进入。
-- 证据、候选包和逐字比较保留在 `output/ioexpansion-subvi-ir-20261107/`。Flatten To JSON 单独保留 LabVIEW 指示器摘要，候选回调返回空字符串。实测支持该范围的离线 Python 转换可行性，生产 Advisor 替换仍待生产后端、非 I32 输出及更广分支覆盖验证。
+- IR 证据和逐字比较保留在 `output/ioexpansion-subvi-ir-20261107/`，该轮生成的候选包已回收。Flatten To JSON 单独保留 LabVIEW 指示器摘要，候选回调返回空字符串。实测支持该范围的离线 Python 转换可行性，生产 Advisor 替换仍待生产后端、非 I32 输出及更广分支覆盖验证。
 
 ### 交接与生产替换边界
 
@@ -414,7 +414,7 @@ SGL 到 U16 只适配 AO 上下限的两个原语 1144 实例（4574、4834）�
 | Python 与 I32 行为 | 主 VI 和同批 34 个子 VI 从保存图发射，另发射两个闭包依赖。LabVIEW 子 VI 实测 39 组、787 字，AO/SFP 冻结回归 35 组，主 VI 四组 452 字。主链进入 29 个样本子 VI | 原未进入的 5 个子 VI 中，AO/Zpulse/Hall/角度已补测；选择器仍仅独立规则核对。另缺未触发分支、非空 Encoder 与 C 等价；主 VI 四组不会自动覆盖这些旁支 |
 | Variant 与 HLS | LabVIEW 2020 的标量、数组、嵌套簇和两套拓扑有实测。四组主 VI 通过真实打包 HLS 的槽 1、槽 3 检查 | 更广的拓扑、Variant 描述符、属性和版本。当前打包 HLS 作为外部调用。Flatten To JSON 单列，候选只用占位回调 |
 
-本机保留最新发射包、用于对照的主 VI 基线包、独立的只读消费候选、IR、逐字差分和原生夹具。9 个已被替代的 Python 中间包已清理，原路径、SHA256、包清单和对应回执登记在 `output/remote-handoff-20261108/superseded-candidates.json`。这些生成物和实测材料位于 Git 忽略目录。仓库以源码、长期测试、正式入包 Web 资产和文档交接。生产 Advisor 链继续运行，打包 HLS 和未保存工程状态仍按原各自边界处理。
+交接时保留了当时的发射包、主 VI 基线包、独立只读消费候选、IR、逐字差分和原生夹具。此后分批回收中间生成版本，现存的 UI 分享候选、IR 和实测证据见后文。9 个已被替代的 Python 中间包已清理，原路径、SHA256、包清单和对应回执登记在 `output/remote-handoff-20261108/superseded-candidates.json`。这些生成物和实测材料位于 Git 忽略目录。仓库以源码、长期测试、正式入包 Web 资产和文档交接。生产 Advisor 链继续运行，打包 HLS 和未保存工程状态仍按原各自边界处理。
 
 ### 前轮生产替换判定（2026-11-08 早间，数值补充前）
 
@@ -435,7 +435,7 @@ SGL 到 U16 只适配 AO 上下限的两个原语 1144 实例（4574、4834）�
 
 HLS 继续作为真实打包外部调用，不能据此声称重建其内部逻辑。Flatten To JSON 独立待验，I32 冻结测试使用显式的空文本提供器。非启用 Diagram Disable 帧仅作备注。
 
-机器可读结论、逐项结果、修复节点和候选 SHA256 保存在上述目录的 decision.json、repair.json 及相关回执。候选包的 MANIFEST 已同步现有限制；更新清单前后的代码字节一致。已回收本轮隔离依赖、VI 副本及 pytest 临时目录，共 5181 个文件、98161585 字节；只保留候选和必要验证材料。
+机器可读结论、逐项结果、修复节点和候选 SHA256 保存在上述目录的 decision.json、repair.json 及相关回执。候选包的 MANIFEST 已同步现有限制；更新清单前后的代码字节一致。本轮回收隔离依赖、VI 副本及 pytest 临时目录，共 5181 个文件、98161585 字节。后续清理已回收该轮生成的候选包，保留验证材料。
 
 ### 数值生成补充与本轮替换结论（2026-11-08）
 
@@ -459,7 +459,7 @@ Hall 的 ActiveX 浮点写入曾未真正改变定点输入；该次输出全部
 
 HLS 继续使用真实打包外部调用，未还原内部实现。Flatten To JSON 的原生指标单列于 flatten-to-json.json，候选回调仍返回空文本，未计作 JSON 等价。主 VI 四组未进入的数值旁支由本节独立用例覆盖，不把主 VI 通过当旁支覆盖。
 
-最终候选与执行包仅 MANIFEST 不同，代码哈希一致；完整比较、源身份、上游来源、失败探查及替换结论见 decision.json、numeric-comparison.json、main-comparison.json。隔离依赖、解包和重复镜像在句柄释放后回收，清单见本轮更新记录。
+当时的最终候选与执行包仅 MANIFEST 不同，代码哈希一致。生成的候选包已回收，完整比较、源身份、失败探查及替换结论见 decision.json、numeric-comparison.json、main-comparison.json。隔离依赖、解包和重复镜像在句柄释放后回收，清单见本轮更新记录。
 
 ## 共享 IR 与现有 Python 后端桥接（2026-11-08）
 
@@ -475,7 +475,7 @@ HLS 继续使用真实打包外部调用，未还原内部实现。Flatten To JS
 | 冻结参考 | Zpulse/Hall/角度/AO 81 项数值、39 组子 VI 787 字、35 组 AO/SFP 1330 字全部通过；属于回放，不计作本轮新增原生执行 |
 | 源码回归 | Python 3.8 相关 290 项通过、14 项因缺 Clang 跳过；覆盖 IR 操作变更影响输出、往返、分支/循环、接口投影、坏操作/元数据和 JSON 类型拒绝；C 明确拒绝该 profile，未运行完整发行回归 |
 
-最终候选 SHA256 为 `8049d946e727aecc8034c2485820084d2fa3db9498067b0ca65208388aa2268e`。`decision.json` 汇总结论，`production-ir.zip` 保存完整 IR，`ir-only-reemit.json` 和 `ir-build.json` 记录逐模块接口/哈希；主 VI、JSON 和冻结全数组差分另存。原始 VI 不保存改动，仅在私有镜像应用既有夹具。
+该轮生成候选的 SHA256 为 `8049d946e727aecc8034c2485820084d2fa3db9498067b0ca65208388aa2268e`。该轮候选和 IR 归档已回收。`decision.json` 汇总结论，`ir-only-reemit.json` 和 `ir-build.json` 记录逐模块接口与哈希。主 VI、JSON 和冻结全数组差分另存。原始 VI 不保存改动，仅在私有镜像应用既有夹具。
 
 **剩余资格**：图/程序配对不是逐节点语义证明，其余 135 份闭包文件本轮未重新接入共享 IR。生产提取、转换装配、依赖打包及 worker 期限/取消未完成集成资格。`numeric_format` 保留编码，不表示 17 个未知局部类型或全部定点转换已解决；非空 Encoder、未触发分支、其他版本/Variant 和未保存工程状态仍待验。HLS 内部逻辑未还原；JSON 只支持一维 I32 默认紧凑格式，其他类型/选项明确未资格化。当前可以继续推进 lvkit 路线，仍不能整体替换 Advisor。
 
@@ -526,7 +526,7 @@ P0 不追求生成可运行 C。先证明数据可以完整取得，再验证分
 
 参考 [lvkit](https://github.com/pragmatest-dev/lvkit) 的图遍历和 SVG 渲染、[labview-mcp 缺口表](https://github.com/Zuehlke/labview-mcp/blob/main/docs/aixml-node-gaps.tsv)、[pylabview](https://github.com/mefistotelis/pylabview) 的保存资源解析。SVG 可辅助核对结构和连线；它与代码生成同源，不能作为独立行为证据，缺口表也不等于全部原语实现。审阅版本和文件哈希见 upstream-review.json。
 
-证据位于 `output/ioexpansion-direct-ir-20261108/`：direct-ir.zip、direct-generated.zip 只含成功的直接生成结果；diagnostic-mixed-candidate.zip 明确保留旧依赖，仅供复现混合对照。receipt.json / closure-build.json 记录严格闭包失败、源哈希、13 个缺失生成模块引用与限制，main-mixed-comparison.json 保留完整 I32/HLS 结果。失败项没有以占位、旧程序或生成成功替换验收状态。
+当时的直接生成包和混合诊断包已回收。`output/ioexpansion-direct-ir-20261108/` 下的 receipt.json 和 closure-build.json 记录严格闭包失败、源哈希、13 个缺失生成模块引用与限制，main-mixed-comparison.json 保留完整 I32/HLS 结果。失败项没有以占位、旧程序或生成成功替换验收状态。
 
 **结论：目标样本的直接前端已取得进展，但“完整替换 Advisor”本轮仍未达成。** 下一步优先处理复杂常量及错误/Variant 接口、LLB 解包和剩余控制/序列化原语，随后构造无旧 VI 程序的候选再跑相同四组。生产解析保持 Advisor，C、生产 worker 时限/取消、版本/内存状态、全部类型和未覆盖分支仍需单独验收。
 
@@ -547,7 +547,7 @@ P0 不追求生成可运行 C。先证明数据可以完整取得，再验证分
 | 回归 | Python 3.8 定向 313 通过/14 跳过；Python 3.10 147 通过 | 跳过为 worker 版本条件及既有 Clang 条件；不弱化断言 |
 | 全仓检查 | 本轮过程运行 6596 通过、44 失败、31 跳过、3 错误 | 3 项 GUI 缺真实环境；其他失败含缓存调用次数、C 质量门禁、文档等，尚未全部归因，未达到发布资格 |
 
-证据根为 output/ioexpansion-pure-chain-20261108/，保留纯 candidate.zip、direct-ir.zip、逐字对照、源/包哈希和最小回执。旧混合证据仍保留历史身份，不能与本轮合并计数。新链沿用 lvkit 0.8.12 的本次图遍历及有限临时 AST，运行时仍使用固定版本 lvkit 的部分基础函数；“移除旧生成依赖”不表示移除 lvkit 软件依赖。
+`output/ioexpansion-pure-chain-20261108/` 保留逐字对照、源和包哈希及最小回执。该轮生成的候选和 IR 归档已回收，候选的同内容副本保存在后续 UI 分享证据根。旧混合对照的失败记录单列。新链沿用 lvkit 0.8.12 的本次图遍历及有限临时 AST，运行时仍使用固定版本 lvkit 的部分基础函数；“移除旧生成依赖”不表示移除 lvkit 软件依赖。
 
 **替换边界**：IOExpansion 已测样本的离线解析与 Python 生成路线成立，可以继续做现有消费端接入；生产 provider/worker 的取消、超时、隔离和完整失败合同仍未资格化。C 后端明确不支持该 IR profile；未保存内存状态、其他 LabVIEW 版本、非空 Encoder、未触发错误/拓扑分支、其他 Variant/JSON 类型仍待验。156 个文件成功与四组主 VI 等价，均不能外推为任意 VI 的完整逻辑恢复。生产解析链保持 Advisor。
 
@@ -586,7 +586,7 @@ P0 不追求生成可运行 C。先证明数据可以完整取得，再验证分
 
 另1项COM超时时序测试在HEAD、当前独立重跑和修改后全仓均通过，记为时序敏感而非已修复；3项GUI错误为既有native_gui资格门禁，两边一致。修改后全仓失败集合没有新增项。上一轮44失败仅保留汇总，未留足逐项证据；其中未在本轮重现的7项不能逐一追溯，也不能宣布已修复。所有464份起始Python文件哈希保持不变，本轮仅新增实验适配器和测试；原失败没有通过修改断言或生产链被掩盖。
 
-保留candidate.zip、direct-ir.zip、源/归档/调用身份、完整逐字差分、前后全仓及HEAD回执和失败归因。5个LLB缓存路径别名按同名成员的精确字节与原归档身份记录，不按basename重新选择调用。未保存内存、任意VI/其他LabVIEW版本、未触发分支、其他Variant/JSON类型及C仍待验；完整发布门禁仍失败，因此本轮不切换Advisor。
+保留源、归档与调用身份、完整逐字差分、全仓及 HEAD 回执和失败归因。该轮生成的 IR 和重复候选包已回收，候选的同内容副本保存在后续 UI 分享证据根。5个LLB缓存路径别名按同名成员的精确字节与原归档身份记录，不按basename重新选择调用。未保存内存、任意VI/其他LabVIEW版本、未触发分支、其他Variant/JSON类型及C仍待验；完整发布门禁仍失败，因此本轮不切换Advisor。
 
 ## Workbench 与 Batch 隔离接入（2026-11-08）
 
@@ -622,7 +622,7 @@ P0 不追求生成可运行 C。先证明数据可以完整取得，再验证分
 
 HLS内部恢复不属于本次替换前提；约定的真实打包外部调用已验证。生产继续使用Advisor。
 
-证据根为 output/ioexpansion-wb-sdk-20261108/：candidate.zip、direct-ir.zip、consumer-artifacts.zip、consumer-receipt.json、完整I32/JSON差分、源/归档/HLS哈希及test-receipts.zip。原生对照包SHA256为3a40d4ef4cb475db872cf58b6dfc8097bea1033fa14761b4a46b69d6a1f44347；恢复包容器字节可因时间戳不同而不同，已核对全部162个文件字节一致。原始VI、两份LLB与HLS包未修改。失败和恢复证据保留；解析缓存、依赖、隔离镜像和测试目录在资源释放后回收，范围见final-cleanup.json。
+`output/ioexpansion-wb-sdk-20261108/` 保留 consumer-receipt.json、完整 I32/JSON 差分、源、归档和 HLS 哈希及 test-receipts.zip。该轮的重复候选、IR 归档和消费过程转储已回收，候选的同内容副本保存在后续 UI 分享证据根。原生对照包SHA256为3a40d4ef4cb475db872cf58b6dfc8097bea1033fa14761b4a46b69d6a1f44347；恢复包容器字节可因时间戳不同而不同，已核对全部162个文件字节一致。原始VI、两份LLB与HLS包未修改。失败和恢复证据保留；解析缓存、依赖、隔离镜像和测试目录在资源释放后回收，范围见final-cleanup.json。
 
 ## 源码窗口、真实模型与持久 SDK 重启消费（2026-11-08）
 

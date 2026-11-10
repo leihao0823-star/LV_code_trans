@@ -154,7 +154,7 @@ class SavedGraphSession(ResourceOwner):
             self._cache[key] = (deepcopy(result), size)
             self._cache_bytes += size
 
-    def walk(self, roots, *, authorize=lambda p: p):
+    def walk(self, roots, *, authorize=lambda p: p, on_read=None):
         """Return artifacts and a schema-v2 tree; never guess a callee by name."""
         roots = [Path(p).resolve() for p in roots]
         tree = ViLogicTree(str(roots[0]) if roots else "", self.workspace.unit_id)
@@ -167,7 +167,8 @@ class SavedGraphSession(ResourceOwner):
                 observed = {}
                 if self.parse_workers > 1 and callable(getattr(self.provider, "fork", None)):
                     from .parallel_walk import preload_closure
-                    observed = preload_closure(self, roots, authorize, cache)
+                    observed = preload_closure(self, roots, authorize, cache, on_read)
+                read_count = len(observed)
                 while pending:
                     path, depth = pending.popleft()
                     key = str(path).lower()
@@ -182,6 +183,9 @@ class SavedGraphSession(ResourceOwner):
                         artifact = cache.get(path) if cache is not None and key not in self._cache else None
                         if artifact is None:
                             artifact = self.extract(ExtractionRequest(path))
+                        read_count += 1
+                        if on_read is not None:
+                            on_read(read_count)
                     if artifact.ok and not self.cancelled and (key in observed or key not in self._cache):
                         self._remember(key, artifact)
                     if artifact.ok:

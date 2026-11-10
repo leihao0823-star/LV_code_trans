@@ -213,8 +213,12 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         result = self._inspect_vi_batch([str(p) for p in discover_vis(folder, recursive=recursive).all_paths()])
         return dict(result, tool="inspect_vi_folder", folder=str(folder))
 
-    def _convert_vi_batch(self, vi_path_values, target):
+    def _convert_vi_batch(self, vi_path_values, target, *, progress_tool="convert_vi_batch"):
         paths = [self._validated_vi_path(p) for p in vi_path_values]
+
+        def progress(stage, current, total):
+            self._progress(progress_tool, current, total, paths[0] if paths else Path(), stage=stage)
+
         advisor = None
         if self._ai_local_names and self._wb_execution is not None:
             from .name_advisor import suggest_workbench_names
@@ -223,12 +227,15 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         converter = SavedGraphBatchConverter(session=self.session, authorize=self._validated_vi_path,
                                                resume=self._saved_resume, resume_from=self._saved_resume_from,
                                                persistent_sdk=self._saved_persistent_sdk, convert_workers=self._convert_workers,
-                                               persistent_emission=self._saved_cache, name_advisor=advisor)
+                                               persistent_emission=self._saved_cache, name_advisor=advisor,
+                                               progress=progress)
         converter._application.bind_context(self._task_execution_context().child())
         batch = converter.convert_paths(paths, TargetLanguage(target))
         preflight = batch.validation_preflight or {}
         self._saved_sdk = converter.sdk
         results = []
+        if batch.agent_report_file or batch.items:
+            progress("graph_register", 0, 0)
         for item in batch.items:
             value = converter.results.get(str(Path(item.vi_path)).lower())
             accepted = item.status in ("SUCCESS", "DEGRADED", "REUSED")
@@ -261,7 +268,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
                 "output_dir": str(self.session.workspace.path)}
 
     def _convert_dependency_closure(self, vi_path, target):
-        batch = self._convert_vi_batch([str(vi_path)], target)
+        batch = self._convert_vi_batch([str(vi_path)], target, progress_tool="convert_vi")
         root = next((r for r in batch["results"] if Path(r["vi_path"]) == vi_path), None)
         if root is None:
             root = {"tool": "convert_vi", "vi_path": str(vi_path), "target": target,
@@ -276,7 +283,8 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         return self._convert_dependency_closure(vi_path, target)
 
     def _convert_vi_folder(self, folder, target, recursive):
-        result = self._convert_vi_batch([str(p) for p in discover_vis(folder, recursive=recursive).all_paths()], target)
+        result = self._convert_vi_batch([str(p) for p in discover_vis(folder, recursive=recursive).all_paths()],
+                                        target, progress_tool="convert_vi_folder")
         return dict(result, tool="convert_vi_folder", folder=str(folder))
 
 

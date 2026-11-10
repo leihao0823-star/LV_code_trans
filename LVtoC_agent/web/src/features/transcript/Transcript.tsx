@@ -151,7 +151,8 @@ export function Transcript({
         {messages.hasNextPage && <Button className="wb-load-older" busy={messages.isFetchingNextPage} onClick={loadOlder}>加载更早消息</Button>}
         {history.filter((message) =>
           message.kind !== "tool_memory" &&
-          !(tail !== undefined && tail.projection.text !== "" && message.request_id === activeRequestId && message.role === "assistant"),
+          !(tail !== undefined && message.request_id === activeRequestId && message.role === "assistant" &&
+            (tail.projection.text !== "" || (messageText(message) === "" && (tail.projection.progress?.length ?? 0) > 0))),
         ).map((message) => (
           <HistoryMessage key={message.id} message={message} conversationId={conversationId} />
         ))}
@@ -224,9 +225,15 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
 function ProgressNotes({ notes }: { notes: string[] }): JSX.Element | null {
   if (notes.length === 0) return null;
   return (
-    <ol className="wb-progress-notes" aria-label="阶段性结果">
-      {notes.map((note, index) => <li key={index}>{note}</li>)}
-    </ol>
+    <div className="wb-progress-notes">
+      <ol aria-label="阶段性结果"><li>{notes[notes.length - 1]}</li></ol>
+      {notes.length > 1 && <details>
+        <summary>此前进度 · {notes.length - 1}</summary>
+        <ol aria-label="此前进度">
+          {notes.slice(0, -1).map((note, index) => <li key={index}>{note}</li>)}
+        </ol>
+      </details>}
+    </div>
   );
 }
 
@@ -297,7 +304,7 @@ export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
       {icon}
       <span>{activity ?? activityLabel(tool.tool_name)}</span>
       {activity === undefined && <span className="wb-hint">
-        {incomplete ? (tool.phase === "canceled" ? "已取消" : "未完整完成 / 未验证") : statusLabel(tool.status)}
+        {incomplete ? activityPhase(tool.phase === "canceled" ? "canceled" : "degraded") : statusLabel(tool.status)}
       </span>}
       {tool.status === "failed" && tool.error !== undefined && (
         <span className="wb-error-text">{tool.error}</span>
