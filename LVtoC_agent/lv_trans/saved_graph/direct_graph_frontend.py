@@ -15,6 +15,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from threading import RLock
 from xml.etree import ElementTree as ET
 
 from .lvkit_numeric_codegen import SavedNumericTypes, numeric_generation
@@ -25,6 +26,7 @@ from .graph_type_evidence import new_saved_graph
 
 _ConnectorTerminal = namedtuple("_ConnectorTerminal", "id name index direction is_error_cluster")
 _ConnectorInterface = namedtuple("_ConnectorInterface", "name inputs outputs off_pane_inputs off_pane_outputs")
+_BUILD_LOCK = RLock()
 
 
 def _connector_projection(context):
@@ -46,9 +48,9 @@ class DirectGraphFrontend:
     """Single-worker session over freshly loaded graphs and exact saved paths."""
 
     def __init__(self, *, vilib_root=None, external_calls=None, connector_cache=None):
-        from importlib.metadata import version
+        from .._vendor.lvkit import __version__
 
-        if version("lvkit") != "0.8.12":
+        if __version__ != "0.8.12":
             raise ValueError("Direct graph frontend is pinned to lvkit 0.8.12")
         self.external_calls = external_calls or {}
         self.external_records = []
@@ -65,8 +67,8 @@ class DirectGraphFrontend:
         self.module_paths = {}
 
     def load(self, path, *, connector_only=False):
-        from lvkit.graph import LoadMode
-        from lvkit.extractor import extract_vi_xml
+        from .._vendor.lvkit.graph import LoadMode
+        from .._vendor.lvkit.extractor import extract_vi_xml
 
         path = Path(path).resolve(strict=True)
         key = str(path)
@@ -110,7 +112,7 @@ class DirectGraphFrontend:
         return key
 
     def _bind_module(self, key, name):
-        from lvkit.codegen.ast_utils import to_function_name
+        from .._vendor.lvkit.codegen.ast_utils import to_function_name
 
         module = to_function_name(name)
         if module in self.module_paths and self.module_paths[module] != key:
@@ -118,7 +120,7 @@ class DirectGraphFrontend:
         self.module_paths[module] = key
 
     def resolve_call(self, node):
-        from lvkit.parser.models import ParsedDependencyRef
+        from .._vendor.lvkit.parser.models import ParsedDependencyRef
 
         if node.id in self.calls:
             return self.calls[node.id]
@@ -135,7 +137,7 @@ class DirectGraphFrontend:
             path = ref.resolve_against(Path(node.vi_path),
                 vilib_root=self.vilib_root)
         if path is not None and not path.is_file():
-            from lvkit.extractor import extract_llb
+            from .._vendor.lvkit.extractor import extract_llb
             archive = next((p for p in path.parents if p.suffix.lower() == ".llb" and p.is_file()), None)
             if archive is not None:
                 self.containers[str(archive)] = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -151,8 +153,8 @@ class DirectGraphFrontend:
         return key
 
     def _call_fragment(self, node, ctx):
-        from lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
-        from lvkit.codegen.fragment import CodeFragment
+        from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
+        from .._vendor.lvkit.codegen.fragment import CodeFragment
 
         binding = self.external_calls.get(node.qualified_path)
         if binding is not None:
@@ -206,15 +208,15 @@ class DirectGraphFrontend:
 
     @contextmanager
     def _rules(self):
-        from lvkit.codegen.nodes import subvi
+        from .._vendor.lvkit.codegen.nodes import subvi
 
-        from lvkit.models import Terminal
-        from lvkit.codegen import builder
+        from .._vendor.lvkit.models import Terminal
+        from .._vendor.lvkit.codegen import builder
         old_needs_errors = builder.needs_error_handling
         old_classifier = builder.classify_error_node
         builder.needs_error_handling = lambda nodes, ctx: False
         builder.classify_error_node = lambda node: builder.ErrorHandlingPattern.NONE
-        from lvkit.parser import vi as parser_vi
+        from .._vendor.lvkit.parser import vi as parser_vi
         original_decode = parser_vi._decode_element
 
         def render(value):
@@ -246,7 +248,8 @@ class DirectGraphFrontend:
 
     def build(self, path):
         try:
-            with self._rules():
+            # Rule hooks temporarily replace module functions and must have one owner.
+            with _BUILD_LOCK, self._rules():
                 return self._build_once(path)
         except GraphFrontendError:
             raise
@@ -255,8 +258,8 @@ class DirectGraphFrontend:
                                      type(error).__name__ + ": " + str(error)) from error
 
     def _build_once(self, path):
-        from lvkit.codegen import builder
-        from lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
+        from .._vendor.lvkit.codegen import builder
+        from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
 
         if self._built:
             raise GraphFrontendError("SESSION_ALREADY_USED", path, None, "create a fresh frontend per root VI")

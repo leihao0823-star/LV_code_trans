@@ -116,14 +116,14 @@ def narrow_assignments(statements, variables):
 def numeric_generation(saved: SavedNumericTypes,
                        runtime_import: str = "from . import numeric_semantics as _num"):
     """Install rules for one VI's generation and restore every patched hook."""
-    from importlib.metadata import version
+    from .._vendor.lvkit import __version__
 
-    if version("lvkit") != "0.8.12":
+    if __version__ != "0.8.12":
         raise ValueError("Numeric generator hooks are qualified only for lvkit 0.8.12")
-    from lvkit.codegen import nodes
-    from lvkit.codegen.context import CodeGenContext
-    from lvkit.codegen.fragment import CodeFragment
-    from lvkit.codegen.nodes import compound, primitive
+    from .._vendor.lvkit.codegen import nodes
+    from .._vendor.lvkit.codegen.context import CodeGenContext
+    from .._vendor.lvkit.codegen.fragment import CodeFragment
+    from .._vendor.lvkit.codegen.nodes import compound, primitive
 
     global _active
     if _active:

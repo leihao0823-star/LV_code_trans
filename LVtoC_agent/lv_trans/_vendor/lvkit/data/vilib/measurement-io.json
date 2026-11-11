@@ -1,0 +1,1046 @@
+{
+  "category": "Measurement I/O",
+  "count": 19,
+  "entries": [
+    {
+      "name": "Synchronize to Scan Engine",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/synchronize-to-scan-engine-vi.html",
+      "category": "Measurement I/O",
+      "description": "Synchronizes execution timing to the scan period of the NI Scan Engine. This VI waits for each scan to complete and triggers subsequent code to execute once the scan engine has updated all values. Use the Scan Engine page to configure the scan period. You also can use the Set Scan Engine Period VI to set the scan period programmatically.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "scans since last call",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "scans_since_last_call",
+          "default_value": null,
+          "description": "scans since last call returns the number of times the scan engine has completed a scan since the last call of this VI. You can use this information to identify missed scan iterations and determine whether the synchronized code consistently finishes executing on time."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get Scan Engine Period",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/get-scan-engine-period-vi.html",
+      "category": "Measurement I/O",
+      "description": "Returns the scan period of the NI Scan Engine on the target.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "scan period (uSec)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "scan_period",
+          "default_value": null,
+          "description": "scan period (uSec) returns the period of the scan engine running on the target."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Scan Engine Period",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/set-scan-engine-period-vi.html",
+      "category": "Measurement I/O",
+      "description": "Sets the scan period of the NI Scan Engine on the target.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "scan period (uSec)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "scan_period",
+          "default_value": null,
+          "description": "scan period (uSec) specifies the period for the scan engine running on the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get Scan Engine Mode",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/get-scan-engine-mode-vi.html",
+      "category": "Measurement I/O",
+      "description": "Returns the operating mode of the NI Scan Engine on the target. Note If the target includes an expansion I/O driver, you can set the scan period only when the NI Scan Engine is in Configuration Mode. You can use the Set Scan Engine Mode VI before this VI to put the NI Scan Engine on the target into Configuration Mode. Functions 2636 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "mode",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "mode",
+          "default_value": null,
+          "description": "mode returns the operating mode of the NI Scan Engine."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Scan Engine Mode",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/set-scan-engine-mode-vi.html",
+      "category": "Measurement I/O",
+      "description": "Sets the operating mode of the NI Scan Engine on the target.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "mode (Active Mode)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "mode",
+          "default_value": null,
+          "description": "mode specifies the operating mode of the scan engine running on the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Refresh Modules",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/scanengine/refresh-modules-vi.html",
+      "category": "Measurement I/O",
+      "description": "Discovers new I/O modules on any local or networked target. If a local I/O module is detected in a slot that was not previously deployed from a LabVIEW project, this VI creates new I/O variables for the I/O module. These automatically-created I/O variables use the default I/O variable settings. This VI does not add the new I/O variables to a LabVIEW project, and the new I/O variables do not persist when the target restarts.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Enable Variable Forcing",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/forcing/enable-variable-forcing-vi.html",
+      "category": "Measurement I/O",
+      "description": "Enables forcing for I/O variables and I/O aliases on the target.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Clear Variable Forcing",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/forcing/clear-variable-forcing-vi.html",
+      "category": "Measurement I/O",
+      "description": "Unforces all currently forced I/O variables and I/O aliases on the target. Functions © National Instruments 2641",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Disable Variable Forcing",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/forcing/disable-variable-forcing-vi.html",
+      "category": "Measurement I/O",
+      "description": "Disables forcing for I/O variables and I/O aliases on the target. Unless you clear forcing, the previous forced values return when you re-enable forcing.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Force Variable",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/forcing/force-variable-vi.html",
+      "category": "Measurement I/O",
+      "description": "Forces an I/O variable or I/O alias to assume forced value until you disable forcing, reboot the target, or force the variable to assume a new forced value.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variable path (URL)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variable_path",
+          "default_value": null,
+          "description": "variable path (URL) specifies the path to the I/O variable or I/O alias. The path can be absolute or relative. The format of the variable path is \\\\<TargetName>\\<ModuleName>\\<VariableName> . You can view the variable path for an I/O variable in the Context Help window when you hover over the I/O variable node on the block diagram."
+        },
+        {
+          "name": "forced value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "forced_value",
+          "default_value": null,
+          "description": "forced value is the value for the I/O variable or I/O alias to assume while forcing is enabled on the target and the enable forcing input of this VI is TRUE."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Unforce Variable",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/forcing/unforce-variable-vi.html",
+      "category": "Measurement I/O",
+      "description": "Discontinues forcing on an I/O variable or I/O alias and returns control of the I/O value to the NI Scan Engine. Functions © National Instruments 2643",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variable path (URL)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variable_path",
+          "default_value": null,
+          "description": "variable path (URL) specifies the path to the I/O variable or I/O alias. The path can be absolute or relative. The format of the variable path is \\\\<TargetName>\\<ModuleName>\\<VariableName> . You can view the variable path for an I/O variable in the Context Help window when you hover over the I/O variable node on the block diagram."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get Fault List",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/faults/get-fault-list-vi.html",
+      "category": "Measurement I/O",
+      "description": "Returns a list of active faults.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "fault list",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fault_list",
+          "default_value": null,
+          "description": "fault list contains the list of active faults."
+        },
+        {
+          "name": "level",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "level",
+          "default_value": null,
+          "description": "level is the severity level of the fault."
+        },
+        {
+          "name": "first reported time",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "first_reported_time",
+          "default_value": null,
+          "description": "first reported time returns the time the fault first occurred since it was last cleared."
+        },
+        {
+          "name": "number reported",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number_reported",
+          "default_value": null,
+          "description": "number reported is the number of times the fault has occurred since it was last cleared."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Fault",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/faults/set-fault-vi.html",
+      "category": "Measurement I/O",
+      "description": "Creates a fault. When the major fault input is TRUE, this VI triggers fault mode. Use the code element of the error in (user fault) input cluster to specify the fault code.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "major fault (F)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "major_fault",
+          "default_value": null,
+          "description": "major fault specifies whether the fault is major (TRUE) or minor (FALSE)."
+        },
+        {
+          "name": "error in (user fault)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in (user fault) specifies the fault code."
+        },
+        {
+          "name": "error adding fault",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_adding_fault",
+          "default_value": null,
+          "description": "error adding fault contains error information related to the creation of the fault. Fault creation can fail if the NI Scan Engine is not installed on the target or if the target has already reached the maximum number of active faults (100). Right-click the error out front panel indicator and select Explain Error from the shortcut menu for more information about the error."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns error in (user fault) ."
+        }
+      ]
+    },
+    {
+      "name": "Clear Fault",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/faults/clear-fault-vi.html",
+      "category": "Measurement I/O",
+      "description": "Clears NI Scan Engine faults. If the fault you specify using the fault code input is active, this VI clears the fault. If the fault is not active, this VI takes no action and generates no error.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "fault code",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fault_code",
+          "default_value": null,
+          "description": "fault code is the code associated with the fault. The VI ignores this input if clear all? is TRUE."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Clear All Faults",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/faults/clear-all-faults-vi.html",
+      "category": "Measurement I/O",
+      "description": "Clears all active faults on the target.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Fault Configuration",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/resource/objmgr/ni-var-rc/variableengine/iovariableengine/dynamic-iovarengine-faultconfig-p.html",
+      "category": "Measurement I/O",
+      "description": "Use the Fault Configuration VIs to view and configure the level and triggering behavior of system faults. Palette Object Description Set Fault Configuration Applies a custom fault configuration for a configurable fault. Clear Fault Configuration Clears the custom fault configuration for a configurable fault and applies the default configuration. Get All Fault Configurations Returns a list of custom fault configurations. Set Fault Configuration Set Fault Configuration Applies a custom fault confi",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "description": "target address specifies the IP address or DNS name of the target.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "target_address_localhost"
+        },
+        {
+          "name": "fault configuration",
+          "description": "fault configuration specifies the custom fault configuration to apply.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "fault_configuration"
+        },
+        {
+          "name": "code",
+          "description": "code is the fault code of the configurable fault.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "code"
+        },
+        {
+          "name": "level or level before threshold",
+          "description": "level or level before threshold specifies the level of the specified fault before the occurrence threshold is met. 0 Ignore—Each occurrence adds to the occurrence counter used to determine whether the occurrence threshold is met but does not trigger the fault. 1 Minor—Each occurrence triggers the fault as a Minor fault. 2 Major—Each occurrence triggers the fault as a Major fault.",
+          "default_value": null,
+          "enum_values": [
+            [
+              0,
+              "Ignore"
+            ],
+            [
+              1,
+              "Minor"
+            ],
+            [
+              2,
+              "Major"
+            ]
+          ],
+          "python_param": "level_or_level_before_threshold"
+        },
+        {
+          "name": "occurrence threshold",
+          "description": "occurrence threshold specifies the number of times the selected fault can occur before the level of the fault changes.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "occurrence_threshold"
+        },
+        {
+          "name": "time window in seconds",
+          "description": "time window specifies a time limit for the occurrence threshold. When the time window expires, LabVIEW resets the internal occurrence counter for the specified fault and restarts the time window. The default is 0, which specifies not to use the time window and not to reset the occurrence counter until the NI Scan Engine restarts.",
+          "default_value": "0, which specifies not to use the time window and not to reset the occurrence counter until the NI Scan Engine restarts",
+          "enum_values": null,
+          "python_param": "time_window_in_seconds"
+        },
+        {
+          "name": "level after threshold",
+          "description": "Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "level_after_threshold"
+        }
+      ]
+    },
+    {
+      "name": "Set Fault Configuration",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/configurablefaults/set-fault-configuration-vi.html",
+      "category": "Measurement I/O",
+      "description": "Applies a custom fault configuration for a configurable fault. If the fault code you specify does not correspond to a configurable fault, this VI returns an error. Functions 2650 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "fault configuration",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fault_configuration",
+          "default_value": null,
+          "description": "fault configuration specifies the custom fault configuration to apply."
+        },
+        {
+          "name": "level or level before threshold",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "level_or_level_before_threshold",
+          "default_value": null,
+          "description": "level or level before threshold specifies the level of the specified fault before the occurrence threshold is met."
+        },
+        {
+          "name": "occurrence threshold",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "occurrence_threshold",
+          "default_value": null,
+          "description": "occurrence threshold specifies the number of times the selected fault can occur before the level of the fault changes."
+        },
+        {
+          "name": "time window in seconds",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "time_window_in_seconds",
+          "default_value": null,
+          "description": "time window specifies a time limit for the occurrence threshold. When the time window expires, LabVIEW resets the internal occurrence counter for the specified fault and restarts the time window. The default is 0, which specifies not to use the time window and not to reset the occurrence counter until the NI Scan Engine restarts."
+        },
+        {
+          "name": "level after threshold",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "level_after_threshold",
+          "default_value": null,
+          "description": "level after threshold specifies the level of the specified fault after the occurrence threshold is met."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Clear Fault Configuration",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/configurablefaults/clear-fault-configuration-vi.html",
+      "category": "Measurement I/O",
+      "description": "Clears the custom fault configuration for a configurable fault and applies the default configuration.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "code to clear",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "code_to_clear",
+          "default_value": null,
+          "description": "code to clear is the error code that corresponds to the configurable fault."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get All Fault Configurations",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/niscanengine/configurablefaults/get-all-fault-configurations-vi.html",
+      "category": "Measurement I/O",
+      "description": "Returns a list of custom fault configurations.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target address (localhost)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_address",
+          "default_value": null,
+          "description": "target address specifies the IP address or DNS name of the target."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "configured faults",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "configured_faults",
+          "default_value": null,
+          "description": "configured faults returns information about custom fault configurations on the target."
+        },
+        {
+          "name": "level or level before threshold",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "level_or_level_before_threshold",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "occurrence threshold",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "occurrence_threshold",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "time window in seconds",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "time_window_in_seconds",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "level after threshold",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "level_after_threshold",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    }
+  ]
+}

@@ -124,8 +124,7 @@ DataVersion="1" DataEncoding="1" Field1E="16" Field20="1"/>
 
 
 def test_generator_hooks_restore_after_exception_and_reject_missing_evidence(monkeypatch):
-    """Exercise the opt-in adapter's boundary without installing optional lvkit."""
-    import importlib.metadata
+    """Exercise the parser hooks without importing the optional worker dependencies."""
     import sys
 
     original = lambda node, ctx: None
@@ -134,15 +133,15 @@ def test_generator_hooks_restore_after_exception_and_reject_missing_evidence(mon
     primitive = SimpleNamespace(generate=original)
     nodes = SimpleNamespace(primitive=primitive, compound=SimpleNamespace(),
                             _PRIM_CODEGEN={"aReplace": original})
-    for name, value in {
-        "lvkit": SimpleNamespace(),
-        "lvkit.codegen": SimpleNamespace(nodes=nodes),
-        "lvkit.codegen.nodes": nodes,
-        "lvkit.codegen.context": SimpleNamespace(CodeGenContext=context_type),
-        "lvkit.codegen.fragment": SimpleNamespace(CodeFragment=SimpleNamespace),
+    prefix = "lv_trans._vendor.lvkit"
+    for suffix, value in {
+        "": SimpleNamespace(__version__="0.8.12"),
+        ".codegen": SimpleNamespace(nodes=nodes),
+        ".codegen.nodes": nodes,
+        ".codegen.context": SimpleNamespace(CodeGenContext=context_type),
+        ".codegen.fragment": SimpleNamespace(CodeFragment=SimpleNamespace),
     }.items():
-        monkeypatch.setitem(sys.modules, name, value)
-    monkeypatch.setattr(importlib.metadata, "version", lambda package: "0.8.12")
+        monkeypatch.setitem(sys.modules, prefix + suffix, value)
     node = SimpleNamespace(prim_id=5561, terminals=[
         SimpleNamespace(id="vi::in", direction="input", index=0),
         SimpleNamespace(id="vi::out", direction="output", index=2)])
@@ -155,7 +154,7 @@ def test_generator_hooks_restore_after_exception_and_reject_missing_evidence(mon
     assert primitive.generate is original
     assert context_type.constant_expression is constant
     assert nodes._PRIM_CODEGEN["aReplace"] is original
-    monkeypatch.setattr(importlib.metadata, "version", lambda package: "0.9.0")
+    monkeypatch.setattr(sys.modules[prefix], "__version__", "0.9.0")
     with pytest.raises(ValueError, match="only for lvkit 0.8.12"):
         with numeric_generation(SavedNumericTypes()):
             pass

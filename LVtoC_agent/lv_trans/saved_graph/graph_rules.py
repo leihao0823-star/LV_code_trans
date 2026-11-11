@@ -11,7 +11,7 @@ RUNTIME = "from . import graph_runtime as _front"
 
 
 def default_expression(lv_type):
-    from lvkit.codegen.ast_utils import to_var_name
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
     if lv_type is None:
         raise ValueError("Unwired value lacks a saved default type")
     if lv_type.kind == "array":
@@ -37,7 +37,7 @@ def default_expression(lv_type):
 
 
 def cluster_constant(typ, value):
-    from lvkit.codegen.ast_utils import to_var_name
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
     if value is None:
         return default_expression(typ)
     if typ.kind == "cluster":
@@ -57,7 +57,7 @@ def cluster_constant(typ, value):
 
 
 def _fragment(node, ctx, values, imports=()):
-    from lvkit.codegen.fragment import CodeFragment
+    from .._vendor.lvkit.codegen.fragment import CodeFragment
     statements, bindings = [], {}
     for terminal, expression in values:
         name = ctx.make_output_var("value_" + terminal.id.rsplit("::", 1)[-1], node.id, terminal_id=terminal.id)
@@ -67,7 +67,7 @@ def _fragment(node, ctx, values, imports=()):
 
 
 def _field_paths(fields):
-    from lvkit.codegen.ast_utils import to_var_name
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
     result = []
     def walk(items, prefix):
         for index, field in enumerate(items):
@@ -80,7 +80,7 @@ def _field_paths(fields):
 
 
 def nmux(node, ctx):
-    from lvkit.codegen.fragment import CodeFragment
+    from .._vendor.lvkit.codegen.fragment import CodeFragment
     agg_in = [t for t in node.terminals if t.nmux_role == "agg" and t.direction == "input"]
     agg_out = [t for t in node.terminals if t.nmux_role == "agg" and t.direction == "output"]
     ins = [t for t in node.terminals if t.nmux_role == "list" and t.direction == "input"]
@@ -89,7 +89,7 @@ def nmux(node, ctx):
     fields = ctx.graph.get_type_fields(aggregate.lv_type, caller_vi_key=ctx.vi_name) or []
     paths = _field_paths(fields)
     if node.node_type in ("mux", "demux"):
-        from lvkit.codegen.ast_utils import to_var_name
+        from .._vendor.lvkit.codegen.ast_utils import to_var_name
         paths = [([(i, to_var_name(f.name))], f.type) for i, f in enumerate(fields)]
     value = ctx.resolve(agg_in[0].id) if agg_in else None
     has_aggregate = value is not None
@@ -136,11 +136,11 @@ def nmux(node, ctx):
 
 @contextmanager
 def graph_rules(saved):
-    from lvkit.codegen import nodes
-    from lvkit.codegen.nodes import primitive, loop, case
-    from lvkit.codegen.context import CodeGenContext
-    from lvkit.codegen.nodes.ops import index_array
-    from lvkit.codegen.ast_utils import to_var_name
+    from .._vendor.lvkit.codegen import nodes
+    from .._vendor.lvkit.codegen.nodes import primitive, loop, case
+    from .._vendor.lvkit.codegen.context import CodeGenContext
+    from .._vendor.lvkit.codegen.nodes.ops import index_array
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
     original = primitive.generate
     previous = {k:nodes._PRIM_CODEGEN.get(k) for k in ("nMux", "mux", "demux", "aBuild", "aIndx", "aReplace", "aInit")}
     old_default = index_array.default_value_expr
@@ -212,7 +212,7 @@ def graph_rules(saved):
         return _fragment(node, ctx, [(output, "_front.initialize_array({}, [{}])".format(value, ", ".join(dimensions)))], [RUNTIME])
 
     def array_index(node, ctx):
-        from lvkit.codegen.nodes.terminal_roles import laid_out_roles
+        from .._vendor.lvkit.codegen.nodes.terminal_roles import laid_out_roles
         roles = laid_out_roles(node, "aIndx")
         array = roles[0][0][1]
         if array.lv_type.dimensions == 1:
@@ -235,7 +235,7 @@ def graph_rules(saved):
         return _fragment(node, ctx, values, [RUNTIME])
 
     def array_replace(node, ctx):
-        from lvkit.codegen.nodes.terminal_roles import laid_out_roles
+        from .._vendor.lvkit.codegen.nodes.terminal_roles import laid_out_roles
         roles = laid_out_roles(node, "aReplace")
         array = roles[0][0][1]
         if array.lv_type.dimensions != 1:
@@ -359,7 +359,7 @@ def graph_rules(saved):
 
 
 def aggregate_schema(typ):
-    from lvkit.codegen.ast_utils import to_var_name
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
     if typ is None:
         raise ValueError("Missing saved replacement type")
     if typ.kind == "cluster":

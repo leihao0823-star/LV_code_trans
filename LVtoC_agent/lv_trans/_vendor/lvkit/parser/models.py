@@ -1,0 +1,894 @@
+"""Shared dataclasses for parser module."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum, IntEnum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..dotnet_types import DotNetAssembly, DotNetType
+from ..models import (
+    ClusterField,
+    DisableStructureKind,
+    EventFrame,
+    LVType,
+    Tunnel,
+    UnwritableValue,
+)
+from .layout import ClusterGeom
+from .link_table import (
+    DotNetAssemblyRecordFailure,
+    SharedVariableLink,
+    SharedVariableRecordFailure,
+)
+
+if TYPE_CHECKING:
+    from .layout import Layout
+
+
+@dataclass
+class ParsedType:
+    """Type info extracted from XML - clean, no TypeID strings.
+
+    This is the parser's output format for types. It contains everything
+    that can be determined from the single VI's XML, without loading
+    external files.
+
+    The graph layer enriches this to LVType by adding:
+    - values (enum members from vilib_resolver)
+    """
+
+    kind: str  # "primitive", "cluster", "array", "typedef_ref"
+    type_name: str  # "Path", "Cluster", "NumInt32"
+    typedef_path: str | None = None
+    typedef_name: str | None = None  # Qualified: "sysdir.llb:Type.ctl"
+    typedef_file: str | None = None  # The typedef's own file: "Type.ctl"
+    ref_type: str | None = None  # "UDClassInst", "Queue", etc.
+    classname: str | None = None  # "Lib.lvlib:TestCase.lvclass"
+    class_file: str | None = None  # The class's own file: "TestCase.lvclass"
+    fields: list[ClusterField] | None = None  # Recursive cluster fields
+    enum_values: dict | None = None  # {name: EnumValue} from VCTP
+    element_type: ParsedType | None = None  # Array element type (recursive)
+    dimensions: int | None = None  # Array dimension count
+    measure_flavor: str | None = None  # MeasureData flavor (waveform/digital data)
+    user_event_name: str | None = None  # User Event refnum: its data type label
+    dotnet_type: DotNetType | None = None  # .NET node terminal: its .NET type
+    unreadable: str | None = None  # Why the type's descriptor could not be read
+
+
+@dataclass
+class ParsedNode:
+    """A node in the block diagram (SubVI call, primitive, or terminal).
+
+    This is the base class. Subclasses in node_types.py add type-specific fields.
+    """
+
+    uid: str
+    node_type: str  # XML class: "iUse", "prim", "cpdArith", "aBuild", etc.
+    name: str | None = None
+    label: str | None = None  # LabVIEW label (partID 16), see extract_label
+    caption: str | None = None  # LabVIEW caption (partID 82), see extract_caption
+
+
+@dataclass
+class ParsedConstant:
+    """A constant value on the block diagram."""
+
+    uid: str
+    type_desc: str
+    value: str
+    label: str | None = None
+    caption: str | None = None  # LabVIEW caption (partID 82), see extract_caption
+    # Raw printf-style display-format string from the constant's own numeric
+    # label part (e.g. '%.0x' = hex, '%.2f' = 2 decimal digits), verbatim
+    # from the DCO's ddo/partsList/numLabel/format XML element. None when
+    # the constant isn't numeric or carries no explicit format (LabVIEW
+    # default decimal display). Interpreted at render time — the parser
+    # does not decide what it means.
+    display_format: str | None = None
+    # True when a cluster/array constant is drawn COLLAPSED ("View As Icon") —
+    # its DDO ``objFlags`` bit 0x10000000. A collapsed constant shows a compact
+    # icon, NOT its members/elements (LabVIEW cannot shrink a value's natural
+    # height, so a small box is a collapse, never squashed content).
+    collapsed: bool = False
+    # A RING constant's items, from its own ``stdRing`` ddo: the item labels
+    # (``multiLabel`` ``<buf>``) and, when they differ from the ordinals, the
+    # item values (``ringSparseValues``). The VI's type map only knows the
+    # ring's integer representation, so these are where its items live. Empty
+    # for every other constant.
+    ring_labels: list[str] = field(default_factory=list)
+    ring_values: list[int] = field(default_factory=list)
+
+
+@dataclass
+class ParsedWire:
+    """A wire connecting terminals."""
+
+    uid: str
+    from_term: str
+    to_term: str
+
+
+@dataclass
+class ParsedFPTerminal:
+    """A front panel terminal (VI input or output)."""
+
+    uid: str
+    fp_dco_uid: str  # Links to front panel control/indicator
+    name: str | None = None
+    is_indicator: bool = False  # True = output, False = input (control)
+    parsed_type: ParsedType | None = None  # Type info from same VI's XML
+
+
+@dataclass
+class ParsedTerminalInfo:
+    """Detailed info about a terminal for graph-native representation."""
+
+    uid: str
+    parent_uid: str
+    index: int  # Position in parent's termList
+    is_output: bool  # True if output terminal (data flows out)
+    parsed_type: ParsedType | None = None  # Type info from same VI's XML
+    name: str | None = None  # Terminal name (from FP, primitive ref, or SubVI)
+    inverted: bool = False  # DCO objFlags bit 16: "Not" applied to this terminal
+    # The uid of the DCO this terminal's ``<dco>`` element names. Terminals
+    # that name the same DCO are one value (an In Place Element structure's
+    # In/Out Element port and its border node's cluster/array/index terminal).
+    dco_uid: str | None = None
+    # Why the .NET type a .NET node's terminal passes could not be read, when the
+    # VI records a name that does not decode.
+    dotnet_type_unreadable: str | None = None
+
+
+class ParsedWiringRule(IntEnum):
+    """Terminal wiring rule - controls required/recommended/optional status.
+
+    ``IntEnum`` so a member IS its LabVIEW wiring-rule int (0-4): it compares
+    equal to the raw ``Terminal.wiring_rule`` value and serializes as that int,
+    while giving the value set a name, iteration, and value->name lookup.
+    """
+
+    INVALID = 0
+    REQUIRED = 1
+    RECOMMENDED = 2
+    OPTIONAL = 3
+    DYNAMIC_DISPATCH = 4
+
+
+# TunnelMapping moved to graph_types.Tunnel - import from there
+
+
+@dataclass
+class ParsedLoopStructure:
+    """A loop structure (while or for) on the block diagram.
+
+    Contains:
+    - Loop boundary terminals that connect to tunnels
+    - Tunnel mappings linking outer<->inner terminals
+    - Reference to inner diagram containing loop body operations
+    - Stop condition terminal (for while loops)
+    - Stop condition polarity (for while loops)
+    """
+
+    uid: str
+    loop_type: str  # "whileLoop" or "forLoop"
+    boundary_terminal_uids: list[str] = field(default_factory=list)
+    tunnels: list[Tunnel] = field(default_factory=list)
+    inner_diagram_uid: str | None = None
+    inner_node_uids: list[str] = field(default_factory=list)
+    stop_condition_terminal_uid: str | None = None  # While loop stop (lTst)
+    # While loop conditional-terminal polarity. True = Continue-if-True
+    # (loop keeps running while the condition is True; stops when False).
+    # False (default) = Stop-if-True (loop stops when the condition is
+    # True). Derived from loopTestDCO's own <objFlags> bit 16. See
+    # .tmp/task19_findings.md for the data evidence establishing this
+    # polarity: bit 16 SET -> Stop-if-True, bit 16 CLEAR -> Continue-if-True
+    # (the opposite of TERMINAL_DCO_INVERTED's meaning on cpdArith
+    # terminals, where bit 16 set means "invert").
+    stop_condition_inverted: bool = False
+    # For-loop parallelism -- True when the forLoop element has a child
+    # <ParForWorkers uid=.../>. Always False for while loops.
+    parallel: bool = False
+    # <ParForNumStaticWorkers>, hex-parsed (e.g. "08" -> 8); None when absent
+    # or 0 (no static worker count configured).
+    parallel_static_workers: int | None = None
+    # Border-terminal KINDS ("i"/"N"/"cond") the developer HID via LabVIEW's
+    # "Visible Items" (objFlags bit 0x800000 on the terminal's inner sRN term).
+    # Empty when every terminal is shown (the common case). The renderer omits
+    # a hidden terminal's glyph; see loop.py::_hidden_border_terminals.
+    hidden_border_terminals: frozenset[str] = field(default_factory=frozenset)
+    # This loop's own saved background fill, decoded from its inner diagram's
+    # DIRECT-CHILD ``<bgColor>`` (``parser.utils.heap_color``). None when
+    # absent/unparseable (falls back to the theme default fill).
+    bg_color: str | None = None
+
+
+from ..models import CaseFrame, SequenceFrame, SequenceLocal  # noqa: E402
+
+
+@dataclass
+class ParsedDecomposeRecomposeStructure:
+    """An In Place Element Structure on the block diagram.
+
+    Decomposes a cluster/array/DVR into fields at entry, executes inner
+    operations that modify those fields, then recomposes at exit.
+    In Python codegen, this is transparent (no control flow) — just field
+    access and in-place write-back.
+    """
+
+    uid: str
+    tunnels: list[Tunnel] = field(default_factory=list)
+    inner_node_uids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SelectorTable:
+    """A case structure's stored selector-value table from the dataspace DFDS.
+
+    LabVIEW does not store per-frame selector labels in the block-diagram heap;
+    it stores them once, in the default-data space (the main ``*.xml``), as a
+    ``DataFill`` cluster of shape::
+
+        {I32 displayed_frame, I32 range_count,
+         Array[Cluster{I32 start, I32 end, U8, U8, I16 diagram_idx}],
+         Array[String] value_strings,
+         Cluster trailer}
+
+    For a STRING selector ``start``/``end`` index ``value_strings`` (a frame can
+    match several strings); otherwise they are literal numeric/enum values. A
+    frame's index is ``diagram_idx``; the frame that appears in no range is the
+    (implicit) Default. ``displayed_frame`` is the frame LabVIEW last showed.
+    """
+
+    type_id: int
+    displayed_frame: int
+    #: (start, end, diagram_idx) — inclusive value range → frame index
+    ranges: list[tuple[int, int, int]] = field(default_factory=list)
+    #: value strings for a string selector; empty for numeric/enum/boolean
+    strings: list[str] = field(default_factory=list)
+
+    @property
+    def has_strings(self) -> bool:
+        return bool(self.strings)
+
+
+class SelectorKind(str, Enum):
+    """What a case structure's selector terminal carries, as far as framing its
+    values goes."""
+
+    BOOLEAN = "boolean"
+    INTEGER = "integer"
+    STRING = "string"
+    ENUM = "enum"
+    ERROR = "error"
+
+
+@dataclass
+class ParsedCaseStructure:
+    """A case structure on the block diagram."""
+
+    uid: str
+    selector_terminal_uid: str | None = None
+    selector_type: SelectorKind | None = None
+    frames: list[CaseFrame] = field(default_factory=list)
+    tunnels: list[Tunnel] = field(default_factory=list)
+    # VCTP index of the caseSel selector-value type (``typeDesc TypeID(N)``).
+    # Assigned in DCO-enumeration order, so it orders cases consistently with
+    # the dataspace ``DataFill`` TypeID order — used to correlate each case to
+    # its ``SelectorTable``.
+    selector_vctp_index: int | None = None
+    # True when the heap stores the selector values (``SelectRangeArray32``,
+    # LabVIEW 2010+), so ``SelectDefaultCase`` is authoritative. False when they
+    # live only in the dataspace table: the heap then records no default at all.
+    selector_values_in_heap: bool = False
+    # The select node's ``tdOffset`` — a client index into the dataspace type
+    # map (TM80). Adding the TM80 ``IndexShift`` yields the TypeID of THIS case's
+    # ``DataFill`` selector table, so each case maps DIRECTLY to its table (no
+    # positional guess; orphan tables from deleted cases are simply unreferenced).
+    selector_table_offset: int | None = None
+    # Frame LabVIEW last displayed (from the correlated SelectorTable). None if
+    # no table correlated. Consumed by the renderer's faithful initial view.
+    displayed_frame: int | None = None
+    # "Case Insensitive Match" enabled (string selectors). Default matching is
+    # case-sensitive; LabVIEW 2015+ shows an "A=a" badge when this is set.
+    case_insensitive: bool = False
+
+
+@dataclass
+class ParsedDisableStructure:
+    """A Diagram/Conditional Disable structure on the block diagram.
+
+    Serialized as ``class="commentNode"`` in the heap -- the SAME element
+    class name suggested a plain free-text comment might share, but every
+    ``commentNode`` observed in the corpus (152 instances / 112 real VIs)
+    carries subdiagrams; a plain label is a separate element
+    (``class="label"``). See ``parser/nodes/disable.py:is_disable_structure``,
+    which still gates on the actual structural feature (a ``diagramList`` of
+    >=1 ``diag`` children) rather than trusting that invariant blindly.
+
+    Frame-bearing like a case (each ``diag`` child is a frame; exactly one is
+    "active") but has NO selector terminal -- the active frame is fixed at
+    compile/edit time (the heap's ``activeDiag`` index, driven by a
+    conditional-compile symbol for a Conditional Disable Structure, or by the
+    user's Enable/Disable toggle for a plain Diagram Disable Structure), not
+    chosen by a runtime wire value.
+    """
+
+    uid: str
+    frames: list[CaseFrame] = field(default_factory=list)
+    tunnels: list[Tunnel] = field(default_factory=list)
+    # Index into ``frames`` of the enabled/active/accepted subdiagram (heap
+    # ``activeDiag``, hex). Absent in the heap means 0 (zero-valued fields are
+    # dropped); None only when the value was present but unparseable/out of
+    # range. Drives the frame LABELS.
+    active_frame: int | None = None
+    # Frame LabVIEW last displayed (heap ``dIdx``, range-checked) -- the saved
+    # visible frame, which for a Conditional Disable can differ from the
+    # enabled one. None for an out-of-range legacy ``dIdx``. See issue #30.
+    displayed_frame: int | None = None
+    # Which disable-family structure this is (detected from stored fields) --
+    # drives the per-kind render styling.
+    kind: DisableStructureKind = DisableStructureKind.DIAGRAM
+
+
+@dataclass
+class ParsedFlatSequenceStructure:
+    """A flat OR stacked sequence structure on the block diagram."""
+
+    uid: str
+    tunnels: list[Tunnel] = field(default_factory=list)
+    frames: list[SequenceFrame] = field(default_factory=list)
+    # Sequence locals, in heap list order (``seqLocDCOList``).
+    sequence_locals: list[SequenceLocal] = field(default_factory=list)
+    # Frame LabVIEW last displayed (heap ``dIdx``, range-checked). Only a
+    # STACKED sequence stacks its frames, so this is None for a flat sequence
+    # (which shows every frame) and None when ``dIdx`` is an out-of-range
+    # legacy global-diagram ordinal. Consumed by the renderer's initial view.
+    displayed_frame: int | None = None
+    # EXPLICIT flat-vs-stacked discriminator, straight from the XML class
+    # (``sequence.py``'s ``seq_class``: ``"flatSequence"`` -> True, ``"seq"``/
+    # ``"sequence"`` -> False) -- NOT inferred from ``displayed_frame`` (that
+    # field is None for a flat sequence AND for a stacked one with an
+    # out-of-range legacy ``dIdx``, so it is not a clean proxy for this axis).
+    is_flat: bool = True
+
+
+@dataclass
+class ParsedEventStructure:
+    """An Event Structure on the block diagram.
+
+    Structurally close to a case structure — one frame ("diag") per
+    registered event, border tunnels threading data through every frame —
+    but the active frame is chosen at runtime by whichever event fires, not
+    a selector wire. See parser/nodes/event.py.
+    """
+
+    uid: str
+    frames: list[EventFrame] = field(default_factory=list)
+    tunnels: list[Tunnel] = field(default_factory=list)
+    # Frame LabVIEW last displayed (heap ``dIdx``), whose ``event_label``
+    # came from the heap's own precomputed ``selString`` text — the
+    # faithful initial view. None if ``dIdx`` was out of range.
+    displayed_frame: int | None = None
+    # uids of frames' Event FILTER Node (heap class ``eventDataNode``, same as
+    # the Event Data Node — see module docstring), from the eventStruct's own
+    # ``filterNodeList``. The renderer uses this to tell a frame's Filter Node
+    # apart from its Data Node (same heap class, only this list says which is
+    # which) so it draws the Filter Node's accent band on the opposite edge.
+    filter_node_uids: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass
+class ParsedConnectorPaneSlot:
+    """A slot on the connector pane."""
+
+    index: int  # Slot position (0-based)
+    fp_dco_uid: str | None = None  # UID of the connected fPDCO
+    # NB: a slot carries only its position + the fPDCO it connects. Direction,
+    # wiring rule, and type are NOT stored here -- they are read per FP terminal
+    # (is_indicator) and via the separate parse_connector_pane_types path.
+
+
+@dataclass
+class ParsedConnectorPane:
+    """The VI's connector pane - defines its external interface."""
+
+    pattern_id: int  # conId - identifies the connector pane pattern
+    slots: list[ParsedConnectorPaneSlot] = field(default_factory=list)
+
+    def get_connected_uids(self) -> list[str]:
+        """Get UIDs of all controls/indicators connected to the pane."""
+        return [s.fp_dco_uid for s in self.slots if s.fp_dco_uid]
+
+
+@dataclass
+class ParsedTypeDefRef:
+    """A reference to a vilib TypeDef/custom control."""
+
+    type_id: int
+    name: str  # e.g., "System Directory Type.ctl"
+    vilib_path: str  # e.g., "Utility/sysdir.llb"
+
+
+@dataclass
+class ParsedResolvedTypeDefValue:
+    """A resolved typedef enum value with OS paths."""
+
+    name: str
+    description: str
+    windows_path: str | None = None
+    unix_path: str | None = None
+
+
+@dataclass
+class ParsedDefaultValue:
+    """A default value from the DFDS section."""
+
+    type_id: int
+    values: list[Any]  # Parsed values (bool, int, float, str, etc.)
+    structure: str  # "Cluster", "Array", "scalar", etc.
+
+
+def is_symbolic_root(token: str) -> bool:
+    """A LinkSavePathRef's leading ``<name>`` token: a path relative to a
+    LabVIEW installation folder (``<vilib>``, ``<resource>``, …), not to the
+    calling file."""
+    return len(token) > 2 and token.startswith("<") and token.endswith(">")
+
+
+@dataclass
+class ParsedDependencyRef:
+    """A dependency recorded by LabVIEW in a LinkSavePathRef element.
+
+    Spans every file type LabVIEW tracks: .vi, .lvclass, .ctl, .lvlib.
+    """
+
+    name: str  # Leaf filename, e.g., "TestCase.lvclass" or "listTestMethods.vi"
+    path_tokens: list[str]  # Raw path tokens from LinkSavePathRef/String
+    qualified_name: str | None = None  # e.g., "TestCase.lvclass:TestCase_Init.vi"
+
+    def get_relative_path(self) -> str:
+        """Get a display string for the path tokens (display only).
+
+        For vilib/userlib deps, returns the path relative to the library root.
+        For caller-relative deps, returns the raw token join (leading empty
+        strings appear as leading slashes — not a valid file path).
+
+        Use ``resolve_against()`` for actual path resolution.
+        """
+        if self.path_tokens and is_symbolic_root(self.path_tokens[0]):
+            return "/".join(self.path_tokens[1:])
+        return "/".join(self.path_tokens)
+
+    def resolve_against(
+        self,
+        caller_file: Path,
+        vilib_root: Path | None = None,
+        userlib_root: Path | None = None,
+        instrlib_root: Path | None = None,
+    ) -> Path | None:
+        """Resolve LabVIEW's LinkSavePathRef tokens to an absolute path.
+
+        Convention: start at the caller file itself, then each leading
+        empty string pops one level (1 empty -> caller's containing
+        directory, 2 empties -> its parent, etc.). Non-empty tokens are
+        appended as path components. If the first token is a symbolic root
+        (``<vilib>``, ``<userlib>``, ``<instrlib>``, ``<resource>``, …), the
+        configured root for it is the base instead; a symbolic root with no
+        configured root returns None — such a dep lives outside the project and
+        must never be treated as local or joined onto the caller's path.
+        """
+        tokens = self.path_tokens
+        if not tokens:
+            return None
+
+        if tokens[0] == "<vilib>":
+            if vilib_root is None:
+                return None
+            base: Path = vilib_root
+            rest = tokens[1:]
+        elif tokens[0] == "<userlib>":
+            if userlib_root is None:
+                return None
+            base = userlib_root
+            rest = tokens[1:]
+        elif tokens[0] == "<instrlib>":
+            if instrlib_root is None:
+                return None
+            base = instrlib_root
+            rest = tokens[1:]
+        elif is_symbolic_root(tokens[0]):
+            return None
+        else:
+            # Each leading empty = one '..' starting from the caller file
+            empties = 0
+            for tok in tokens:
+                if tok == "":
+                    empties += 1
+                else:
+                    break
+            base = caller_file
+            for _ in range(empties):
+                base = base.parent
+            rest = tokens[empties:]
+
+        if not rest:
+            return None
+        return (base / Path(*rest)).resolve()
+
+
+@dataclass
+class ParsedFPDCOType:
+    """Type info for a front panel DCO (data container object)."""
+
+    uid: str
+    type_desc: str  # e.g., "TypeID(1)"
+
+
+@dataclass
+class ParsedFPDCOTypeMap:
+    """Collection of FP DCO types from an FP XML file."""
+
+    types: list[ParsedFPDCOType] = field(default_factory=list)
+
+    def get_type(self, dco_uid: str) -> str | None:
+        """Get typeDesc for a DCO by UID."""
+        return next(
+            (t.type_desc for t in self.types if t.uid == dco_uid),
+            None,
+        )
+
+
+@dataclass(frozen=True)
+class ParsedFPPart:
+    """A constituent part of a composite front-panel control, with its geometry
+    in the CONTROL'S OWN local coordinate space (the FPHb heap records these; the
+    parser used to discard them). For an array control these carry the real
+    layout the developer built: the index display (``part_id`` 8002), the caption
+    (16), frame cosmetics, and the element type/cell (``part_id`` None, whose
+    ``part_class`` is the element control type, e.g. ``stdNum``). A downstream
+    view sizes the array from these instead of guessing constants.
+
+    ``props`` carries the part's own control PROPERTIES straight from the heap
+    (the scalar-valued children of its ddo) so a view can render the control
+    accurately, not generically — e.g. a numeric element's ``StdNumMin`` /
+    ``StdNumMax`` (data range), ``StdNumInc`` (increment), ``typeDesc``
+    (representation). Empty for parts that carry none."""
+
+    part_id: int | None  # LabVIEW partID; None for the array element's own ddo
+    part_class: str  # e.g. "stdNum", "stdString", "label", "cosm"
+    bounds: tuple[int, int, int, int]  # top, left, bottom, right, control-local
+    props: dict[str, str] = field(default_factory=dict)
+    # The part's OWN sub-parts (its nested `partsList`), each relative to THIS
+    # part's top-left -- e.g. an array's index display is itself a numeric
+    # control whose readout and spinner halves are sub-parts.
+    parts: list[ParsedFPPart] = field(default_factory=list)
+    # The part's own literal colors (``#RRGGBB``), when the heap records one;
+    # None for a default/system color, which the view themes.
+    fg_color: str | None = None
+    bg_color: str | None = None
+
+
+@dataclass
+class ParsedFPControl:
+    """A control or indicator on the front panel."""
+
+    uid: str
+    name: str
+    control_type: str  # stdString, stdNumeric, stdBool, stdPath, stdEnum, etc.
+    bounds: tuple[int, int, int, int]  # top, left, bottom, right
+    is_indicator: bool = False  # True if output, False if input
+    # This control's own resolved LabVIEW type, from the VI's VCTP type map
+    # (`type_mapping.parse_type_map_rich`) -- the SAME per-terminal machinery a
+    # connector-pane terminal's type comes from. Real per-control identity
+    # (a refnum's `ref_type`, an lvVariant's `Any`, ...) that `control_type`/
+    # `parts` alone don't carry; resolved whenever the heap's own `typeDesc`
+    # exists, whether or not this control has a serializable default (a
+    # refnum's own type resolves even though a refnum has no default value).
+    # None for an unresolved control or a VI whose VCTP was unreadable.
+    lv_type: LVType | None = None
+    default_value: str | None = None
+    # Set when ``default_value`` shows an array (itself, or inside a cluster) whose
+    # values were not kept because it is too large.
+    unwritable: UnwritableValue | None = None
+    # The stored bytes of ``default_value``, kept only when ``lv_type`` holds a
+    # class instance: a class's private data is decoded once the class is loaded,
+    # which happens after this parse (see ``graph.core._enrich_type``).
+    default_raw: bytes | None = None
+    # A developer-set CAPTION (partID 82, see extract_caption) -- a display-
+    # only alias, distinct from `name` (the LABEL, partID 16). Most controls
+    # have none: a caption is something a developer sets deliberately, for a
+    # more descriptive/exotic display string while keeping the underlying
+    # label simple (e.g. for wiring/identification). `name` is ALWAYS the
+    # label and is the only thing ever used for cluster-field IDENTITY/
+    # matching (see layout._field_name/vi._parse_cluster_fields) -- caption
+    # is for DISPLAY ONLY, and only when actually set.
+    caption: str | None = None
+    # Which caption text is SHOWN: the label (partID 16) and the caption
+    # (partID 82) are alternatives a developer chooses between -- each has its
+    # own hidden flag (objFlags bit 0x8). Verified on the real corpus: no
+    # control shows both, and every visible caption sits on a control whose
+    # label is hidden. Defaults suit a hand-built control (label shown).
+    label_visible: bool = True
+    caption_visible: bool = False
+    enum_values: list[str] = field(default_factory=list)
+    # A ring's own item values (``ringSparseValues``), parallel to
+    # ``enum_values``, when they differ from the ordinals -- for an `indArr`,
+    # its ring ELEMENT's. Empty for a ring numbered 0, 1, 2, ... and for every
+    # non-ring control.
+    ring_values: list[int] = field(default_factory=list)
+    ddo_uid: str | None = None  # UID of the inner ddo element (for ctlRefConst lookup)
+    children: list[ParsedFPControl] = field(default_factory=list)  # For clusters
+    # Constituent parts with control-local geometry (array index display /
+    # element cell / frame). Empty for simple scalar controls.
+    parts: list[ParsedFPPart] = field(default_factory=list)
+    # This control's REAL field geometry, decoded from the heap's own
+    # front-panel-editor layout (`layout._cluster_field_geoms`) -- present when
+    # `control_type == "stdClust"` (a standalone cluster, or a typedef-wrapped
+    # one -- `.ctl` typedef controls included, see `layout._cluster_shape`), OR
+    # when this is an `indArr` whose ELEMENT is a `stdClust` (the geometry
+    # then describes one visible row's field layout). None for every other
+    # control type, or when the heap carries no decodable `paneHierarchy`.
+    # NOTE the coordinate convention differs from `bounds` above: `bounds` is
+    # `(top, left, bottom, right)` (this module's convention); `ClusterGeom`'s
+    # rects are `(x1, y1, x2, y2)` (the layout module's convention) relative
+    # to this control's own (0, 0) at its NATIVE (`cluster_geom.width`/
+    # `height`) size -- a consumer places/scales it into wherever it actually
+    # draws this control (see `ClusterGeom`'s own docstring for the uniform-
+    # scale contract).
+    cluster_geom: ClusterGeom | None = None
+    # For an `indArr` whose element is a SCALAR/enum (not `stdClust`, which
+    # carries its own value through `children` instead): the display value an
+    # unset/past-end row shows, decoded from a REPRESENTATIVE-ROW default the
+    # heap stores as a `<DefaultData>` sibling of the array's own `<ddo>` --
+    # one raw instance of the ELEMENT type (no array length prefix), distinct
+    # from the array's own combined default (which this control's own
+    # `default_value` already carries, and which is `[]`/empty for an array
+    # saved with zero elements). Verified byte-exact against issue #101's
+    # real `.ctl`: every disabled-row value on its reference screenshot,
+    # numeric and enum-index alike, decodes from here, not from a generic
+    # 0/False/first-enum type default. `None` when the heap carries no such
+    # sibling (e.g. a control whose developer never set a custom element
+    # default -- falls back to the type default, same as before).
+    element_default_value: str | None = None
+    # For an `indArr`: the ELEMENT's own resolved type (see `lv_type` above) --
+    # an array of refnums/variants/etc. needs its element's type, not the
+    # array's own (an ARRAY-kind `LVType`, unhelpful for drawing one element).
+    # None for every non-array control.
+    element_lv_type: LVType | None = None
+    # For an `indArr` saved WITH elements: every element's own decoded value,
+    # in index order -- a display string per scalar/enum element, a dict by
+    # field name per cluster element (`_decode_element`'s structured breakdown,
+    # recursively). Empty for an array saved with zero elements (whose rows
+    # show `element_default_value` instead) and for every non-array control.
+    element_values: list[object] = field(default_factory=list)
+    # A numeric control's own LabVIEW display-format spec (its `numLabel`
+    # part's `<format>`, e.g. `%#_g`, `%.0f`) -- for an `indArr`, its ELEMENT's.
+    # None for every non-numeric control.
+    number_format: str | None = None
+    # For `control_type == "stdSlide"`: its own recorded `StdNumMin`/
+    # `StdNumMax` range, decoded straight from the heap's `<StdNumMin>`/
+    # `<StdNumMax>` element (a leading decimal, LabVIEW's own `-inf`/`inf`
+    # "no bound set" sentinel, or a raw bit pattern -- see `vi._std_num_bound`).
+    # None for every non-slide control. Unlike `lv_type`/`element_lv_type`,
+    # there is no `element_slide_min`/`element_slide_max`: no real corpus
+    # array-of-stdSlide was found, so an indArr's own element range is not
+    # extracted (a future one would render with no thumb, the same as any
+    # other unresolvable range, never a wrong one).
+    slide_min: float | None = None
+    slide_max: float | None = None
+
+
+@dataclass
+class ParsedFrontPanel:
+    """Parsed front panel representation.
+
+    Contains rich control details for UI generation.
+    """
+
+    controls: list[ParsedFPControl]
+    panel_bounds: tuple[int, int, int, int]
+    title: str | None = None
+    # fPDCO uids in LabVIEW's DCO-table order (``dcoIndex``), read from the
+    # FP heap root's ``<ddoList>``. A local variable's ``paramIdx`` indexes
+    # THIS order -- not ``controls``, which follows the heap's z-order walk
+    # and differs once controls were added, moved forward/back or nested.
+    # Empty when the heap carried no ``<ddoList>``.
+    dco_order: list[str] = field(default_factory=list)
+
+    def control_uid_at_param_idx(self, param_idx: int) -> str | None:
+        """The fPDCO uid a local variable's ``paramIdx`` refers to, or None
+        when out of range. Falls back to ``controls`` order only for a heap
+        without a ``<ddoList>``."""
+        order = self.dco_order or [ctrl.uid for ctrl in self.controls]
+        if 0 <= param_idx < len(order):
+            return order[param_idx]
+        return None
+
+
+@dataclass
+class ParsedVIMetadata:
+    """VI-level metadata extracted from XML.
+
+    Contains identity and reference information about the VI.
+    Does NOT contain block diagram content.
+    """
+
+    qualified_name: str | None = None  # e.g., "Library.lvlib:VI.vi"
+    # The VI's OWNERSHIP CHAIN from its own ``<LIBN>`` block (owning .lvlib /
+    # .lvclass, outermost first) — e.g. ``["NI …SDK.lvlib", "Foo.lvclass"]``. The
+    # VI is self-describing, so this is present even for an isolated ``.vi`` (no
+    # class load, no filesystem). Used ONLY to build a DISPLAY-qualified name
+    # (``chain:leaf``); ``qualified_name`` above stays the bare resolution key.
+    owning_libraries: list[str] = field(default_factory=list)
+    source_path: str | None = None  # Path to original .vi file
+    type_map: dict[int, LVType] = field(default_factory=dict)  # TypeID → LVType mapping
+    subvi_qualified_names: list[str] = field(default_factory=list)  # From VIVI entries
+    iuse_to_qualified_name: dict[str, str] = field(
+        default_factory=dict,
+    )  # iUse UID → qualified name
+    # Heap uid of EVERY node that refers to another VI (a subVI call, a global
+    # variable node) -> the VI it refers to, with its recorded path. Read from
+    # the VI's block-diagram link table; ``iuse_to_qualified_name`` is this map's
+    # qualified names.
+    iuse_refs: dict[str, ParsedDependencyRef] = field(default_factory=dict)
+    # Heap uid of every Shared Variable node -> the ``HpVL`` record of the
+    # variable it reads or writes (library, kind, persistent ID), from the same
+    # link table. A node whose variable has no record read here is absent.
+    shared_variable_links: dict[str, SharedVariableLink] = field(default_factory=dict)
+    # Every ``HpVL`` record that could not be decoded. A Shared Variable node
+    # none of the decoded records lists has no library; these say why.
+    shared_variable_failures: list[SharedVariableRecordFailure] = field(
+        default_factory=list
+    )
+    # The .NET assemblies the VI's ``DNVA`` / ``DNDA`` link records name, sorted,
+    # and the records that could not be decoded.
+    dotnet_assemblies: list[DotNetAssembly] = field(default_factory=list)
+    dotnet_assembly_failures: list[DotNetAssemblyRecordFailure] = field(
+        default_factory=list
+    )
+    dependency_refs: list[ParsedDependencyRef] = field(
+        default_factory=list,
+    )  # Dependency path refs from LIvi LinkSavePathRef (all file types)
+    # SubVI callee METHOD NAMES recovered from the ``_LIvi.bin`` VIPI table —
+    # the ONLY record of the dynamic-dispatch (``dynIUse``) methods the diagram
+    # calls (they leave no IUVI in ``_LIbd.bin``). Each entry is a method leaf
+    # (e.g. ``"GET_LayerData.vi"``); its concrete file is resolved against the
+    # owning class's member list at load time (the VIPI's own PTH0 class hint
+    # is unreliable for a cross-class dynamic dispatch, so it is never used).
+    # See ``parse_vipi_from_livi``.
+    subvi_method_names: list[str] = field(default_factory=list)
+    # A leaf-filename -> recorded-path INDEX for every file the VI's link tables
+    # (_LIvi/_LIbd/_LIfp PTH0 records) reference — classes, typedefs, VIs. The
+    # loader consults it to give a type-derived class/typedef dep a recorded path
+    # instead of a name-search (path-driven closure, web == desktop). SEPARATE
+    # from ``dependency_refs`` so it never adds a dep, only supplies a path.
+    link_path_refs: list[ParsedDependencyRef] = field(default_factory=list)
+
+
+@dataclass
+class ParsedFreeLabel:
+    """A free-standing block-diagram comment -- LabVIEW's "Free Label" (the
+    text tool's decoration), a heap ``class="label"`` element sitting
+    directly in a diagram's ``zPlaneList`` with its own ``textRec/text`` and
+    ``bounds``. Distinct from a node's OWNED label/caption (also
+    ``class="label"``, but nested inside that node's ``partsList`` -- see
+    ``extract_label``/``extract_caption``), which this is never confused
+    with (see ``parser/nodes/free_label.py``).
+    """
+
+    uid: str
+    text: str
+    bounds: tuple[int, int, int, int]  # top, left, bottom, right
+    bg_color: str | None = None  # heap "00RRGGBB" hex, e.g. "00FFFFD7"
+    # uid of the small "attachment" (pushpin) zPlaneList element this label
+    # points at, if any -- see extract_free_labels.
+    attach_uid: str | None = None
+
+
+@dataclass
+class ParsedBlockDiagram:
+    """Parsed block diagram representation.
+
+    Contains only block diagram content - metadata is in VIMetadata.
+    """
+
+    nodes: list[ParsedNode]
+    constants: list[ParsedConstant]
+    wires: list[ParsedWire]
+    labels: list[ParsedFreeLabel] = field(default_factory=list)
+    fp_terminals: list[ParsedFPTerminal] = field(default_factory=list)
+    enum_labels: dict[str, list[str]] = field(default_factory=dict)
+    terminal_info: dict[str, ParsedTerminalInfo] = field(default_factory=dict)
+    loops: list[ParsedLoopStructure] = field(default_factory=list)
+    case_structures: list[ParsedCaseStructure] = field(default_factory=list)
+    flat_sequences: list[ParsedFlatSequenceStructure] = field(default_factory=list)
+    decompose_structures: list[ParsedDecomposeRecomposeStructure] = field(
+        default_factory=list,
+    )
+    disable_structures: list[ParsedDisableStructure] = field(default_factory=list)
+    event_structures: list[ParsedEventStructure] = field(default_factory=list)
+    # Maps sRN UID → containing structure UID (for scoped terminal collection)
+    srn_to_structure: dict[str, str] = field(default_factory=dict)
+
+    def get_node(self, uid: str) -> ParsedNode | None:
+        """Get a node by UID."""
+        for node in self.nodes:
+            if node.uid == uid:
+                return node
+        return None
+
+    def get_parent_uid(self, terminal_uid: str) -> str | None:
+        """Get parent node UID for a terminal."""
+        info = self.terminal_info.get(terminal_uid)
+        return info.parent_uid if info else None
+
+    def get_loop(self, uid: str) -> ParsedLoopStructure | None:
+        """Get a loop by UID."""
+        for loop in self.loops:
+            if loop.uid == uid:
+                return loop
+        return None
+
+    def get_tunnel_mapping(self, terminal_uid: str) -> Tunnel | None:
+        """Find tunnel mapping for a terminal (either outer or inner)."""
+        for loop in self.loops:
+            for tunnel in loop.tunnels:
+                if tunnel.outer_terminal_uid == terminal_uid:
+                    return tunnel
+                if tunnel.inner_terminal_uid == terminal_uid:
+                    return tunnel
+        # Also check case structure tunnels
+        for case_struct in self.case_structures:
+            for tunnel in case_struct.tunnels:
+                if tunnel.outer_terminal_uid == terminal_uid:
+                    return tunnel
+                if tunnel.inner_terminal_uid == terminal_uid:
+                    return tunnel
+        # Also check flat sequence tunnels
+        for flat_seq in self.flat_sequences:
+            for tunnel in flat_seq.tunnels:
+                if tunnel.outer_terminal_uid == terminal_uid:
+                    return tunnel
+                if tunnel.inner_terminal_uid == terminal_uid:
+                    return tunnel
+        # Also check IPES tunnels
+        for ds in self.decompose_structures:
+            for tunnel in ds.tunnels:
+                if tunnel.outer_terminal_uid == terminal_uid:
+                    return tunnel
+                if tunnel.inner_terminal_uid == terminal_uid:
+                    return tunnel
+        # Also check event structure tunnels
+        for es in self.event_structures:
+            for tunnel in es.tunnels:
+                if tunnel.outer_terminal_uid == terminal_uid:
+                    return tunnel
+                if tunnel.inner_terminal_uid == terminal_uid:
+                    return tunnel
+        return None
+
+    def get_case_structure(self, uid: str) -> ParsedCaseStructure | None:
+        """Get a case structure by UID."""
+        for case_struct in self.case_structures:
+            if case_struct.uid == uid:
+                return case_struct
+        return None
+
+
+@dataclass
+class ParsedVI:
+    """Complete parsed VI - everything needed for graph/codegen/docs.
+
+    Single return type from parse_vi() containing all VI components.
+    """
+
+    metadata: ParsedVIMetadata
+    block_diagram: ParsedBlockDiagram
+    front_panel: ParsedFrontPanel
+    connector_pane: ParsedConnectorPane | None = None
+    # Block-diagram geometry (node/terminal/wire bounds), populated only when
+    # parse_vi(..., layout=True) — the geometry half of the parse. None for
+    # codegen, which needs no positions and pays nothing. See parser/layout.py.
+    layout: Layout | None = None

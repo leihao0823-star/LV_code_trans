@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lv-trans"
 version = "0.3.0"
-description = "LabVIEW saved VI graph to Python/C conversion (lvkit)"
+description = "LabVIEW saved VI graph to Python/C conversion"
 readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [
@@ -29,8 +29,9 @@ build = [
     "wheel>=0.37",
 ]
 saved-graph-worker = [
-    "lvkit==0.8.12; python_version >= '3.10'",
-    "pylabview==0.1.2; python_version >= '3.10'",
+    "networkx>=3.4,<4; python_version >= '3.10'",
+    "Pillow>=10; python_version >= '3.10'",
+    "pydantic>=2.10,<3; python_version >= '3.10'",
 ]
 # Compose the declared groups rather than maintaining a second version list.
 dev = ["lv-trans[desktop-web,test,build]"]
@@ -47,6 +48,8 @@ include = ["lv_trans*"]
 [tool.setuptools.package-data]
 "lv_trans.codegen" = ["saved_graph_*.h"]
 "lv_trans.saved_graph" = ["LICENSE.lvkit", "NOTICE.lvkit", "*.py"]
+"lv_trans._vendor.lvkit" = ["LICENSE", "NOTICE", "data/*.json", "data/*/*.json", "data/*/*/*.json"]
+"lv_trans._vendor.pylabview" = ["LICENSE"]
 "lv_trans.extraction" = ["schemas/*.json"]
 # Versioned, non-executable guides used by the unique AgentRuntime.
 "lv_trans.agent.resources" = ["*.txt"]

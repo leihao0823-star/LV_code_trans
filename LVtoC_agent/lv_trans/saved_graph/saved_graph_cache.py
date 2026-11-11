@@ -39,7 +39,7 @@ def _publish(workspace, name, content, context=None):
 def _parser_key(provider):
     packages = sorted(provider.dependency_path.glob("*.dist-info"))
     pinned = {p.name: hashlib.sha256((p / "METADATA").read_bytes()).hexdigest()
-              for p in packages if p.name.lower().startswith(("lvkit-", "pylabview-"))}
+              for p in packages if p.name.lower().startswith(("networkx-", "pillow-", "pydantic-", "pydantic_core-"))}
     return _digest({"implementation": _implementation(), "provider": provider.name,
                     "worker": str(provider.python_executable), "dependencies": str(provider.dependency_path),
                     "packages": pinned, "vilib": provider.vilib_root, "external_calls": provider.external_calls})

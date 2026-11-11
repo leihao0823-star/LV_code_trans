@@ -1,0 +1,1071 @@
+{
+  "category": "Cluster, Class, & Variant",
+  "count": 23,
+  "entries": [
+    {
+      "name": "Related Information",
+      "category": "Cluster, Class, & Variant",
+      "description": "",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Unbundle By Name",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/unbundle-by-name.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Returns the cluster elements whose names you specify. Functions © National Instruments 457 You do not have to keep track of the order of the elements within the cluster. This function does not require the number of elements to match the number in the cluster. After you wire a cluster to this function, you can select an individual element from the function. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "input cluster",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "input_cluster",
+          "default_value": null,
+          "description": "input cluster is the cluster whose elements you want to access."
+        },
+        {
+          "name": "element",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "element",
+          "default_value": null,
+          "description": "element 0..m-1 is the element of input cluster called name 0..m-1. You can access only elements with owned labels. To select a named element, click a name terminal and select a name from the shortcut menu."
+        }
+      ]
+    },
+    {
+      "name": "Bundle By Name",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/bundle-by-name.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Replaces one or more cluster elements. This function refers to cluster elements by name instead of by their position in the cluster. After you wire the node to an input cluster, right-click the name terminals to select elements from the shortcut menu. You also can use the Operating tool to click the name terminals and select from a list of cluster elements. The connector pane displays the default data types for this polymorphic function. Functions 458 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "input cluster",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "input_cluster",
+          "default_value": null,
+          "description": "input cluster is the cluster whose elements you want to replace. At least one element of input cluster must have an owned label. You must always wire the input cluster terminal."
+        },
+        {
+          "name": "element",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "element",
+          "default_value": null,
+          "description": "element 0..m-1 are the elements of input cluster you want to replace by name. You only can replace elements with owned labels. Select the correct element 0..m-1 by clicking a name terminal and selecting a name from the shortcut menu."
+        },
+        {
+          "name": "output cluster",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "output_cluster",
+          "default_value": null,
+          "description": "output cluster is the cluster whose value is the resulting cluster."
+        }
+      ]
+    },
+    {
+      "name": "Build Cluster Array",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/build-cluster-array.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Bundles each element input into a cluster and assembles all element clusters into an array of clusters. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "element",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "element",
+          "default_value": null,
+          "description": "element 0..n-1 inputs must be of the same type as the value wired to the topmost element terminal."
+        },
+        {
+          "name": "array of clusters",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array_of_clusters",
+          "default_value": null,
+          "description": "array of clusters is the resulting array. Each cluster contains a single element ."
+        }
+      ]
+    },
+    {
+      "name": "Index & Bundle Cluster Array",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/index-bundle-cluster-array.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Indexes a set of arrays and creates a cluster array in which the ith element contains the ith element of each input array. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array",
+          "default_value": null,
+          "description": "array of x..z can be a 1D array of any type. Array inputs do not all have to be the same type."
+        },
+        {
+          "name": "array of clusters",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array_of_clusters",
+          "default_value": null,
+          "description": "array of cluster is a cluster array containing one element from each input array. The number of elements in the output array equals the number of elements in the shortest input array."
+        }
+      ]
+    },
+    {
+      "name": "Cluster To Array Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/cluster-to-array.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts a cluster of elements of the same data type to a 1D array of elements of the same data type. Functions 464 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "cluster",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cluster",
+          "default_value": null,
+          "description": "The cluster components cannot be arrays."
+        },
+        {
+          "name": "array",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array",
+          "default_value": null,
+          "description": "The elements in array are of the same type as the elements in cluster . The order of the elements in array is the same as the cluster order of the elements."
+        }
+      ]
+    },
+    {
+      "name": "Array To Cluster Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/array-to-cluster.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts a 1D array to a cluster of elements of the same type as the array elements. Double-click the function to open the Cluster Size dialog box and set the number of elements in the cluster. The default is nine. The maximum cluster size for this function is 256. Use this function when you want to display elements of the same type in a front panel cluster indicator but want to manipulate the elements on the block diagram by their index values. Functions © National Instruments 465",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array",
+          "default_value": null,
+          "description": "array is a one-dimensional array of any type."
+        },
+        {
+          "name": "cluster",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cluster",
+          "default_value": null,
+          "description": "Each element in cluster is the same as the corresponding element in array . The cluster order matches the order of the elements in the array ."
+        }
+      ]
+    },
+    {
+      "name": "Call Parent Class Method",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/call-parent-class-method.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Calls the nearest ancestor implementation of a class method. You can use the Call Parent Class Method node only on the block diagram of a member VI that belongs to a Functions 466 ni.com class that inherits member VIs from an ancestor class. The child member VI must be a dynamic dispatching member VI and have the same name as the ancestor member VI. You cannot use this node to invoke methods from ancestor interfaces. The parameters, or input and output terminals, of this node depend on the ances",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "To More Specific Class Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-more-specific-class.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Typecasts a reference, such as a control or a type definition, to a more specific class or interface in the inheritance hierarchy. For example, if Class A inherits from Class B, a variable of type B can hold a value of type A. You can use the function to downcast from type B to type A. If the typecast is invalid, this function returns an error at run time. You can use the To More Specific Class function for casting any class hierarchy in LabVIEW, including VI Server refnums, .NET/ActiveX refnums",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target class",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_class",
+          "default_value": null,
+          "description": "target class is the class or interface to which you want to downcast reference . You can wire a class specifier constant or any wire of the target type to this input."
+        },
+        {
+          "name": "reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "reference",
+          "default_value": null,
+          "description": "reference is the refnum or LabVIEW class or interface to downcast."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "specific class reference",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "specific_class_reference",
+          "default_value": null,
+          "description": "specific class reference is the downcast reference. If the target class is incompatible with the reference , the function returns an error and specific class reference is Not A Refnum ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "To More Generic Class Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-more-generic-class.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Typecasts a reference, such as a control or a type definition, to a more generic class or interface in the inheritance hierarchy. For example, if Class A inherits from Class B, the function upcasts a variable of type A to a variable of type B. You can use the To More Generic Class function for casting any class hierarchy in LabVIEW, including VI Server refnums, .NET/ActiveX refnums, and LabVIEW classes or interfaces.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target class",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_class",
+          "default_value": null,
+          "description": "target class is the class or interface to which you want to upcast reference . You can wire a class specifier constant or any wire of the target type to this input."
+        },
+        {
+          "name": "reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "reference",
+          "default_value": null,
+          "description": "reference is the refnum or LabVIEW class or interface to upcast."
+        },
+        {
+          "name": "generic class reference",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "generic_class_reference",
+          "default_value": null,
+          "description": "generic class reference is the upcasted reference. If an error occurs, generic class reference is Not A Refnum ."
+        }
+      ]
+    },
+    {
+      "name": "Preserve Run-Time Class Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/preserve-run-time-class.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Checks at run time whether object in is of the same class as, or is a child class of, target object. Use this function on the block diagram of a subVI when you want to guarantee that LabVIEW downcasts a LabVIEW class output of the subVI node to the same class type as a LabVIEW class input when the subVI receives a child class of the expected input type. Functions 470 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "target object",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "target_object",
+          "default_value": null,
+          "description": "target object —is the object whose class you want to compare to the class of object in ."
+        },
+        {
+          "name": "object in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "object_in",
+          "default_value": null,
+          "description": "object in —is the object you want LabVIEW to downcast automatically."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. With the following exception, this input provides standard error in functionality. This node runs normally even if an error occurred before this node runs."
+        },
+        {
+          "name": "object out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "object_out",
+          "default_value": null,
+          "description": "object out —is the same as object in . If the target object is incompatible with object in , the function returns an error and the data value of object out is of the same wire type as target object ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get LV Class Default Value",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/lvclass/get-lv-class-default-value-vi.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Returns the class data for the class whose path you wire to the class path input. If the class is not in memory, LabVIEW attempts to load it from disk. If any dependencies are missing, LabVIEW searches for the missing dependencies. If LabVIEW cannot find the dependency, LabVIEW assumes the dependency is missing and does not prompt the user to browse to the needed file. Use this VI to dynamically create class objects, including class objects that are unknown at edit time. Related Information Crea",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "class path",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "class_path",
+          "default_value": null,
+          "description": "class path specifies the path to the LabVIEW class."
+        },
+        {
+          "name": "options",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "options",
+          "default_value": null,
+          "description": "options is a bit set that specifies the behavior of LabVIEW when loading the class into memory. The default is 0x0, which means that when loading the class, LabVIEW searches for missing dependencies but does not prompt the user to browse to missing dependencies."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "object",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "object_",
+          "default_value": null,
+          "description": "object displays the data of the class wired to the class path input."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get LV Class Path",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/lvclass/get-lv-class-path-vi.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Returns the path to the class of the object.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "complete",
+      "python_code": "{class_path} = Path(type({object}).__module__.replace('.', '/') + '.lvclass')",
+      "inline": true,
+      "imports": [
+        "from pathlib import Path"
+      ],
+      "ref_terminals": {
+        "error_out": "passthrough_from:error_in_no_error"
+      },
+      "terminals": [
+        {
+          "name": "object",
+          "index": 11,
+          "direction": "in",
+          "description": "object specifies the object for which you want to retrieve the path to the owning class.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "object"
+        },
+        {
+          "name": "error in (no error)",
+          "index": 8,
+          "direction": "in",
+          "description": "error in describes error conditions that occur before this node runs.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error_in_no_error"
+        },
+        {
+          "name": "class path",
+          "index": 3,
+          "direction": "out",
+          "description": "class path specifies the absolute path to the .lvclass file on disk.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "class_path"
+        },
+        {
+          "name": "error out",
+          "index": 0,
+          "direction": "out",
+          "description": "error out contains error information.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error_out"
+        }
+      ]
+    },
+    {
+      "name": "Get LV Class Default Value By Name",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/lvclass/get-lv-class-default-value-by-name-vi.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Returns the class data for the class whose name you wire to the class name input. If the class is not in memory or is broken, LabVIEW returns an error.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "class name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "class_name",
+          "default_value": null,
+          "description": "class name specifies the name of the class whose data you want to retrieve."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "object",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "object_",
+          "default_value": null,
+          "description": "object returns the data of the class you wire to the class name input."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get LV Class Name",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/lvclass/get-lv-class-name-vi.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Returns the name of the class of the object.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "object",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "object_",
+          "default_value": null,
+          "description": "object specifies the object for which you want to retrieve the name of the owning class."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "class name",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "class_name",
+          "default_value": null,
+          "description": "class name returns the class name of object ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "To Variant Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-variant.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts any LabVIEW data to variant data. You also can use this function to convert ActiveX data to variant data.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "anything",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "anything",
+          "default_value": null,
+          "description": "anything is any LabVIEW data you want to convert. This parameter is polymorphic."
+        },
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the resulting variant data."
+        }
+      ]
+    },
+    {
+      "name": "Variant To Data Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/variant-to-data.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts variant data to a LabVIEW data type so LabVIEW can display or process the data. You also can use this function to convert variant data to ActiveX data.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_",
+          "default_value": null,
+          "description": "type specifies the LabVIEW data type of the data stored in variant . If the data is an integer, you can coerce the data to another numeric representation, such as an extended-precision, floating-point number."
+        },
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the variant data you want to convert to the LabVIEW data type specified in type ."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "data",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data",
+          "default_value": null,
+          "description": "data is the variant changed to the data type specified by type . If variant could not be converted to the data type specified, this data returns the default value for the data type."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Flattened String To Variant Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/flattened-string-to-variant.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts flattened data into variant data. Use the Flatten to String function to produce data string and type string.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type string",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_string",
+          "default_value": null,
+          "description": "type string is an array of numeric integers that identifies the data type of the flattened string if the data type existed in LabVIEW 7.x or earlier."
+        },
+        {
+          "name": "data string",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data_string",
+          "default_value": null,
+          "description": "data string is the flattened data you want to convert to variant data."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the resulting variant data."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Variant To Flattened String Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/variant-to-flattened-string.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Converts variant data into a flattened string and an array of integers that represent the Functions 480 ni.com data type. You cannot flatten ActiveX variant data.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the variant data you want converted to a string of flattened data."
+        },
+        {
+          "name": "type string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_string",
+          "default_value": null,
+          "description": "type string is an array of numeric integers that identifies the data type of the flattened string."
+        },
+        {
+          "name": "data string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data_string",
+          "default_value": null,
+          "description": "data string is the resulting flattened data you converted from variant data."
+        }
+      ]
+    },
+    {
+      "name": "Get Variant Attribute Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/get-variant-attribute.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Retrieves the names and values of all attributes or the value of a single attribute, depending on whether you wire the name parameter. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the variant data for which you want to retrieve an attribute(s) and value(s)."
+        },
+        {
+          "name": "name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "name",
+          "default_value": null,
+          "description": "name is the name of the attribute whose value you want to retrieve. Do not wire this parameter if you want to retrieve all the attributes associated with the specified variant. If you wire name , the names output changes to a Boolean output found , the array output values changes to an output called value of the same type as default value , and the function searches for only the specified attribute."
+        },
+        {
+          "name": "default value (empty variant)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "default_value",
+          "default_value": null,
+          "description": "default value is a value and data type that you specify. If the function does not find the attribute specified in name , it returns the default value . If you wire default value , you must wire name ."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "duplicate variant",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "duplicate_variant",
+          "default_value": null,
+          "description": "duplicate variant is the variant data you input in variant ."
+        },
+        {
+          "name": "names",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "names",
+          "default_value": null,
+          "description": "names returns a 1D array containing the names of all attributes associated with the variant. LabVIEW sorts this array and arranges the array elements in ascending order using the same algorithm as the Sort 1D Array function. If you wire the name parameter, this output changes to a Boolean value found . found returns TRUE if the function finds the attribute that you specify in name ."
+        },
+        {
+          "name": "values",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "values",
+          "default_value": null,
+          "description": "values returns a 1D array containing the values associated with each attribute of the specified variant in variant format. The values in this array appear in the same order as their corresponding names appear in the names output. You must unflatten each attribute value to an appropriate data type. If you wire name , this output changes to a single variant value . If the function does not find the attribute that you specify in name , it returns the value passed to default value ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Variant Attribute Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/set-variant-attribute.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Allows you to change or create an attribute and value for variant data.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the variant data you want to create an attribute and value for or replace a value for."
+        },
+        {
+          "name": "name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "name",
+          "default_value": null,
+          "description": "name is the name of the attribute you want to edit or create. If name matches an attribute, this function replaces the attribute with the value specified. If name does not match an attribute, this function creates a new attribute. If name is an empty string, this function returns error code 1 because an empty string triggers a special behavior in the Delete Variant Attribute function."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value is the value of the attribute. This input is polymorphic, so you can wire any data to it."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "variant out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant_out",
+          "default_value": null,
+          "description": "variant out is the variant data with new attributes."
+        },
+        {
+          "name": "replaced",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "replaced",
+          "default_value": null,
+          "description": "replaced is TRUE if an attribute and value were replaced."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Delete Variant Attribute Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/delete-variant-attribute.html",
+      "category": "Cluster, Class, & Variant",
+      "description": "Deletes an attribute(s) and value(s) in variant data.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "variant",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant",
+          "default_value": null,
+          "description": "variant is the variant data you want to delete an attribute(s) and value(s) in."
+        },
+        {
+          "name": "name (all attributes)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "name",
+          "default_value": null,
+          "description": "name is the name of the attribute you want to delete. If name matches an attribute, this function deletes the attribute and its value. If name is an empty string, this function deletes all the attributes and associated values in the variant data. The default is an empty string."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "variant out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "variant_out",
+          "default_value": null,
+          "description": "variant out is the variant data with the deleted attribute(s)."
+        },
+        {
+          "name": "found",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "found",
+          "default_value": null,
+          "description": "found is TRUE if the function found the attribute specified in name . If name is unwired, found is TRUE if the function located and deleted attributes and FALSE otherwise."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Data Type Parsing",
+      "category": "Cluster, Class, & Variant",
+      "description": "Use the Data Type Parsing VIs to retrieve and compare the data type stored in a variant to other data types. Palette Object Description Get Type Information Retrieves data type information from the data type stored in variant. Get Array Information Retrieves array information from the data type stored in variant. This VI returns an error if variant does not contain an array. Get Cluster Information Retrieves cluster information from the data type stored in variant. This VI returns an error if va",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    }
+  ]
+}

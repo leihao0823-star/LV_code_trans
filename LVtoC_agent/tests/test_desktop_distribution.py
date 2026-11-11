@@ -421,8 +421,15 @@ def test_packaged_worker_sources_exclude_bytecode_and_configuration(tmp_path):
     (package / "worker.py").write_text("value = 7", encoding="utf-8")
     (package / "private.json").write_text("not packaged", encoding="utf-8")
     (package / "worker.pyc").write_bytes(b"not source")
+    vendor = package / "_vendor" / "lvkit"
+    (vendor / "data").mkdir(parents=True)
+    (vendor / "data" / "primitives.json").write_text("{}", encoding="utf-8")
+    (vendor / "LICENSE").write_text("license", encoding="utf-8")
+    (vendor / "private.json").write_text("not packaged", encoding="utf-8")
     output = tmp_path / "build"
     output.mkdir()
     result = module["prepare_worker_sources"](tmp_path, output)
     with zipfile.ZipFile(result) as archive:
-        assert set(archive.namelist()) == {"lv_trans/__init__.py", "lv_trans/worker.py"}
+        assert set(archive.namelist()) == {"lv_trans/__init__.py", "lv_trans/worker.py",
+                                         "lv_trans/_vendor/lvkit/data/primitives.json",
+                                         "lv_trans/_vendor/lvkit/LICENSE"}

@@ -1,0 +1,3211 @@
+{
+  "category": "Numeric",
+  "count": 88,
+  "entries": [
+    {
+      "name": "Add Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/add.html",
+      "category": "Numeric",
+      "description": "Computes the sum of the inputs.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, a fixed-point number, an array or cluster of numbers, an array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "x+y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "xy",
+          "default_value": null,
+          "description": "x+y is the sum of x and y . Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Subtract Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/subtract.html",
+      "category": "Numeric",
+      "description": "Computes the difference of the inputs. If you wire two waveform values or two dynamic data type values to this function, error in and error out terminals appear on the function. Subtracting two time stamp values yields a numeric value (difference in time), and subtracting a numeric value from a time stamp value yields a time stamp. You cannot subtract a time stamp value from a numeric value. The dimensions of two matrices that you want to subtract must be the same. Otherwise, this function retur",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, a fixed-point number, an array or cluster of numbers, an array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "x-y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x_y",
+          "default_value": null,
+          "description": "x-y is the difference between x and y . Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Multiply Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/multiply.html",
+      "category": "Numeric",
+      "description": "Returns the product of the inputs. If you wire two waveform values or two dynamic data type values to this function, error in and error out terminals appear on the function. The connector pane displays the default data types for this polymorphic function. on the output terminal of the function to indicate that you have configured the output data type. Functions 518 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x*y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "xy",
+          "default_value": null,
+          "description": "x*y is the product of x multiplied by y ."
+        }
+      ]
+    },
+    {
+      "name": "Divide Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/divide.html",
+      "category": "Numeric",
+      "description": "Computes the quotient of the inputs.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x/y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "xy",
+          "default_value": null,
+          "description": "x/y is a double-precision, floating-point number if both x and y are integers. In general, the output type is the widest representation of the inputs if the inputs are not integers or if their representations differ. Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Quotient & Remainder Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/quotient-remainder.html",
+      "category": "Numeric",
+      "description": "Computes the integer quotient and the remainder of the inputs. This function rounds floor(x/y) to the nearest integer towards -inf. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x-y*floor(x/y)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x_yfloor",
+          "default_value": null,
+          "description": "x-y*floor(x/y) is the remainder. This corresponds to the modulo function of text-based programming languages. When y is 1, the remainder is the fractional part of x ."
+        },
+        {
+          "name": "floor(x/y)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "floor",
+          "default_value": null,
+          "description": "floor(x/y) is the integer quotient. If either input is a floating-point number, the quotient is a floating-point number with an integer value. When y is 1, the quotient is the integer part of x ."
+        }
+      ]
+    },
+    {
+      "name": "To Extended Precision Float Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-extended-precision-float.html",
+      "category": "Numeric",
+      "description": "Converts a number to an extended-precision, floating-point number. The connector pane displays the default data types for this polymorphic function. Functions © National Instruments 525",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "extended precision float",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "extended_precision_float",
+          "default_value": null,
+          "description": "extended precision float is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Double Precision Float Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-double-precision-float.html",
+      "category": "Numeric",
+      "description": "Converts a number to a double-precision, floating-point number. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "double precision float",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "double_precision_float",
+          "default_value": null,
+          "description": "double precision float is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Single Precision Float Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-single-precision-float.html",
+      "category": "Numeric",
+      "description": "Converts a number to a single-precision, floating-point number. The connector pane displays the default data types for this polymorphic function. Functions 526 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "single precision float",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "single_precision_float",
+          "default_value": null,
+          "description": "single precision float is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Fixed-Point Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-fixed-point.html",
+      "category": "Numeric",
+      "description": "Converts any non-complex number to fixed-point representation. If you do not wire a value to the fixed-point type input or configure the output settings of this function, the data type of the fixed-point output adapts to the data you wire to the number input. For example, if you wire an 8-bit unsigned integer to the number input, LabVIEW returns an 8-bit unsigned fixed-point number with 8 integer bits. This function saturates the number by default if overflow occurs.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "fixed-point type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fixed_point_type",
+          "default_value": null,
+          "description": "fixed-point type is the fixed-point data type to which you want to convert the integer data. You can configure the fixed-point data type in the Data Type page of the Properties dialog box. LabVIEW ignores any data in the constant or control that you wire to fixed-point type . You also can leave this input unwired and configure the output data type in the Output Configuration page of the Properties dialog box."
+        },
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be any non-complex number."
+        },
+        {
+          "name": "fixed-point",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fixed_point",
+          "default_value": null,
+          "description": "fixed-point is the input data scaled to the requested fixed-point data type."
+        }
+      ]
+    },
+    {
+      "name": "To Quad Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-quad-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 64-bit integer in the range -(2^63) to (2^63)-1. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "64bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_64bit_integer",
+          "default_value": null,
+          "description": "64bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Long Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-long-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 32-bit integer in the range -(2^ 31) to (2^ 31)-1. This function rounds all floating-point and fixed-point numeric values to the nearest integer. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "32bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_32bit_integer",
+          "default_value": null,
+          "description": "32bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Word Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-word-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 16-bit integer in the range -32,768 to 32,767. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "16bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_16bit_integer",
+          "default_value": null,
+          "description": "16bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Byte Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-byte-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to an 8-bit integer in the range -128 to 127. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "8bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_8bit_integer",
+          "default_value": null,
+          "description": "8bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Unsigned Long Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-unsigned-long-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 32-bit unsigned integer in the range 0 to (2^32)-1. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "unsigned 32bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_32bit_integer",
+          "default_value": null,
+          "description": "unsigned 32bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Unsigned Quad Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-unsigned-quad-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 64-bit unsigned integer in the range 0 to (2^64)-1. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, a time stamp, and so on."
+        },
+        {
+          "name": "unsigned 64bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_64bit_integer",
+          "default_value": null,
+          "description": "unsigned 64bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Unsigned Word Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-unsigned-word-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to a 16-bit unsigned integer in the range 0 to 65,535. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "unsigned 16bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_16bit_integer",
+          "default_value": null,
+          "description": "unsigned 16bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Extended Precision Complex Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-extended-precision-complex.html",
+      "category": "Numeric",
+      "description": "Converts a number to an extended-precision, complex number. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "extended precision complex",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "extended_precision_complex",
+          "default_value": null,
+          "description": "extended precision complex is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Unsigned Byte Integer Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-unsigned-byte-integer.html",
+      "category": "Numeric",
+      "description": "Converts a number to an 8-bit unsigned integer in the range 0 to 255. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "unsigned 8bit integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_8bit_integer",
+          "default_value": null,
+          "description": "unsigned 8bit integer is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Double Precision Complex Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-double-precision-complex.html",
+      "category": "Numeric",
+      "description": "Converts a number to a double-precision, complex number. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "double precision complex",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "double_precision_complex",
+          "default_value": null,
+          "description": "double precision complex is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "To Single Precision Complex Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-single-precision-complex.html",
+      "category": "Numeric",
+      "description": "Converts a number to a single-precision, complex number. The connector pane displays the default data types for this polymorphic function. Functions 534 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "single precision complex",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "single_precision_complex",
+          "default_value": null,
+          "description": "single precision complex is of the same data type structure as number ."
+        }
+      ]
+    },
+    {
+      "name": "Coerce To Type Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/coerce-to-type.html",
+      "category": "Numeric",
+      "description": "Converts the input data to a compatible data type while preserving the data value. Unlike the Type Cast function, this function does not reinterpret the input data. Use this function in the following cases: • To eliminate a coercion dot • To convert data without a type definition to a compatible type definition or vice versa • To rename data on the wire, such as a user event refnum",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_",
+          "default_value": null,
+          "description": "type specifies the data type to which you want to convert the input data x . To set the data type to which you want to convert the input data, wire a constant or control of the desired data type to type . LabVIEW ignores any data in the constant or control wired to type ."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x specifies the data you want to convert. This input accepts any data type."
+        },
+        {
+          "name": "coerced x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "coerced_x",
+          "default_value": null,
+          "description": "coerced x returns the value of the input data x after the conversion."
+        }
+      ]
+    },
+    {
+      "name": "Number To Boolean Array Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/number-to-boolean-array.html",
+      "category": "Numeric",
+      "description": "Converts an integer or fixed-point number to a Boolean array. If you wire an integer to number, Boolean array returns an array of 8, 16, 32, or 64 elements, depending on the number of bits in the integer. If you wire a fixed-point number to number, the size of the array that Boolean array returns equals the word length of the fixed-point number. The 0th element of the array corresponds to the least significant bit of the two's complement representation of the integer.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a number."
+        },
+        {
+          "name": "Boolean array",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "boolean_array",
+          "default_value": null,
+          "description": "Boolean array can have 8, 16, 32, or 64 elements if number is an integer. If number is a fixed-point number, Boolean array can have between 1 and 64 elements."
+        }
+      ]
+    },
+    {
+      "name": "Boolean Array To Number Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/boolean-array-to-number.html",
+      "category": "Numeric",
+      "description": "Converts a Boolean array to an integer or a fixed-point number by interpreting the array as the binary representation of the number. The first element of the array corresponds to the least significant bit in the number.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Boolean array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "boolean_array",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "number",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number is an integer or a fixed-point number. You can change the numeric representation of number on the Output Configuration page of the Properties dialog box. Right-click the function and select Properties to display the Properties dialog box."
+        }
+      ]
+    },
+    {
+      "name": "Boolean To (0,1) Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/boolean-to-0-1.html",
+      "category": "Numeric",
+      "description": "Converts a Boolean FALSE or TRUE value to a 16-bit integer with a value of 0 or 1, respectively.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Boolean",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "boolean",
+          "default_value": null,
+          "description": "Boolean can be a scalar, an array, a cluster of Boolean values, an array of clusters of Boolean values, and so on. If Boolean is an error cluster, only the status parameter of the error cluster passes to the input terminal."
+        },
+        {
+          "name": "0, 1",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_0_1",
+          "default_value": null,
+          "description": "0, 1 is 0 if Boolean is FALSE and 1 if Boolean is TRUE."
+        }
+      ]
+    },
+    {
+      "name": "To Time Stamp Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/to-time-stamp.html",
+      "category": "Numeric",
+      "description": "Converts a number to a timestamp. Functions 538 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on, that represents the amount of seconds from the epoch time of 12 a.m., January 1, 1904 [01-01-1904 00:00:00]."
+        },
+        {
+          "name": "time stamp",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "time_stamp",
+          "default_value": null,
+          "description": "time stamp is a time-zone-independent number of seconds that have elapsed since 12:00 a.m., Friday, January 1, 1904, Universal Time [01-01-1904 00:00:00]."
+        }
+      ]
+    },
+    {
+      "name": "Byte Array To String Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/byte-array-to-string.html",
+      "category": "Numeric",
+      "description": "Converts an array of unsigned bytes representing ASCII characters into a string. Functions © National Instruments 539",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "unsigned byte array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_byte_array",
+          "default_value": null,
+          "description": "unsigned byte array is the array of ASCII values you want to convert."
+        },
+        {
+          "name": "string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "string",
+          "default_value": null,
+          "description": "string is the result of interpreting each array element as an ASCII value and forming a string out of the corresponding characters. Refer to ASCII Codes for the numbers that correspond to each character."
+        }
+      ]
+    },
+    {
+      "name": "String To Byte Array Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/string-to-byte-array.html",
+      "category": "Numeric",
+      "description": "Converts a string into an array of unsigned bytes. Each byte in the array has the ASCII value of the corresponding character in the string.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "string",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "string",
+          "default_value": null,
+          "description": "string is the input string the function converts."
+        },
+        {
+          "name": "unsigned byte array",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unsigned_byte_array",
+          "default_value": null,
+          "description": "unsigned byte array is the output array. The first byte in the array has the ASCII value of the first character in string , the second byte has the second value, and so on."
+        }
+      ]
+    },
+    {
+      "name": "Convert Unit",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/convert-unit.html",
+      "category": "Numeric",
+      "description": "Converts a physical number (a number that has a unit) to a pure number (a number with no units) or a pure number to a physical number. Right-click the function and select Build Unit String from the shortcut menu to build and edit a string of units.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Cast Unit Bases Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/cast-unit-bases.html",
+      "category": "Numeric",
+      "description": "Changes the base units associated with the input to the base units associated with unit and returns the results at the output terminal. Functions © National Instruments 541",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "unit (none)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "unit",
+          "default_value": null,
+          "description": "unit associates input with output results. The default is none , which does not associate any units."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x is a floating-point number with or without a unit."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x returns the same data type and structure as x ."
+        }
+      ]
+    },
+    {
+      "name": "Color to RGB",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/colorconv-llb/color-to-rgb-vi.html",
+      "category": "Numeric",
+      "description": "Resolves any color input, including system colors, into its respective red, green, and blue components. To perform a task such as color arithmetic with symbolic colors, you must convert the colors to their red, green, and blue components. Caution Use this function with extreme caution. Because this function works with bases, you must understand the conversion from an arbitrary unit to its bases before you can effectively use this function. This function can change base units, such as changing me",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Color",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "color",
+          "default_value": null,
+          "description": "Color is the color that you want to convert to its respective red, green, and blue components."
+        },
+        {
+          "name": "Resolved Color",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "resolved_color",
+          "default_value": null,
+          "description": "resolved color is the resolved color in RGB format."
+        },
+        {
+          "name": "R",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r",
+          "default_value": null,
+          "description": "R is the red component of the RGB value, 0 to 255."
+        },
+        {
+          "name": "G",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "g",
+          "default_value": null,
+          "description": "G is the green component of the RGB value, 0 to 255."
+        },
+        {
+          "name": "B",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "b",
+          "default_value": null,
+          "description": "B is the blue component of the RGB value, 0 to 255."
+        }
+      ]
+    },
+    {
+      "name": "Enum to Array of Enums",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/enum-to-array-of-enums-vim.html",
+      "category": "Numeric",
+      "description": "Creates an array of enums with the same number of elements as values in the enum.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "enum",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enum",
+          "default_value": null,
+          "description": "enum specifies the input enum."
+        },
+        {
+          "name": "array of enums",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array_of_enums",
+          "default_value": null,
+          "description": "array of enums returns an array containing each enum value in order."
+        }
+      ]
+    },
+    {
+      "name": "Increment Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/increment.html",
+      "category": "Numeric",
+      "description": "Adds 1 to the input value. The connector pane displays the default data types for this polymorphic function. Functions 544 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "x+1",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x1",
+          "default_value": null,
+          "description": "x+1 is the result of x +1. If the input is a time stamp value, this function increments the time by one second. If the input is an enumerated type value, this function increments the last enumerated value to the first. Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Decrement Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/decrement.html",
+      "category": "Numeric",
+      "description": "Subtracts 1 from the input value. The connector pane displays the default data types for this polymorphic function. Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate ",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "x-1",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x_1",
+          "default_value": null,
+          "description": "x-1 is the result of x -1. If the input is a time stamp value, this function decrements the time by one second. If the input is an enumerated type value, this function decrements the first enumerated value to the last. Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Add Array Elements Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/add-array-elements.html",
+      "category": "Numeric",
+      "description": "Returns the sum of all the elements in numeric array. Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type. Functions 546 n",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "numeric array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "numeric_array",
+          "default_value": null,
+          "description": "numeric array can have any number of dimensions."
+        },
+        {
+          "name": "sum",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "sum_",
+          "default_value": null,
+          "description": "sum is of the same data type and structure as the elements in numeric array ."
+        }
+      ]
+    },
+    {
+      "name": "Multiply Array Elements Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/multiply-array-elements.html",
+      "category": "Numeric",
+      "description": "Returns the product of all the elements in numeric array. If numeric array is an empty array, the function returns a value of 1. If numeric array contains only one element, the function returns that element. The connector pane displays the default data types for this polymorphic function. Note You cannot use this function with fixed-point numbers. If you wire fixed-point numbers to this function, the VI appears with a broken Run button. Functions © National Instruments 547",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "numeric array",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "numeric_array",
+          "default_value": null,
+          "description": "numeric array can have any number of dimensions."
+        },
+        {
+          "name": "product",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "product",
+          "default_value": null,
+          "description": "product is of the same data type and structure as the elements in numeric array ."
+        }
+      ]
+    },
+    {
+      "name": "Compound Arithmetic",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/compound-arithmetic.html",
+      "category": "Numeric",
+      "description": "Performs arithmetic on one or more numeric, array, cluster, or Boolean inputs. To select the operation (Add, Multiply, AND, OR, or XOR), right-click the function and select Change Mode from the shortcut menu. When you select this function from the Numeric palette, the default mode is Add. When you select this function from the Boolean palette, the default mode is OR. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value 0..n-1 can be a number or Boolean value, an array of numbers or Boolean values, a cluster, array of clusters, and so on. You can wire a waveform to only one value input. If an input is a waveform, you can have an unlimited number of scalar inputs of varying sizes. If value is an error cluster, only the status parameter of the error cluster passes to the input terminal."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": ""
+        },
+        {
+          "name": "result",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "result",
+          "default_value": null,
+          "description": "result returns the result of the selected operation applied to the value 0..n-1 . For AND, OR, or XOR, result returns the bitwise operations on numeric inputs and logical operations on Boolean inputs."
+        }
+      ]
+    },
+    {
+      "name": "Data Manipulation",
+      "category": "Numeric",
+      "description": "Use the Data Manipulation functions to modify the data types used in LabVIEW. Note You cannot use this function with fixed-point numbers. If you wire fixed-point numbers to this function, the VI appears with a broken Run button. Functions © National Instruments 549 Palette Object Description Type Cast Function Casts x to the data type, type, by flattening it and unflattening it using the new data type. If the function must reinterpret data instead of transforming it, LabVIEW uses a temporary buf",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "type",
+          "description": "type is the data type to which you want to convert the data. Wire any constant or control to type to set the data type to which you want to convert the data. LabVIEW ignores any data in the constant or control you wire to type.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "type"
+        }
+      ]
+    },
+    {
+      "name": "Type Cast Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/type-cast.html",
+      "category": "Numeric",
+      "description": "Casts x to the data type, type, by flattening it and unflattening it using the new data type. If the function must reinterpret data instead of transforming it, LabVIEW uses a temporary buffer. This function has the risk of reinterpreting data. To preserve the data value while converting the data, use the Coerce To Type function instead.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_",
+          "default_value": null,
+          "description": "type is the data type to which you want to convert the data. Wire any constant or control to type to set the data type to which you want to convert the data. LabVIEW ignores any data in the constant or control you wire to type ."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x specifies the data you want to convert. This input accepts any data type."
+        },
+        {
+          "name": "*(type *) &x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type__x",
+          "default_value": null,
+          "description": "*(type *) &x is the value provided in x and converted to the same data type as type ."
+        }
+      ]
+    },
+    {
+      "name": "Flatten To String Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/flatten-to-string.html",
+      "category": "Numeric",
+      "description": "Converts the anything input to a flattened data string of binary values. You also can use this function to convert the byte order, or endian format, of the data in the flattened data string.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "anything",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "anything",
+          "default_value": null,
+          "description": "anything contains the data you want to convert to a UTF-8 JSON string. This input accepts arrays and clusters of Booleans, floating-point numbers, and strings. anything can also accept an array of clusters, or a cluster of arrays, of these data types. This input does not support other data types, such as enums, refnums, file paths, and fixed-point numbers. Cluster elements may be named or unnamed, but not a combination of both. If cluster elements are named, then each name must be unique to that cluster. If you wire an unsupported data type, LabVIEW breaks the VI."
+        },
+        {
+          "name": "prepend array or string size? (T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "prepend_array_or_string_size",
+          "default_value": null,
+          "description": "prepend array or string size? specifies whether LabVIEW includes data size information at the beginning of data string when anything is an array or string. If prepend array or string size? is FALSE, LabVIEW does not include the size information. The default is TRUE. The string created by the Flatten To String function is a LabVIEW string. If prepend array or string size? is TRUE, the LabVIEW string has a 4-byte (I32) number at the beginning of the string that tells how long the string is. This enables a LabVIEW string to include NULL characters [ASCII character zero (0)]. If you pass a LabVIEW string to external code and use it as a C string, NULL characters embedded in the string may cause problems, since C strings are interpreted as terminating at the first NULL character. prepend array or string size? only controls the top-level data size information. Arrays and strings in hierarchical data types such as clusters always include size information."
+        },
+        {
+          "name": "byte order (0:big-endian, network order)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "byte_order",
+          "default_value": null,
+          "description": "byte order sets the endian format of the data in the resulting flattened string. Byte order, or endian form, indicates whether integers are represented in memory from most significant byte to least significant byte or vice versa. 0 big-endian, network order (default)—The most significant byte occupies the lowest memory address. 1 native, host order —Uses the byte-ordering format of the host computer. 2 little-endian —The least significant byte occupies the lowest memory address."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "data string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data_string",
+          "default_value": null,
+          "description": "data string is the flattened data generated by the function. data string might contain header information before each non-scalar component describing its size. Such a string can be stored in a file or sent over a network. If you send the string over a network, the receiver must be able to interpret it. Usually, LabVIEW stores data as noncontiguous, indirectly referenced pieces. This function copies the data in LabVIEW form into a contiguous buffer data string . Use the Unflatten From String function to convert a data string back to any data type."
+        },
+        {
+          "name": "type string (7.x only)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_string",
+          "default_value": null,
+          "description": "type string (7.x only) is visible only if the terminal is already wired from a previous version of LabVIEW or if you right-click the function and select Convert 7.x Data from the shortcut menu. type string (7.x only) is an encoded binary description of data string . type string (7.x only) is not the same as the type input in the Unflatten From String function. If type string (7.x only) cannot represent the data type wired to anything , this function returns an error."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Unflatten From String Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/unflatten-from-string.html",
+      "category": "Numeric",
+      "description": "Converts binary string to the type wired to type. binary string should contain flattened data of the type wired to type. You also can use this function to specify the byte order, or endian format, of the data in the binary string.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_",
+          "default_value": null,
+          "description": "type is a normally constructed LabVIEW type. type is not the type string output in the Flatten To String function."
+        },
+        {
+          "name": "binary string",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "binary_string",
+          "default_value": null,
+          "description": "binary string is a flattened string that is typically generated by the Flatten To String function. If data includes array or string size? is TRUE, binary string contains header information describing its size."
+        },
+        {
+          "name": "data includes array or string size? (T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data_includes_array_or_string_size",
+          "default_value": null,
+          "description": "data includes array or string size? indicates whether LabVIEW reads data size information from the beginning of an incoming array or string. If data includes array or string size? is TRUE, LabVIEW reads the size information from the beginning of binary string . If data includes array or string size? is FALSE, LabVIEW detects the size information from the memory size of binary string . The default is TRUE. data includes array or string size? only accesses the top-level data size information. Arrays and strings in hierarchical data types such as clusters always include size information."
+        },
+        {
+          "name": "byte order (0:big-endian, network order)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "byte_order",
+          "default_value": null,
+          "description": "byte order indicates the endian format of the data in the incoming flattened string. Byte order, or endian form, indicates whether integers are represented in memory from most-significant byte to least-significant byte or vice versa. 0 big-endian, network order (default)—The most-significant byte occupies the lowest memory address. 1 native, host order —Uses the byte-ordering format of the host computer. 2 little-endian —The least-significant byte occupies the lowest memory address."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "rest of the binary string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "rest_of_the_binary_string",
+          "default_value": null,
+          "description": "rest of the binary string contains any leftover bytes that this function did not convert. This function does not convert all the bytes if the size of binary string is not a multiple of the size of type ."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value returns binary string as unflattened data of the same data type and structure as type ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Mantissa & Exponent Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/mantissa-exponent.html",
+      "category": "Numeric",
+      "description": "Returns the mantissa and exponent of the input numeric value such that number = mantissa * 2^exponent. If number is 0, both mantissa and exponent are 0. Otherwise, the absolute value of mantissa is greater than or equal to 1 and less than 2, and the value of exponent is an integer. The connector pane displays the default data types for this polymorphic function. Functions 558 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be any decimal representation."
+        },
+        {
+          "name": "mantissa",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "mantissa",
+          "default_value": null,
+          "description": "mantissa has the same decimal representation as number ."
+        },
+        {
+          "name": "exponent",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "exponent",
+          "default_value": null,
+          "description": "exponent has the same decimal representation as number ."
+        }
+      ]
+    },
+    {
+      "name": "Rotate Left With Carry Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/rotate-left-with-carry.html",
+      "category": "Numeric",
+      "description": "Rotates each bit in the input value one bit to the left (from least significant to most significant bit), inserts carry in the low-order bit, and returns the most significant bit. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "carry",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "carry",
+          "default_value": null,
+          "description": "carry is the new low-order bit of value."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value must be an integer. It cannot be an array or a cluster."
+        },
+        {
+          "name": "msb carry out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "msb_carry_out",
+          "default_value": null,
+          "description": "msb carry out is the former high-order bit of value ."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value is the new value. The data type of the output value is determined by the data type of the input value ."
+        }
+      ]
+    },
+    {
+      "name": "Logical Shift Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/logical-shift.html",
+      "category": "Numeric",
+      "description": "Shifts x the number of bits specified by y. The connector pane displays the default data types for this polymorphic function. Functions 560 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be any numeric representation. If y is greater than 0, the function shifts x left y bits (from least significant to most significant bit) and inserts zeros in the low-order bits. If y is less than 0, the function shifts x right y bits in the positive direction (from most significant to least significant bit) and inserts zeros in the high-order bits."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be any integer representation. If x is an 8-, 16-, 32-, or 64-bit integer and y is greater than 8, 16, or 32, or 64 or is less than –8, –16, –32, or –64, respectively, the output value is all zeros."
+        },
+        {
+          "name": "x << y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x__y",
+          "default_value": null,
+          "description": "x << y is the result of the shift and has the same numeric representation as x ."
+        }
+      ]
+    },
+    {
+      "name": "Rotate Right With Carry Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/rotate-right-with-carry.html",
+      "category": "Numeric",
+      "description": "Rotates each bit in value one bit to the right (from most significant to least significant), inserts carry in the high-order bit, and returns the least significant bit. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "carry",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "carry",
+          "default_value": null,
+          "description": "carry is the new high-order bit of value."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value must be an integer. It cannot be an array or a cluster."
+        },
+        {
+          "name": "lsb carry out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lsb_carry_out",
+          "default_value": null,
+          "description": "lsb carry out is the former low-order bit of value ."
+        },
+        {
+          "name": "value",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value",
+          "default_value": null,
+          "description": "value is the new value. The data type of the output value is determined by the data type of the input value ."
+        }
+      ]
+    },
+    {
+      "name": "Rotate Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/rotate.html",
+      "category": "Numeric",
+      "description": "Rotates x the number of bits specified by y. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y specifies the number of bits in x that the function rotates. If y is greater than 0, the function shifts the first y bits at the left end of x to the right end. If y is less than 0, the function shifts the first y bits at the right end of x to the left end."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "If x is an 8-, 16-, 32-, or 64-bit integer, then for any value of y , y ± 8, y ± 16, y ± 32, or y ± 64 yields the same output value, respectively, as y . For example, if x is an 8-bit integer, y = 1 and y = 9 yield the same result."
+        },
+        {
+          "name": "x rotated left by y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x_rotated_left_by_y",
+          "default_value": null,
+          "description": "x rotated left by y is the result of the rotation. The data type of x rotated left by y is determined by the data type of the x input."
+        }
+      ]
+    },
+    {
+      "name": "Split Number Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/split-number.html",
+      "category": "Numeric",
+      "description": "Breaks a number into its component bytes or words.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be an 8-, 16-, 32-, or 64-bit integer, or an array or cluster of those representations."
+        },
+        {
+          "name": "hi(x)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "hi",
+          "default_value": null,
+          "description": "hi(x) and lo(x) are integers that are half the width of x . hi(x) and lo(x) are 8-bit, 16-bit, or 32-bit unsigned integers, respectively, or an array or cluster of those representations. hi(x) is the numerically high-order byte and lo(x) is the numerically low-order byte, regardless of the endianness of the operating system."
+        },
+        {
+          "name": "lo(x)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lo",
+          "default_value": null,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "Join Numbers Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/join-numbers.html",
+      "category": "Numeric",
+      "description": "Creates a number from the component bytes or words. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "hi",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "hi",
+          "default_value": null,
+          "description": "hi can be an 8-, 16-, or 32-bit number or an array or cluster of that representation."
+        },
+        {
+          "name": "lo",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lo",
+          "default_value": null,
+          "description": "lo can be an 8-, 16-, or 32-bit number or an array or cluster of that representation."
+        },
+        {
+          "name": "(hi.lo)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "hilo",
+          "default_value": null,
+          "description": "(hi.lo) is an integer twice the width of hi and lo . (hi.lo) is a 16-, 32-, or 64-bit unsigned integer or an array or cluster of those representations. If hi and lo are of different widths, (hi.lo) is twice the width of the widest number."
+        }
+      ]
+    },
+    {
+      "name": "Swap Bytes Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/swap-bytes.html",
+      "category": "Numeric",
+      "description": "Swaps the high-order 8 bits and the low-order 8 bits for every word in data. Functions © National Instruments 563 If you want to byte-swap floating-point or fixed-point numbers, use the Type Cast function to cast the value to a 1D array of bytes by wiring an array of numeric controls to the type input and the floating-point or fixed-point numbers to the x input. Then use the Reverse 1D Array function to convert the array to a floating-point number with the elements reversed. The connector pane d",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "data",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data",
+          "default_value": null,
+          "description": "data is an integer, an array of integers, or a cluster containing integers that you want to byte swap. If data is a cluster that contains integers, this function swaps only the integer elements of the cluster. Neither refnums or variants are valid inputs. Both will break the input wire."
+        },
+        {
+          "name": "byte swapped",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "byte_swapped",
+          "default_value": null,
+          "description": "byte swapped is of the same data type and structure as data ."
+        }
+      ]
+    },
+    {
+      "name": "Swap Words Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/swap-words.html",
+      "category": "Numeric",
+      "description": "Swaps the high-order 16 bits and the low-order 16 bits for every long integer in data. For example, if the input in hexadecimal format is 1234567890ABCDEF, this function swaps 1234 with 5678 and 90AB with CDEF, returning 56781234CDEF90AB. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "data",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "data",
+          "default_value": null,
+          "description": "data is an integer, an array of integers, or a cluster containing integers that you want to word swap. In the case of a cluster that contains integers, this function swaps only the integer elements of the cluster. If you want to byte-swap floating-point or fixed-point numbers, use the Type Cast function to cast the value to a 1D array of bytes. Then use the Reverse 1D Array function and type cast it back to a floating-point or fixed-point number. Neither refnums or variants are valid inputs. Both will break the input wire."
+        },
+        {
+          "name": "word swapped",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "word_swapped",
+          "default_value": null,
+          "description": "word swapped is of the same data type and structure as data ."
+        }
+      ]
+    },
+    {
+      "name": "Byte Array Checksum",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/security/message-digest/api/byte-array-checksum-vi.html",
+      "category": "Numeric",
+      "description": "Computes the message digest on a byte array. You must manually select the polymorphic instance you want to use. • SHA-256 Byte Array Checksum VI • SHA-224 Byte Array Checksum VI • SHA-384 Byte Array Checksum VI • SHA-512 Byte Array Checksum VI • SHA-512-256 Byte Array Checksum VI • SHA-512-224 Byte Array Checksum VI • SHA3-224 Byte Array Checksum VI • SHA3-256 Byte Array Checksum VI • SHA3-384 Byte Array Checksum VI • SHA3-512 Byte Array Checksum VI SHA-256 Byte Array Checksum VI SHA-256 Byte Ar",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "buffer",
+          "description": "buffer specifies the byte array, or buffer, for which you want to compute the message digest.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "buffer"
+        },
+        {
+          "name": "digest",
+          "description": "digest returns the SHA-256 message digest of the byte array, or buffer, as a hexadecimal string.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "digest"
+        }
+      ]
+    },
+    {
+      "name": "Absolute Value Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/absolute-value.html",
+      "category": "Numeric",
+      "description": "Returns the absolute value of the input. Functions 570 ni.com The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, a fixed-point number, an array or cluster of numbers, an array of clusters of numbers, and so on. x cannot be an unsigned integer, because unsigned integers represent only non-negative integers."
+        },
+        {
+          "name": "abs(x)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "abs_",
+          "default_value": null,
+          "description": "abs(x) is the absolute value of x . When x is of the form x = a + b i , that is, when x is complex, the following equation defines abs(x) :"
+        }
+      ]
+    },
+    {
+      "name": "Round To Nearest Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/round-to-nearest.html",
+      "category": "Numeric",
+      "description": "Rounds the input to the nearest integer. If the value of the input is midway between two integers, the function returns the nearest even integer. For example, if number is 1.5 or 2.5, nearest integer value is 2. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "nearest integer value",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "nearest_integer_value",
+          "default_value": null,
+          "description": "nearest integer value is the resulting nearest integer to number . If the input is a time stamp value, the function rounds to the nearest second. When number is in the form of a + b i , that is, when number is complex, the function returns a complex number defined by the nearest integer to the real and imaginary parts of number . The following equation defines nearest integer value : nearest integer value(x) = nearest integer value(a) + i * nearest integer value(b)"
+        }
+      ]
+    },
+    {
+      "name": "Round Toward +Infinity Function",
+      "category": "Numeric",
+      "description": "Rounds the input to the next highest integer. For example, if the input is 3.1, the result is 4. If the input is –3.1, the result is –3. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "ceil(x): smallest int >= x",
+          "description": "ceil(x): smallest int >= x is the resulting highest integer, closest to x. If the input is a time stamp value, the function rounds to the next second. When x is of the form x = a + bi, that is, when x is complex, the function returns a complex number defined by the next highest integers to the real and imaginary parts of x. The following equation defines ceil(x): smallest int >= x: ceil(x) = ceil(a) + i ceil(b)",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "ceilx_smallest_int_x"
+        }
+      ]
+    },
+    {
+      "name": "Round Toward -Infinity Function",
+      "category": "Numeric",
+      "description": "Truncates the input to the next lowest integer. For example, if the input is 3.8, the result is 3. If the input is –3.8, the result is –4. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "floor(x): largest int <= x",
+          "description": "floor(x): largest int ≤ x is the resulting lowest integer, closest to x. If the input is a time stamp value, the function rounds to the previous second. When x is of the form x = a + bi, that is, when x is complex, the function returns a complex number defined by the next lowest integers to the real and imaginary parts of x. The following equation defines floor(x): largest int ≤ x: floor(x) = floor(a) + i floor(b) Round Toward +Infinity Function Round Toward +Infinity Function Rounds the input t",
+          "default_value": "data types for this polymorphic function",
+          "enum_values": null,
+          "python_param": "floorx_largest_int_x"
+        }
+      ]
+    },
+    {
+      "name": "Scale By Power Of 2 Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/scale-by-power-of-2.html",
+      "category": "Numeric",
+      "description": "Multiplies x by 2 raised to the power of n. If x is an integer or fixed-point number, this function is the equivalent of an arithmetic shift. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "n",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "n",
+          "default_value": null,
+          "description": "n can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on. If n is a floating-point number, this function rounds n before it scales x (0.5 rounds to 0; 0.51 rounds to 1). If n is a 64-bit integer, LabVIEW coerces n to a 32-bit integer."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x*2^n",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x2n",
+          "default_value": null,
+          "description": "x*2^n is the result of multiplying x by 2, raised to the power of n ."
+        }
+      ]
+    },
+    {
+      "name": "Complex Conjugate Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/complex-conjugate.html",
+      "category": "Numeric",
+      "description": "Produces the complex conjugate of x + iy. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x + iy",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x__iy",
+          "default_value": null,
+          "description": "x + iy can be a complex number, array or cluster of complex numbers, an array of cluster of complex numbers, and so on."
+        },
+        {
+          "name": "x - iy",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x___iy",
+          "default_value": null,
+          "description": "x - iy is the complex conjugate of x + iy ."
+        }
+      ]
+    },
+    {
+      "name": "Polar To Complex Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/polar-to-complex.html",
+      "category": "Numeric",
+      "description": "Creates a complex number from two values in polar notation. The dimensions of two matrices that you want to combine must be the same. Otherwise, this function returns an empty complex matrix. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "r",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r",
+          "default_value": null,
+          "description": "r can be a scalar number, an array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "theta",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "theta",
+          "default_value": null,
+          "description": "theta can be a scalar number, an array or cluster of numbers, array of clusters of numbers, and so on. theta is in radians."
+        },
+        {
+          "name": "r * e^(i*theta)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r__e",
+          "default_value": null,
+          "description": "r * e^(i*theta) is of the same data type structure as r and theta , with complex representation instead of scalar."
+        }
+      ]
+    },
+    {
+      "name": "Complex To Polar Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/complex-to-polar.html",
+      "category": "Numeric",
+      "description": "Breaks a complex number into its polar components. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "r * e^(i*theta)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r__e",
+          "default_value": null,
+          "description": "r * e^(i*theta) can be a complex number, a cluster of complex numbers, an array of complex numbers, an array of clusters of complex numbers, and so on."
+        },
+        {
+          "name": "r",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r",
+          "default_value": null,
+          "description": "r is of the same data type structure as r * e^(i*theta) , with scalar representation instead of complex."
+        },
+        {
+          "name": "theta",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "theta",
+          "default_value": null,
+          "description": "theta is of the same data type structure as r * e^(i*theta) , with scalar representation instead of complex. theta is in radians."
+        }
+      ]
+    },
+    {
+      "name": "Re/Im To Complex Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/re-im-to-complex.html",
+      "category": "Numeric",
+      "description": "Creates a complex number from two values in rectangular notation. The dimensions of two matrices that you want to combine must be the same. Otherwise, this function returns an empty complex matrix. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x + iy",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x__iy",
+          "default_value": null,
+          "description": "x + iy has the same structure as the input, with complex representation instead of scalar."
+        }
+      ]
+    },
+    {
+      "name": "Complex To Re/Im Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/complex-to-re-im.html",
+      "category": "Numeric",
+      "description": "Breaks a complex number into its rectangular components. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x + iy",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x__iy",
+          "default_value": null,
+          "description": "x + iy can be a complex number, array or cluster of complex numbers, an array of cluster of complex numbers, and so on."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x is of the same data type structure as x + iy , with scalar representation instead of complex."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y is of the same data type structure as x + iy , with scalar representation instead of complex."
+        }
+      ]
+    },
+    {
+      "name": "Re/Im To Polar Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/re-im-to-polar.html",
+      "category": "Numeric",
+      "description": "Converts the rectangular components of a complex number into its polar components. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "r",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r",
+          "default_value": null,
+          "description": "r is of the same data type structure as x and y ."
+        },
+        {
+          "name": "theta",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "theta",
+          "default_value": null,
+          "description": "theta is of the same data type structure as x and y . theta is in radians."
+        }
+      ]
+    },
+    {
+      "name": "Polar To Re/Im Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/polar-to-re-im.html",
+      "category": "Numeric",
+      "description": "Converts the polar components of a complex number into its rectangular components.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "r",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "r",
+          "default_value": null,
+          "description": "r can be a scalar number, an array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "theta",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "theta",
+          "default_value": null,
+          "description": "theta can be a scalar number, an array or cluster of numbers, array of clusters of numbers, and so on. theta is in radians."
+        },
+        {
+          "name": "x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x is of the same data structure as r and theta ."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y is of the same data structure as r and theta ."
+        }
+      ]
+    },
+    {
+      "name": "Square Root Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/square-root.html",
+      "category": "Numeric",
+      "description": "Computes the square root of the input value. If x is negative, the square root is NaN unless x is complex. If x is a matrix, this function takes the matrix square root of x. The connector pane displays the default data types for this polymorphic function. Functions © National Instruments 581",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "sqrt(x)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "sqrt",
+          "default_value": null,
+          "description": "sqrt(x) is a double-precision, floating-point number if x is an integer. If x is less than 0, sqrt(x) is not a number ( NaN ), unless x is complex. When x is of the form x = a + b i , that is, when x is complex, the function defines the magnitude and phase with the following equations: where | x | is the magnitude of x and arg( x ) is the phase of x : arg( x ) = arctan2(b,a) Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Square Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/square.html",
+      "category": "Numeric",
+      "description": "Computes the square of the input value. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "x^2",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x2",
+          "default_value": null,
+          "description": "x^2 is of the same numeric representation as x . Note You can manually configure this function to output data of a type you want. To specify the output data type, right-click the function and select Properties to display the Object Properties dialog box. On the Output Configuration page, click the Representation icon and select the data type you want. A blue coercion dot appears on the output terminal of the function to indicate that you have configured the output data type."
+        }
+      ]
+    },
+    {
+      "name": "Negate Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/negate.html",
+      "category": "Numeric",
+      "description": "Negates the input value. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, a fixed-point number, an array or cluster of numbers, an array of clusters of numbers, and so on. x cannot be an unsigned integer, because unsigned integers represent only non-negative integers."
+        },
+        {
+          "name": "-x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "_x",
+          "default_value": null,
+          "description": "-x is the negative value of x ."
+        }
+      ]
+    },
+    {
+      "name": "Reciprocal Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/reciprocal.html",
+      "category": "Numeric",
+      "description": "Divides 1 by the input value. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "x",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "x",
+          "default_value": null,
+          "description": "x can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "1/x",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "var_1x",
+          "default_value": null,
+          "description": "1/x is infinity if x is 0. If x is an integer, 1/x is a double-precision, floating-point number."
+        }
+      ]
+    },
+    {
+      "name": "Sign Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/sign.html",
+      "category": "Numeric",
+      "description": "Returns the sign of number. Text-based programming languages typically call this function signum or sgn. The connector pane displays the default data types for this polymorphic function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number can be a scalar number, array or cluster of numbers, array of clusters of numbers, and so on."
+        },
+        {
+          "name": "-1, 0, 1",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "_1_0_1",
+          "default_value": null,
+          "description": "–1, 0, 1 returns 1 if the input value is greater than 0, returns 0 if the input value is equal to 0, and returns –1 if the input value is less than 0. When number is in the form of a + b i , that is, when number is complex, the following defines -1, 0, 1 :"
+        }
+      ]
+    },
+    {
+      "name": "Convert RTD Reading",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/traddaqscaling-llb/convert-rtd-reading-vi.html",
+      "category": "Numeric",
+      "description": "Converts a voltage you read from an RTD into temperature in Celsius. Wire data to the RTDvolts input to determine the polymorphic instance to use or manually select the instance. • Convert RTD Reading (waveform) VI • Convert RTD Reading (scaler) VI Convert RTD Reading (waveform) VI Convert RTD Reading (waveform) VI Converts a voltage you read from an RTD into temperature in Celsius. Wire data to the RTDvolts input to determine the polymorphic instance to use or manually select the instance.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "Ro",
+          "description": "Functions 588 ni.com Ro is the RTD resistance at 0° C. The default is 100 Ω.",
+          "default_value": "100 Ω",
+          "enum_values": null,
+          "python_param": "ro"
+        },
+        {
+          "name": "RTDvolts",
+          "description": "RTDvolts is the voltage you read from the RTD.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "rtdvolts"
+        },
+        {
+          "name": "Iex",
+          "description": "Iex is the excitation current you used with the RTD. This parameter defaults to an excitation current of 0.15 mA.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "iex"
+        },
+        {
+          "name": "RTDtemp",
+          "description": "RTDtemp is the return temperature value in degrees Celsius. Convert RTD Reading (scaler) VI Convert RTD Reading (scaler) VI Converts a voltage you read from an RTD into temperature in Celsius. Wire data to the RTDvolts input to determine the polymorphic instance to use or manually select the instance. Inputs/Outputs",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "rtdtemp"
+        },
+        {
+          "name": "Ro",
+          "description": "Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "ro"
+        }
+      ]
+    },
+    {
+      "name": "Convert Strain Gauge Reading",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/traddaqscaling-llb/convert-strain-gauge-reading-vi.html",
+      "category": "Numeric",
+      "description": "Converts a voltage read from a strain gauge to units of strain. Wire data to the Vsg input to determine the polymorphic instance to use or manually select the instance. • Convert Strain Gauge Reading (waveform) VI • Convert Strain Gauge Reading (scaler) VI The conversion formula the VI uses is based solely on the bridge configuration. The following illustrations show the seven bridge configurations you can use and the corresponding formulas. For all bridge configurations, the VI uses the followi",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Convert Thermistor Reading",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/traddaqscaling-llb/convert-thermistor-reading-vi.html",
+      "category": "Numeric",
+      "description": "Converts a thermistor voltage into a temperature. This VI has different modes of operation for voltage-excited and current-excited thermistors. Wire data to the Voltage input to determine the polymorphic instance to use or manually select the instance. • Convert Thermistor Reading (waveform) VI • Convert Thermistor Reading (scaler) VI The Convert Thermistor Reading VI has two modes of operation for use with different types of thermistor circuits. The following illustration shows how the thermist",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "Type of Excitation",
+          "description": "Type of Excitation distinguishes the two modes of operation of the VI. This VI defaults to the Voltage Reference mode. Use the Voltage Reference (VREF) and the R1 values only in this mode. You use the Current Excitation (IEX) value only in the Current Reference mode. This input accepts the following values. 0 Voltage Reference 1 Current Reference",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "type_of_excitation"
+        },
+        {
+          "name": "Voltage",
+          "description": "Voltage is the voltage read from a thermistor.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "voltage"
+        },
+        {
+          "name": "Voltage Reference",
+          "description": "Voltage Reference (VREF) is the reference you apply across a resistor of known value in series with your thermistor. The default is 2.5 V. Use this input only when you set Type of Excitation to Voltage Reference.",
+          "default_value": "2",
+          "enum_values": null,
+          "python_param": "voltage_reference"
+        },
+        {
+          "name": "R1",
+          "description": "R1 is the value of the resistor in series with your thermistor expressed in Ohms. The default is 5 kΩ. Use this input only when you set Type of Excitation to Voltage Reference.",
+          "default_value": "5 kΩ",
+          "enum_values": null,
+          "python_param": "r1"
+        },
+        {
+          "name": "Excitation Current",
+          "description": "Excitation Current (IEX) is the current excitation applied to the thermistor. The default is 100 µA. Use this input only when you set Type of Excitation to Current Reference.",
+          "default_value": "100 µA",
+          "enum_values": null,
+          "python_param": "excitation_current"
+        },
+        {
+          "name": "Temperature Units (C)",
+          "description": "Temperature Units is the units of temperature the VI outputs. This input accepts the following values. 0 Celsius 1 Fahrenheit 2 Kelvin Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "temperature_units_c"
+        }
+      ]
+    },
+    {
+      "name": "Convert Thermocouple Reading",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/traddaqscaling-llb/convert-thermocouple-reading-vi.html",
+      "category": "Numeric",
+      "description": "Converts a voltage reading from a thermocouple into a temperature value. Wire data to the Voltage Waveform (waveform), Voltage Array (array), or Thermocouple Voltage (scalar) input to determine the polymorphic instance to use or manually select the instance. • Convert Thermocouple Reading (waveform) VI • Convert Thermocouple Reading (array) VI • Convert Thermocouple Reading (scaler) VI Convert Thermocouple Reading (waveform) Convert Thermocouple Reading (waveform) VI VI Converts a voltage readin",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "Temperature Units (C)",
+          "description": "Temperature Units is the units of temperature the VI outputs. This input accepts the following values. 0 Celsius 1 Fahrenheit 2 Kelvin 3 Rankine",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "temperature_units_c"
+        },
+        {
+          "name": "Voltage Waveform",
+          "description": "Voltage Waveform is a waveform of voltages read from a thermocouple.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "voltage_waveform"
+        },
+        {
+          "name": "ThermocoupleType",
+          "description": "ThermocoupleType can be B, E, J, K, R, S, T, or N. This input accepts the following values. Refer to your thermocouple user manual for more information about thermocouple types. 0 B 1 E Note This VI does not work with the NI 9211 C Series module. Instead, use the NI 9211 Convert to Temperature VI located in the labview\\examples\\ CompactRIO\\Module Specific\\NI 9211\\NI 9211 Support Files.llb directory. Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "thermocoupletype"
+        }
+      ]
+    },
+    {
+      "name": "Radians to Degrees",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/analysis/baseanly-llb/radians-to-degrees-vi.html",
+      "category": "Numeric",
+      "description": "Converts data from radians to degrees. This VI is a preconfigured Expression Node. Functions 614 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Degrees to Radians",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/analysis/baseanly-llb/degrees-to-radians-vi.html",
+      "category": "Numeric",
+      "description": "Converts data from degrees to radians. This VI is a preconfigured Expression Node.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Radians per Second to RPM",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/analysis/baseanly-llb/radians-per-second-to-rpm-vi.html",
+      "category": "Numeric",
+      "description": "Converts data from radians per second to revolutions per minute (RPM). This VI is a preconfigured Expression Node.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_review",
+      "terminals": []
+    },
+    {
+      "name": "Random Number (0-1) Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/random-number-0-1.html",
+      "category": "Numeric",
+      "description": "Produces a double-precision, floating-point number between 0 and 1. The number generated is greater than or equal to 0, but less than 1. The distribution is uniform. Alternatively, you can use several of the Signal Generation VIs or the Signal Generation PtByPt VIs to regenerate the same random sequence. For example, the Uniform White Noise VI allows you to set a seed number that you can use to initialize the generation of a pseudorandom pattern.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "number (0 to 1)",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number (0 to 1) is a double-precision, floating-point number between 0 and 1."
+        }
+      ]
+    },
+    {
+      "name": "Random Number (Range)",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/random-number-range-vi.html",
+      "category": "Numeric",
+      "description": "Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manually select the instance. Functions 618 ni.com • Random Number (Range) U64 VI • Random Number (Range) I64 VI • Random Number (Range) DBL VI Random Number (Range) U64 VI Random Number (Range) U64 VI Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manu",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "upper bound (100)",
+          "description": "upper bound specifies the upper limit of the range. The default is 100.",
+          "default_value": "100",
+          "enum_values": null,
+          "python_param": "upper_bound_100"
+        },
+        {
+          "name": "lower bound (0)",
+          "description": "lower bound specifies the lower limit of the range. The default is 0.",
+          "default_value": "0",
+          "enum_values": null,
+          "python_param": "lower_bound_0"
+        },
+        {
+          "name": "number",
+          "description": "number returns a random number greater than or equal to lower bound and less than or equal to upper bound. If upper bound is less than or equal to lower bound, this output returns lower bound. Random Number (Range) I64 VI Random Number (Range) I64 VI Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manually select the instance. Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "number"
+        }
+      ]
+    },
+    {
+      "name": "Random Number (Range) I64 VI",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/random-number-range-i64-vi.html",
+      "category": "Numeric",
+      "description": "Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manually select the instance. Functions © National Instruments 619",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "upper bound (100)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "upper_bound",
+          "default_value": null,
+          "description": "upper bound specifies the upper limit of the range. The default is 100."
+        },
+        {
+          "name": "lower bound (-100)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lower_bound",
+          "default_value": null,
+          "description": "lower bound specifies the lower limit of the range. The default is -100."
+        },
+        {
+          "name": "number",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number returns a random number greater than or equal to lower bound and less than or equal to upper bound . If upper bound is less than or equal to lower bound , this output returns lower bound ."
+        }
+      ]
+    },
+    {
+      "name": "Random Number (Range) U64 VI",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/random-number-range-u64-vi.html",
+      "category": "Numeric",
+      "description": "Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manually select the instance.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "upper bound (100)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "upper_bound",
+          "default_value": null,
+          "description": "upper bound specifies the upper limit of the range. The default is 100."
+        },
+        {
+          "name": "lower bound (0)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lower_bound",
+          "default_value": null,
+          "description": "lower bound specifies the lower limit of the range. The default is 0."
+        },
+        {
+          "name": "number",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number returns a random number greater than or equal to lower bound and less than or equal to upper bound . If upper bound is less than or equal to lower bound , this output returns lower bound ."
+        }
+      ]
+    },
+    {
+      "name": "Random Number (Range) DBL VI",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/random-number-range-dbl-vi.html",
+      "category": "Numeric",
+      "description": "Generates a random value from a specified range. Wire data to the upper bound or lower bound input to determine the polymorphic instance to use or manually select the instance.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "upper bound (100)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "upper_bound",
+          "default_value": null,
+          "description": "upper bound specifies the upper limit of the range. The default is 100."
+        },
+        {
+          "name": "lower bound (0)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "lower_bound",
+          "default_value": null,
+          "description": "lower bound specifies the lower limit of the range. The default is 0."
+        },
+        {
+          "name": "number",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number",
+          "default_value": null,
+          "description": "number returns a random number greater than or equal to lower bound and less than upper bound . If upper bound is less than or equal to lower bound , this output returns lower bound ."
+        }
+      ]
+    },
+    {
+      "name": "Fixed-Point to Integer Cast Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/fixed-point-to-integer-cast.html",
+      "category": "Numeric",
+      "description": "Scales the fixed-point input to produce an integer output. This function is the equivalent of an arithmetic shift of the input, constrained so that the least significant bit of the input becomes the least significant bit of the output.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "fixed-point",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fixed_point",
+          "default_value": null,
+          "description": "fixed-point is the data you want to scale. fixed-point can be any fixed-point data type."
+        },
+        {
+          "name": "integer",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "integer",
+          "default_value": null,
+          "description": "integer is the input data scaled to the smallest compatible integer type that prevents overflow. This output discards the overflow status ."
+        }
+      ]
+    },
+    {
+      "name": "Integer to Fixed-Point Cast Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/integer-to-fixed-point-cast.html",
+      "category": "Numeric",
+      "description": "Scales the integer input to produce an output with the requested fixed-point type. This function is the equivalent of an arithmetic shift of the input with configurable overflow handling, constrained so that the least significant bit of the input becomes the least significant bit of the output.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "fixed-point type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fixed_point_type",
+          "default_value": null,
+          "description": "fixed-point type is the fixed-point data type to which you want to convert the integer data. You can configure the fixed-point data type in the Data Type page of the Properties dialog box. LabVIEW ignores any data in the constant or control that you wire to fixed-point type . You also can leave this input unwired and configure the output data type in the Output Configuration page of the Properties dialog box."
+        },
+        {
+          "name": "integer",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "integer",
+          "default_value": null,
+          "description": "integer is the data you want to scale. integer can be any integer data type."
+        },
+        {
+          "name": "fixed-point",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fixed_point",
+          "default_value": null,
+          "description": "fixed-point is the input data scaled to the requested fixed-point data type."
+        }
+      ]
+    },
+    {
+      "name": "Clear Fixed-Point Overflow Status Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/clear-fixed-point-overflow-status.html",
+      "category": "Numeric",
+      "description": "Clears the overflow status of FXP by changing the overflow status of FXP to FALSE.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "FXP",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp",
+          "default_value": null,
+          "description": "FXP specifies a fixed-point number."
+        },
+        {
+          "name": "FXP with overflow cleared",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp_with_overflow_cleared",
+          "default_value": null,
+          "description": "FXP with overflow cleared returns FXP with an overflow status of FALSE. If FXP does not include an overflow status, FXP with overflow cleared returns FXP unchanged."
+        },
+        {
+          "name": "overflow?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "overflow",
+          "default_value": null,
+          "description": "overflow? is TRUE if FXP includes an overflow status and FXP is the result of an operation that overflowed. If FXP does not include an overflow status, or if FXP includes an overflow status but is not the result of an operation that overflowed, overflow? is FALSE."
+        }
+      ]
+    },
+    {
+      "name": "Include Fixed-Point Overflow Status Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/include-fixed-point-overflow-status.html",
+      "category": "Numeric",
+      "description": "Includes an overflow status with FXP. The value of the overflow status equals the value specified in overflow.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "FXP",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp",
+          "default_value": null,
+          "description": "FXP specifies a fixed-point number."
+        },
+        {
+          "name": "overflow",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "overflow",
+          "default_value": null,
+          "description": "overflow specifies whether the overflow status of FXP with overflow included is TRUE or FALSE."
+        },
+        {
+          "name": "FXP with overflow included",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp_with_overflow_included",
+          "default_value": null,
+          "description": "FXP with overflow included returns FXP with an overflow status set to the value specified in overflow ."
+        }
+      ]
+    },
+    {
+      "name": "Remove Fixed-Point Overflow Status Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/remove-fixed-point-overflow-status.html",
+      "category": "Numeric",
+      "description": "Removes the overflow status from FXP. To change the overflow status to FALSE, use the Clear Fixed-Point Overflow Status function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "FXP",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp",
+          "default_value": null,
+          "description": "FXP specifies a fixed-point number."
+        },
+        {
+          "name": "FXP with overflow removed",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "fxp_with_overflow_removed",
+          "default_value": null,
+          "description": "FXP with overflow removed returns FXP without an overflow status. If FXP does not include an overflow status, FXP with overflow removed returns FXP unchanged."
+        },
+        {
+          "name": "overflow?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "overflow",
+          "default_value": null,
+          "description": "overflow? is TRUE if FXP includes an overflow status and FXP is the result of an operation that overflowed. If FXP does not include an overflow status, or if FXP includes an overflow status but is not the result of an operation that overflowed, overflow? is FALSE."
+        }
+      ]
+    },
+    {
+      "name": "Positive Infinity",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/constants/positive-infinity.html",
+      "category": "Numeric",
+      "description": "Returns the value Inf (infinity). LabVIEW converts Inf to the highest value for a data type. For example, converting Inf Functions 626 ni.com to a 16-bit signed integer returns the value 32,767, the highest possible value for a 16-bit signed integer. Machine Epsilon Machine Epsilon Represents the round-off error for a floating-point number with a given precision. Use the machine epsilon constant to compare whether two floating-point numbers are equivalent. Not A Number Constant Not A Number Cons",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "type",
+          "description": "type specifies the data type. This input accepts any scalar numeric data type and enum.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "type"
+        },
+        {
+          "name": "maximum value for type",
+          "description": "Functions 628 ni.com",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "maximum_value_for_type"
+        }
+      ]
+    },
+    {
+      "name": "Machine Epsilon",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/constants/machine-epsilon.html",
+      "category": "Numeric",
+      "description": "Represents the round-off error for a floating-point number with a given precision. Use the machine epsilon constant to compare whether two floating-point numbers are equivalent. Not A Number Constant Not A Number Constant Returns the value NaN (not a number). You can change the numeric representation of this constant by right-clicking the constant and selecting Representation from the shortcut menu. You also can assign a label to this constant. Math & Scientific Constants Math & Scientific Const",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "type",
+          "description": "type specifies the data type. This input accepts any scalar numeric data type and enum.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "type"
+        },
+        {
+          "name": "maximum value for type",
+          "description": "Functions 628 ni.com maximum value for type returns the maximum value of the data type wired to type. If type is an enum, this VI returns the last value of the enum. For example, if type is a 16-bit unsigned integer, this output returns 32767. If type is an enum with values {cat, dog, bird}, this output returns bird.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "maximum_value_for_type"
+        },
+        {
+          "name": "minimum value for type",
+          "description": "minimum value for type returns the minimum value of the data type wired to type. If type is an enum, this VI returns the first value of the enum. For example, if type is a 16-bit unsigned integer, this output returns -32768. If type is an enum with values {cat, dog, bird}, this output returns cat.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "minimum_value_for_type"
+        }
+      ]
+    },
+    {
+      "name": "Range Limits for Type",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/numeric/range-limits-for-type-vim.html",
+      "category": "Numeric",
+      "description": "Returns the maximum and minimum values of the input data type.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_",
+          "default_value": null,
+          "description": "type specifies the data type. This input accepts any scalar numeric data type and enum."
+        },
+        {
+          "name": "maximum value for type",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "maximum_value_for_type",
+          "default_value": null,
+          "description": "maximum value for type returns the maximum value of the data type wired to type . If type is an enum, this VI returns the last value of the enum."
+        },
+        {
+          "name": "minimum value for type",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "minimum_value_for_type",
+          "default_value": null,
+          "description": "minimum value for type returns the minimum value of the data type wired to type . If type is an enum, this VI returns the first value of the enum."
+        }
+      ]
+    },
+    {
+      "name": "Expression Node",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/expression-node.html",
+      "category": "Numeric",
+      "description": "Use the Expression Node to calculate expressions that contain a single variable. The following built-in functions are allowed in formulas: abs, acos, acosh, asin, asinh, atan, atanh, ceil, cos, cosh, cot, csc, exp, expm1, floor, getexp, getman, int, intrz, ln, lnp1, log, log2, max, min, mod, rand, rem, sec, sign, sin, sinc, sinh, sizeOfDim, sqrt, tan, tanh.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "Expression Nodes accept any non-complex numeric data type.",
+          "description": "",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "expression_nodes_accept_any_non_complex_numeric_data_type"
+        },
+        {
+          "name": "Expression Nodes accept only the period (.) as a decimal separator. The nodes do",
+          "description": "",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "expression_nodes_accept_only_the_period_as_a_decimal_separator_the_nodes_do"
+        },
+        {
+          "name": "Expression Nodes accept only pi as a constant. The constant is case-sensitive.",
+          "description": "",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "expression_nodes_accept_only_pi_as_a_constant_the_constant_is_case_sensitive"
+        },
+        {
+          "name": "You cannot add Expression Nodes to a VI on which you enable inlining.",
+          "description": "",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "you_cannot_add_expression_nodes_to_a_vi_on_which_you_enable_inlining"
+        }
+      ]
+    }
+  ]
+}

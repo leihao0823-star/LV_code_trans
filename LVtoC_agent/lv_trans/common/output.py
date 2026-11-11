@@ -7,6 +7,8 @@ closed in the owner rather than silently falling back to unmetered disk IO.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import threading
@@ -66,3 +68,32 @@ def write_output_bytes(path: Path, data) -> int:
     if writer is None:
         return path.write_bytes(data)
     return writer.write_bytes(path, data)
+
+
+@contextmanager
+def open_output_stream(path: Path, mode: str):
+    """Adapt file-object producers to the bound writer without publishing partial data."""
+    if mode not in ("w", "wb"):
+        raise ValueError("Output stream requires write mode")
+    path = Path(path)
+    writer = output_writer(path)
+    if writer is None:
+        with path.open(mode) as stream:
+            yield stream
+        return
+    if mode == "wb":
+        with BytesIO() as stream:
+            yield stream
+            writer.write_bytes(path, stream.getvalue())
+    else:
+        with StringIO() as stream:
+            yield stream
+            writer.write_text(path, stream.getvalue())
+
+
+def open_output_lock(path: Path, *, create: bool):
+    """Open owned staging metadata with a real handle for OS file locking."""
+    path = Path(path)
+    if create and not path.exists() and output_writer(path) is not None:
+        write_output_bytes(path, b"")
+    return path.open("a+b" if create else "r+b")

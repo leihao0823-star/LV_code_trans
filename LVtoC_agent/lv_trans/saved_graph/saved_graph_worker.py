@@ -6,39 +6,17 @@ from collections import OrderedDict
 import contextlib
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 
 
-@contextlib.contextmanager
-def _per_vi_xml_cache():
-    from lvkit import cache_paths, extractor
-
-    original = extractor._cache_target
-
-    def per_vi(path):
-        cache_paths.cleanup_legacy_cache()
-        target, _, _ = cache_paths.classify(path, "extract")
-        identity = os.path.normcase(str(path.resolve(strict=True)))
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        key = hashlib.sha256((identity + "\0" + digest).encode("utf-8")).hexdigest()[:24]
-        return target.with_name("vi-" + key)
-
-    extractor._cache_target = per_vi
-    try:
-        yield
-    finally:
-        extractor._cache_target = original
-
-
 def run(request, connector_cache=None):
     from .direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from .._vendor.lvkit.cache_paths import request_cache
     from ..ir.serialize import module_to_dict
 
     roots = [Path(p).resolve(strict=True) for p in request["allowed_roots"]]
     cache = Path(request["cache"]).resolve(strict=True)
-    os.environ["LVKIT_CACHE_DIR"] = str(cache)
 
     class ScopedFrontend(DirectGraphFrontend):
         def load(self, path, *, connector_only=False):
@@ -47,9 +25,9 @@ def run(request, connector_cache=None):
                 raise GraphFrontendError("SOURCE_OUT_OF_SCOPE", resolved, None, "outside explicit source roots")
             return super().load(resolved, connector_only=connector_only)
 
-    frontend = ScopedFrontend(vilib_root=request.get("vilib_root"),
-                              external_calls=request.get("external_calls"), connector_cache=connector_cache)
-    with _per_vi_xml_cache():
+    with request_cache(cache):
+        frontend = ScopedFrontend(vilib_root=request.get("vilib_root"),
+                                  external_calls=request.get("external_calls"), connector_cache=connector_cache)
         module = frontend.build(request["vi_path"])
     observed = dict(frontend.sources)
     observed.update(frontend.containers)

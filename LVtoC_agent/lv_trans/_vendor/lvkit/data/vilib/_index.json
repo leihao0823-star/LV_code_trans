@@ -1,0 +1,32 @@
+{
+  "version": "1.0",
+  "source": "labview-api-ref",
+  "categories": {
+    "Addons": "addons.json",
+    "Application Control": "application-control.json",
+    "Array": "array.json",
+    "Boolean": "boolean.json",
+    "Cluster, Class, & Variant": "cluster-class-variant.json",
+    "Collection": "collection.json",
+    "Comparison": "comparison.json",
+    "Connectivity": "connectivity.json",
+    "Control & Simulation": "control-simulation.json",
+    "Data Communication": "data-communication.json",
+    "Dialog & User Interface": "dialog-user-interface.json",
+    "Express": "express.json",
+    "File I/O": "file-io.json",
+    "Graphics & Sound": "graphics-sound.json",
+    "Instrument I/O": "instrument-io.json",
+    "Mathematics": "mathematics.json",
+    "Measurement I/O": "measurement-io.json",
+    "Numeric": "numeric.json",
+    "Report Generation": "report-generation.json",
+    "Signal Processing": "signal-processing.json",
+    "String": "string.json",
+    "Structures": "structures.json",
+    "Synchronization": "synchronization.json",
+    "Timing": "timing.json",
+    "Waveform": "waveform.json"
+  },
+  "total_entries": 2151
+}

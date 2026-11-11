@@ -16,8 +16,8 @@ def _descriptor(terminal):
 
 @contextmanager
 def _disabled_boundaries(graph, nodes, evidence):
-    from lvkit.graph.models import DisableStructureNode
-    from lvkit.models import DisableStructureKind
+    from .._vendor.lvkit.graph.models import DisableStructureNode
+    from .._vendor.lvkit.models import DisableStructureKind
 
     selected = {}
     for node in nodes:
@@ -76,7 +76,7 @@ def _disabled_boundaries(graph, nodes, evidence):
 
 
 def new_saved_graph():
-    from lvkit.graph import InMemoryVIGraph
+    from .._vendor.lvkit.graph import InMemoryVIGraph
 
     class SavedEvidenceGraph(InMemoryVIGraph):
         def __init__(self):

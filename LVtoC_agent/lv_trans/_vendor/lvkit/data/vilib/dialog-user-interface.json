@@ -1,0 +1,2899 @@
+{
+  "category": "Dialog & User Interface",
+  "count": 46,
+  "entries": [
+    {
+      "name": "One Button Dialog Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/one-button-dialog.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a dialog box that contains a message and a single button.",
+      "vi_path": "vi.lib/dialog/One Button Dialog.vi",
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "message",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "message is the text to display in the dialog box. The dialog box expands when you add more text. This function automatically wraps the text based on the size of the dialog box. The dialog box can display as much text as your computer screen can display. If you want a scrollbar to show when the size of the dialog box exceeds your desired size, use the Three Button Dialog VI. With this VI, you can convert a three button dialog box to a one or two button dialog box by wiring an empty string to a button text input to hide that button."
+        },
+        {
+          "name": "button name (\"OK\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "button_name",
+          "default_value": null,
+          "description": "button name is the name displayed in the dialog box button. The default is OK ."
+        },
+        {
+          "name": "true",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "true",
+          "default_value": null,
+          "description": "true returns a value of TRUE when this dialog box closes, regardless of whether you close the dialog by using the dialog box button or by using the close window button. You may use this output to provide execution ordering control for downstream functions."
+        }
+      ],
+      "imports": [],
+      "python": "one_button_dialog(message)",
+      "python_code": "def one_button_dialog(message: str) -> None:\n    print(message)",
+      "inline": false
+    },
+    {
+      "name": "Two Button Dialog Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/two-button-dialog.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a dialog box that contains a message and two buttons.",
+      "vi_path": "vi.lib/dialog/Two Button Dialog.vi",
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "message",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "message is the text to display in the dialog box. The dialog box expands when you add more text. This function automatically wraps the text based on the size of the dialog box. The dialog box can display as much text as your computer screen can display. If you want a scrollbar to show when the size of the dialog box exceeds your desired size, use the Three Button Dialog VI. With this VI, you can convert a three button dialog box to a one or two button dialog box by wiring an empty string to a button text input to hide that button."
+        },
+        {
+          "name": "T button name (\"OK\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "t_button_name",
+          "default_value": null,
+          "description": "T button name is the name displayed on one of the dialog box buttons. The default is OK ."
+        },
+        {
+          "name": "F button name (\"Cancel\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "f_button_name",
+          "default_value": null,
+          "description": "F button name is the name displayed on one of the dialog box buttons. The default is Cancel ."
+        },
+        {
+          "name": "T button?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "t_button",
+          "default_value": null,
+          "description": "T button? returns a value of TRUE if you click the dialog box button named T button name . If you click the dialog box button named F button name or click the close window button, T button? returns a value of FALSE."
+        }
+      ],
+      "python": "two_button_dialog(message, t_btn, f_btn)"
+    },
+    {
+      "name": "Three Button Dialog",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/three-button-dialog-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a dialog box that contains a message and three buttons.",
+      "vi_path": "vi.lib/dialog/Three Button Dialog.vi",
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Justify Message (Left)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "justify_message",
+          "default_value": null,
+          "description": "Justify Message sets the justification of the text that is displayed."
+        },
+        {
+          "name": "Window Title (\"\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "window_title",
+          "default_value": null,
+          "description": "Window Title is the text to display in the title bar of the dialog box."
+        },
+        {
+          "name": "message",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "message is the text to display in the dialog box. The dialog box has a maximum size based on your computer screen resolution and system font size. If the text exceeds the maximum size of the dialog box, a vertical scrollbar appears on the right side. Scroll to display the text beyond the maximum size."
+        },
+        {
+          "name": "Left Button Text (\"Yes\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "left_button_text",
+          "default_value": null,
+          "description": "Left Button Text is the text to display on the left button. The default is Yes ."
+        },
+        {
+          "name": "Center Button Text (\"No\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "center_button_text",
+          "default_value": null,
+          "description": "Center Button Text is the text to display on the center button. The default is No ."
+        },
+        {
+          "name": "Right Button Text (\"Cancel\")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "right_button_text",
+          "default_value": null,
+          "description": "Right Button Text is the text to display on the right button. The default is Cancel ."
+        },
+        {
+          "name": "Keyboard Shortcuts (Left is <Enter>)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "keyboard_shortcuts",
+          "default_value": null,
+          "description": "Keyboard Shortcuts specifies keyboard shortcuts for each button in the dialog box."
+        },
+        {
+          "name": "Shift",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shift",
+          "default_value": null,
+          "description": "If Shift is TRUE, the keyboard shortcut includes the <Shift> key."
+        },
+        {
+          "name": "Key",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "key",
+          "default_value": null,
+          "description": "Key is the name of the shortcut key."
+        },
+        {
+          "name": "Center Button Key Shortcut",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "center_button_key_shortcut",
+          "default_value": null,
+          "description": "Center Button Key Shortcut specifies a keyboard shortcut for the center button."
+        },
+        {
+          "name": "Shift",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shift",
+          "default_value": null,
+          "description": "If Shift is TRUE, the keyboard shortcut includes the <Shift> key."
+        },
+        {
+          "name": "Key",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "key",
+          "default_value": null,
+          "description": "Key is the name of the shortcut key."
+        },
+        {
+          "name": "Right Button Key Shortcut",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "right_button_key_shortcut",
+          "default_value": null,
+          "description": "Right Button Key Shortcut specifies a keyboard shortcut for the right button."
+        },
+        {
+          "name": "Shift",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shift",
+          "default_value": null,
+          "description": "If Shift is TRUE, the keyboard shortcut includes the <Shift> key."
+        },
+        {
+          "name": "Key",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "key",
+          "default_value": null,
+          "description": "Key is the name of the shortcut key."
+        },
+        {
+          "name": "Allow user to close window? (TRUE)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "allow_user_to_close_window",
+          "default_value": null,
+          "description": "If Allow user to close window? is TRUE (default), the operating system window close button appears in the dialog box, and the user can close the dialog box without clicking the left, center, or right buttons."
+        },
+        {
+          "name": "Which Button?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "which_button",
+          "default_value": null,
+          "description": "Which Button? indicates which button the user clicked."
+        }
+      ],
+      "python": "three_button_dialog(message, btn1, btn2, btn3)"
+    },
+    {
+      "name": "Simple Error Handler",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/simple-error-handler-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Indicates whether an error occurred. If an error occurred, this VI returns a description of the error and optionally displays a dialog box. This VI calls the General Error Handler VI and has the same basic functionality as General Error Handler but with fewer options.",
+      "terminals": [
+        {
+          "name": "error code (no error:0)",
+          "index": 2,
+          "direction": "in",
+          "python_param": "error_code_no_error_0"
+        },
+        {
+          "name": "error source (\" \")",
+          "index": 3,
+          "direction": "in",
+          "python_param": "error_source"
+        },
+        {
+          "name": "type of dialog (OK msg:1)",
+          "index": 4,
+          "direction": "in",
+          "type": "String",
+          "enum_values": [
+            [
+              0,
+              "no dialog"
+            ],
+            [
+              1,
+              "OK message (default)"
+            ],
+            [
+              2,
+              "continue or stop message"
+            ],
+            [
+              3,
+              "OK message + warnings"
+            ]
+          ],
+          "python_param": "type_of_dialog_ok_msg_1"
+        },
+        {
+          "name": "error in (no error)",
+          "index": 8,
+          "direction": "in",
+          "python_param": "error_in_no_error"
+        },
+        {
+          "name": "error?",
+          "index": 0,
+          "direction": "out",
+          "python_param": "error"
+        },
+        {
+          "name": "code out",
+          "index": 1,
+          "direction": "out",
+          "python_param": "code_out"
+        },
+        {
+          "name": "source out",
+          "index": 5,
+          "direction": "out",
+          "python_param": "source_out"
+        },
+        {
+          "name": "error out",
+          "index": 6,
+          "direction": "out",
+          "type": "Cluster",
+          "python_param": "error_out"
+        },
+        {
+          "name": "message",
+          "index": 7,
+          "direction": "out",
+          "python_param": "message"
+        }
+      ],
+      "python": "",
+      "python_code": "if error_in and error_in.get(\"status\"):\n    raise RuntimeError(f\"{error_in.get('source', 'Unknown')}: {error_in.get('code', 0)}\")",
+      "inline": true,
+      "imports": [],
+      "status": "complete",
+      "is_variant": false
+    },
+    {
+      "name": "General Error Handler",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/general-error-handler-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Indicates whether an error occurred. If an error occurred, this VI returns a description Functions © National Instruments 1863 of the error and optionally displays a dialog box.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "[user-defined descriptions]",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_defined_descriptions",
+          "default_value": null,
+          "description": "[user-defined descriptions] is an array of descriptions of user-defined codes."
+        },
+        {
+          "name": "[user-defined codes]",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_defined_codes",
+          "default_value": null,
+          "description": "[user-defined codes] is an array of numeric error codes you can use to define error codes and messages for your own VIs."
+        },
+        {
+          "name": "[error code] (0)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_code",
+          "default_value": null,
+          "description": "[error code] is a numeric error code."
+        },
+        {
+          "name": "[error source] (\" \")",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_source",
+          "default_value": null,
+          "description": "[error source] is an optional string you can use to describe the source of error code ."
+        },
+        {
+          "name": "search ni.com link visible?(T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "search_nicom_link_visible",
+          "default_value": null,
+          "description": "search ni.com link visible? determines whether the Search ni.com for error hyperlink appears in the dialog box. Set to TRUE to display the hyperlink. Clicking the hyperlink opens search results for the error code on ni.com in the default web browser. The hyperlink appears only for LabVIEW-defined error codes in the development environment. The default is TRUE."
+        },
+        {
+          "name": "type of dialog (OK msg:1)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "type_of_dialog",
+          "default_value": null,
+          "description": "type of dialog determines what type of dialog box to display, if any."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input contains status , code , and source , which provide standard error in cluster element functionality."
+        },
+        {
+          "name": "[exception action] (none:0)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "exception_action",
+          "default_value": null,
+          "description": "[exception action] is a way for you to create exceptions to error handling."
+        },
+        {
+          "name": "[exception code]",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "exception_code",
+          "default_value": null,
+          "description": "[exception code] is the error code that you want to treat as an exception. The default is 0."
+        },
+        {
+          "name": "[exception source]",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "exception_source",
+          "default_value": null,
+          "description": "[exception source] is the error message that you want to use to test for an exception. The default is an empty string."
+        },
+        {
+          "name": "error?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error",
+          "default_value": null,
+          "description": "error? returns TRUE if an error occurs. If this VI finds an error, it sets the parameters in the error cluster."
+        },
+        {
+          "name": "code out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "code_out",
+          "default_value": null,
+          "description": "code out is the error code indicated by error in or error code ."
+        },
+        {
+          "name": "source out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "source_out",
+          "default_value": null,
+          "description": "source out indicates the source of the error."
+        },
+        {
+          "name": "message",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "message describes the error code that occurred, the source of the error, and a description of the error."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Clear Errors",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/clear-errors-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Resets the error status to no error, code to 0, and source to an empty string. Use this VI when you want to ignore an error. By default, this VI ignores all errors. Wire an error code value to specific error code to clear if you only want to ignore a specific error.",
+      "vi_path": "vi.lib/Utility/error.llb/Clear Errors.vi",
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "complete",
+      "terminals": [
+        {
+          "name": "specific error code to clear (0: all)",
+          "description": "specific error code to clear ignores only the specific error code wired to this input. The default value is 0, which means the VI will ignore all errors.",
+          "default_value": "value is 0, which means the VI will ignore all errors",
+          "enum_values": null,
+          "python_param": "specific_error_code_to_clear_0_all",
+          "direction": "in",
+          "index": 7
+        },
+        {
+          "name": "error in (no error)",
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality. The default is no error. If you do not wire a value to specific error code to clear, this node does not pass the error in input to the error out output.",
+          "default_value": "no error",
+          "enum_values": null,
+          "python_param": "error_in_no_error",
+          "direction": "in",
+          "index": 4
+        },
+        {
+          "name": "specific error cleared?",
+          "description": "specific error cleared? indicates whether the error referenced by specific error code to clear has been cleared.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "specific_error_cleared",
+          "direction": "out",
+          "index": 3
+        },
+        {
+          "name": "error out",
+          "description": "error out contains error information. This output provides standard error out functionality. error out returns no error by default. If you wire a value to specific error code to clear and error in contains errors that do not match the error code you wired, error out will return an error.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "direction": "out",
+          "index": 0
+        }
+      ],
+      "imports": [],
+      "python": "clear_errors(error_in)",
+      "python_code": "from typing import NamedTuple\n\nclass ClearErrorsResult(NamedTuple):\n    error_out: dict\n\ndef clear_errors(error_in: dict = None) -> ClearErrorsResult:\n    \"\"\"Clear any errors, returning a clean error cluster.\"\"\"\n    return ClearErrorsResult(error_out={'status': False, 'code': 0, 'source': ''})",
+      "inline": false
+    },
+    {
+      "name": "Error Ring",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/errorring/error-ring-xnode.html",
+      "category": "Dialog & User Interface",
+      "description": "Use the Error Ring to quickly select and pass NI or custom error codes throughout your VI. Functions © National Instruments 1867 You can configure the ring to return a built-in error message or you can create a custom error message for a one-time use. By default, the source string of the error cluster contains the call chain from the top-level VI to the current VI. (Real-Time Module) Exclude the call chain to reduce jitter in real-time applications. You cannot use the Error Ring in VIs that run ",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "Merge Errors",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/merge-errors.html",
+      "category": "Dialog & User Interface",
+      "description": "Merges error I/O clusters from different VIs and functions. By default, this function looks for errors beginning with the error in 0 parameter and reports the first error found. If the function finds no errors, it looks for warnings and returns the first warning found. If the function finds no warnings, it returns no error. Use exception control to treat what is normally an error as no error or to treat a warning as an error. To configure the function to return an error cluster that combines all",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in 0 describes the first error condition to check for errors."
+        },
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in 1 describes the second error condition to check for errors."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns the first error/warning in the specified inputs or an error cluster that combines all the specified errors/warnings."
+        }
+      ]
+    },
+    {
+      "name": "Error Cluster From Error Code",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/error-cluster-from-error-code-vi.html",
+      "vi_path": "vi.lib/Utility/error.llb/Error Cluster From Error Code.vi",
+      "category": "Dialog & User Interface",
+      "description": "Converts an error or warning code to an error cluster. This VI is useful when you receive a return value from a shared library call or when you return user-defined error codes. Passing error code 0 means that no error occurred and the VI does not modify the error cluster.",
+      "terminals": [
+        {
+          "name": "is warning? (False)",
+          "index": 1,
+          "direction": "in",
+          "python_param": "is_warning_false"
+        },
+        {
+          "name": "show call chain? (False)",
+          "index": 2,
+          "direction": "in",
+          "python_param": "show_call_chain_false"
+        },
+        {
+          "name": "error code (0)",
+          "index": 6,
+          "direction": "in",
+          "type": "NumInt32",
+          "python_param": "error_code_0",
+          "default_value": "0"
+        },
+        {
+          "name": "error message (\"\")",
+          "index": 9,
+          "direction": "in",
+          "type": "String",
+          "python_param": "error_message",
+          "default_value": "''"
+        },
+        {
+          "name": "error in (no error)",
+          "index": 8,
+          "direction": "in",
+          "type": "Cluster",
+          "python_param": "error_in_no_error"
+        },
+        {
+          "name": "error out",
+          "index": 0,
+          "direction": "out",
+          "type": "Cluster",
+          "python_param": "error_out"
+        }
+      ],
+      "python": "",
+      "python_code": "if {error_code_0} != 0:\n    raise LabVIEWError(code={error_code_0}, message={error_message} or get_error_description({error_code_0}))",
+      "inline": true,
+      "imports": [
+        "from lvkit.labview_error import LabVIEWError",
+        "from lvkit.labview_error_codes import get_error_description"
+      ],
+      "status": "complete",
+      "is_variant": false,
+      "match_names": [],
+      "poly_selector_names": []
+    },
+    {
+      "name": "Find First Error",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/error-llb/find-first-error-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Tests the error status of one or more low-level functions or subVIs that produce a numeric error code as output.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error codes",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_codes",
+          "default_value": null,
+          "description": "error codes is an array of the numeric error codes assembled from local subVIs or functions. If there is no error indicated in the error in cluster, the VI tests these codes in ascending order for nonzero values. If the VI finds a nonzero value, error out reflects the error status of that input."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "source messages",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "source_messages",
+          "default_value": null,
+          "description": "source messages contains the source message you want to appear in the error out cluster if the VI finds an error in error codes . Place each message on a separate line in a string constant or control. Use of this input is optional."
+        },
+        {
+          "name": "error?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error",
+          "default_value": null,
+          "description": "error? is TRUE if the error in cluster or any of the error codes reflects an error."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Multiple Errors",
+      "category": "Dialog & User Interface",
+      "description": "Use the Multiple Errors VIs to convert an error cluster into different formats or to manipulate the attributes of an error cluster. Functions 1872 ni.com Palette Object Description Error Cluster to Array of Errors Converts a cluster of errors into an array of encoded errors. This VI returns an empty array if the error cluster does not include any errors. Convert to Legacy Error Cluster Converts an error cluster from JSON encoded format to legacy format. Convert to Encoded Error Cluster Converts ",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "error",
+          "description": "error specifies an error cluster that you use to check for errors or warnings.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error"
+        },
+        {
+          "name": "array of errors",
+          "description": "array of errors returns an array of all the error clusters, encoded in either JSON or legacy format.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "array_of_errors"
+        }
+      ]
+    },
+    {
+      "name": "Error Cluster to Array of Errors",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/error-cluster-to-array-of-errors-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Converts a cluster of errors into an array of encoded errors. This VI returns an empty array if the error cluster does not include any errors. To create a cluster of errors from multiple VIs or functions, use the Merge Errors function. Functions © National Instruments 1873",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error",
+          "default_value": null,
+          "description": "error specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "array of errors",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "array_of_errors",
+          "default_value": null,
+          "description": "array of errors returns an array of all the error clusters, encoded in either JSON or legacy format."
+        }
+      ]
+    },
+    {
+      "name": "Convert to Encoded Error Cluster",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/convert-to-encoded-error-cluster-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Converts an error cluster from legacy format to JSON encoded format. Functions 1874 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns the error from error in , encoded in JSON format."
+        }
+      ]
+    },
+    {
+      "name": "Convert to Legacy Error Cluster",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/convert-to-legacy-error-cluster-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Converts an error cluster from JSON encoded format to legacy format.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns the error from error in , encoded in legacy format."
+        }
+      ]
+    },
+    {
+      "name": "Write Error Cluster Attribute",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/write-error-cluster-attribute-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Updates the value of an attribute stored in an error cluster. If the specified attribute name is not found, this VI adds the attribute with the specified value to the error cluster. For a single cluster that stores multiple errors, this VI updates only the first error.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "attribute name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "attribute_name",
+          "default_value": null,
+          "description": "attribute name specifies the name of the attribute that you want to update."
+        },
+        {
+          "name": "JSON value",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "json_value",
+          "default_value": null,
+          "description": "JSON value specifies the value, in JSON format, to set for the attribute."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns an error cluster with the value of the specified attribute updated or with the specified attribute added."
+        },
+        {
+          "name": "created?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "created",
+          "default_value": null,
+          "description": "created? returns TRUE if the VI added the specified attribute and value to the error cluster. This output returns FALSE if the VI found the specified attribute name in the error cluster and updated the value."
+        }
+      ]
+    },
+    {
+      "name": "List Error Cluster Attributes",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/list-error-cluster-attributes-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the names of all attributes stored in an error cluster. For a single cluster that stores multiple errors, this VI lists only the attribute names of the first error. Functions 1876 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error",
+          "default_value": null,
+          "description": "error specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "attribute names",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "attribute_names",
+          "default_value": null,
+          "description": "attribute names returns the names of all attributes stored in the error cluster."
+        }
+      ]
+    },
+    {
+      "name": "Remove Error Cluster Attribute",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/remove-error-cluster-attribute-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Removes an attribute from an error cluster.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "attribute name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "attribute_name",
+          "default_value": null,
+          "description": "attribute name specifies the name of the attribute that you want to remove."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out returns an error cluster with the attribute removed. If the attribute is not found, this output returns the same error as error in ."
+        },
+        {
+          "name": "deleted?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "deleted",
+          "default_value": null,
+          "description": "deleted? indicates if the attribute is removed."
+        }
+      ]
+    },
+    {
+      "name": "Read Error Cluster Attribute",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/multierror/errors-cluster-multiple-errors/read-error-cluster-attribute-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the value of an attribute stored in an error cluster. If the attribute is not found, this VI returns an empty string.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error",
+          "default_value": null,
+          "description": "error specifies an error cluster that you use to check for errors or warnings."
+        },
+        {
+          "name": "attribute name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "attribute_name",
+          "default_value": null,
+          "description": "attribute name specifies the name of the attribute that you want to read."
+        },
+        {
+          "name": "JSON object string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "json_object_string",
+          "default_value": null,
+          "description": "JSON object string returns the JSON objects stored in the error cluster."
+        },
+        {
+          "name": "value string",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "value_string",
+          "default_value": null,
+          "description": "value string returns the value of the attribute."
+        },
+        {
+          "name": "found?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "found",
+          "default_value": null,
+          "description": "found? indicates if the attribute is found."
+        }
+      ]
+    },
+    {
+      "name": "Prompt User for Input",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/express/express-input/promptuserblock-llb/ex-inst-prompt-user-for-input-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a standard dialog box that prompts users to enter information, such as a user name and password. Dialog Box Options Option Description Message to Display Contains the text to display in the dialog box. Buttons to Display Contains the following options: • First button name— Specifies the text that appears on the first button. By default, the text on the first button is OK. • Second button name— Specifies the text that appears on the second button. By default, the text on the second butto",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "Describes error conditions that occur before this node runs."
+        },
+        {
+          "name": "Enable",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enable",
+          "default_value": null,
+          "description": "Enables or disables the Express VI. The default is ON or TRUE."
+        },
+        {
+          "name": "OK",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "ok",
+          "default_value": null,
+          "description": "Returns TRUE when you click the first button in the dialog box and FALSE when you click the second button."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "Contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Display Message to User",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/express/express-output/displaymessageblock-llb/ex-inst-display-message-to-user-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a standard dialog box that contains an alert or a message for users. Dialog Box Options Option Description Message to Display Contains the text to display in the dialog box. Buttons Contains the following options: Functions 1880 ni.com Option Description to Display • First button name— Specifies the text that appears on the first button. By default, the text on the first button is OK. • Second button name— Specifies the text that appears on the second button. By default, the text on the",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "Describes error conditions that occur before this node runs."
+        },
+        {
+          "name": "Enable",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enable",
+          "default_value": null,
+          "description": "Enables or disables the Express VI. The default is ON or TRUE."
+        },
+        {
+          "name": "Message",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "Contains the text to display in the dialog box."
+        },
+        {
+          "name": "OK?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "ok",
+          "default_value": null,
+          "description": "Returns TRUE when you click the first button in the dialog box and FALSE when you click the second button."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "Contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Write to System Log",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/systemlogging/write-to-system-log-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Writes a message to the nierrlog system log for storage and subsequent viewing.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "message",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "message",
+          "default_value": null,
+          "description": "message is the text to write to the system log."
+        },
+        {
+          "name": "severity (Error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "severity",
+          "default_value": null,
+          "description": "severity specifies how the system log classifies the message."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Wait For Front Panel Activity Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/wait-for-front-panel-activity.html",
+      "category": "Dialog & User Interface",
+      "description": "Pauses the execution of the calling VI block diagram in run mode until the function detects front panel activity in the front panel you want to monitor.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "do not wait! (False)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "do_not_wait",
+          "default_value": null,
+          "description": "If do not wait! is TRUE, the VI runs without pausing execution."
+        },
+        {
+          "name": "front panel (this VI's panel)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "front_panel",
+          "default_value": null,
+          "description": "front panel is a reference to the VI you want to monitor for front panel activity. You can wire a VI, front panel, or control reference to this input. If you wire a control reference, the function monitors the activity of the front panel containing the control. If you do not specify a reference, the function monitors the front panel activity of the VI in which you place the function. You must wire a reference to a VI or object in a local application instance . You cannot wire a reference to a VI or object in a remote application instance."
+        },
+        {
+          "name": "timeout ms (-1 never timeout)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "timeout_ms",
+          "default_value": null,
+          "description": "timeout ms specifies the time, in milliseconds, that the function waits before it lets the VI continue execution. The default value is –1, which indicates to wait indefinitely."
+        },
+        {
+          "name": "millisecond timer value",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "millisecond_timer_value",
+          "default_value": null,
+          "description": "millisecond timer value returns the value of the millisecond timer."
+        }
+      ]
+    },
+    {
+      "name": "Generate Front Panel Activity Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/generate-front-panel-activity.html",
+      "category": "Dialog & User Interface",
+      "description": "Programmatically generates front panel activity so any VI execution halted by the Wait on Front Panel Activity function continues executing. No actual changes occur on the front panel.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "front panel (this VI's panel)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "front_panel",
+          "default_value": null,
+          "description": "front panel specifies which VI the function generates front panel activity for. If you do not specify a reference to a VI, the function generates front panel activity of the VI in which you place the function. You must wire a reference to a VI in a local application instance . You cannot wire a reference to a VI in a remote application instance."
+        }
+      ]
+    },
+    {
+      "name": "Register For Events",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/register-for-events.html",
+      "category": "Dialog & User Interface",
+      "description": "Dynamically registers events. The events for which you can register depend on the type of the reference you wire to each event source input. Wire the event reg refnum out output to an Event structure or to another Register For Events function.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "event registration refnum",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_registration_refnum",
+          "default_value": null,
+          "description": "event registration refnum is a reference to an existing event registration a Register For Events function created."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "event source",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_source",
+          "default_value": null,
+          "description": "event source 1..n is a reference to an application, VI, control, or user event. References must be to local objects. You cannot wire a reference to a remote object. If you wire an array or cluster of refnums to this input, LabVIEW registers all elements of the array or cluster for the event."
+        },
+        {
+          "name": "event registration refnum",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_registration_refnum",
+          "default_value": null,
+          "description": "event reg refnum out returns the reference to a new or existing event registration."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Unregister For Events Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/unregister-for-events.html",
+      "category": "Dialog & User Interface",
+      "description": "Unregisters all events associated with an event registration refnum. Event structures that use this event registration refnum no longer receive any dynamic events. National Instruments recommends that you unregister for events when you no longer need to handle them. If you do not unregister for events, LabVIEW continues to generate and queue the events as long as the VI runs, even if no Event structure is waiting to handle them, which consumes memory and can hang the VI if you enable front panel",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "event registration refnum",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_registration_refnum",
+          "default_value": null,
+          "description": "event registration refnum is a reference to an existing event registration a Register For Events function created."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. With the following exception, this input provides standard error in functionality. This node runs normally even if an error occurred before this node runs."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Flush Event Queue Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/flush-event-queue.html",
+      "category": "Dialog & User Interface",
+      "description": "Discards the least recent notify events from one or more event queues. If the event queue that you want to discard includes filter events, this function stops at the first filter event in the queue and discards only the events that occurred previous to the stop.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "oldest event time",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "oldest_event_time",
+          "default_value": null,
+          "description": "oldest event time is the event timestamp, in milliseconds, when you want to start keeping events. This function discards all events previous to the event time you specify. This millisecond timer can accept the value returned by the Tick Count (ms) function."
+        },
+        {
+          "name": "event registration refnum",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_registration_refnum",
+          "default_value": null,
+          "description": "event registration refnum is a reference to an event registration refnum associated with the queue you want to flush. You can also wire a cluster of event registration refnums to flush more than one queue. This input is required unless the Flush Event Queue function is in an event case of an Event structure, in which case it will flush the enclosing Event structure's static event queue. If this input is wired, the Flush Event Queue function is in an event case of an Event structure, and include static events? is unwired or True, the function will flush both the dynamic event queue(s) associated with the wired refnum(s) and the Event structure's static queue."
+        },
+        {
+          "name": "include static events? (T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "include_static_events",
+          "default_value": null,
+          "description": "include static events? specifies whether you want to include the enqueued static events associated with an Event structure in the flush operation. The default is TRUE if you place the Flush Event Queue function in an event case of an Event structure. Otherwise, the default is FALSE. Note If you wire include static events? , you must place this function inside the Event structure that handles the static events you want to include or omit from the flush operation."
+        },
+        {
+          "name": "event type or object",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_type_or_object",
+          "default_value": null,
+          "description": "event type or object specifies which notify events you want to discard within the criteria set by oldest event time and keep most recent . Refer to the Details section for more information about how to specify which events you want to discard."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "keep most recent",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "keep_most_recent",
+          "default_value": null,
+          "description": "keep most recent specifies the number of most recent events to keep in the event queue. If you wire the event type or object parameter, keep most recent affects only the events of the type you specify. If you flush more than one event queue, keep most recent includes the total number of events to keep from all specified event queues. Note If you leave both oldest event time and keep most recent unwired, the function discards all events in all queues that meet any criteria set by event type or object . If you wire both oldest event time and keep most recent , this function keeps all events starting at the event time you specify and all events within the number of most recent events you specify."
+        },
+        {
+          "name": "event reg refnum out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_reg_refnum_out",
+          "default_value": null,
+          "description": "event reg refnum out returns the event registration refnum associated with the flushed event queue."
+        },
+        {
+          "name": "number of events discarded",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "number_of_events_discarded",
+          "default_value": null,
+          "description": "number of events discarded returns the total number of discarded events."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Create User Event Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/create-user-event.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns a reference to a user event. LabVIEW uses the user event data type you wire to determine the event name and data type of the event. Wire the user event out output to a Register For Events function to register for the event. Wire the user event out output to a Generate User Event function to send the event and associated data to all Event structures registered for the event. Functions 1894 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "user event data type",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_event_data_type",
+          "default_value": null,
+          "description": "user event data type is a cluster of elements or an individual element whose data type and label define the data type and name of the user event. Note LabVIEW uses owned labels to identify data the user event carries, so label each element of the input with a descriptive owned label. If you do not add a label, the user event will not appear in the Event Data Node of an Event structure when added."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "user event out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_event_out",
+          "default_value": null,
+          "description": "user event out returns the strictly typed user event refnum."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Generate User Event Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/generate-user-event.html",
+      "category": "Dialog & User Interface",
+      "description": "Broadcasts the user event you wire to the user event input and sends the user event and associated event data to each Event structure registered to handle the event.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "priority (normal)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "priority",
+          "default_value": null,
+          "description": "priority specifies the priority of the user event. If you specify high priority , the Generate User Event function enqueues the user event and associated event data into the event queue in front of any previously generated normal priority events. The default is normal priority . 0 high priority 1 normal priority (default)"
+        },
+        {
+          "name": "user event",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_event",
+          "default_value": null,
+          "description": "user event is a user event refnum the Create User Event function created."
+        },
+        {
+          "name": "event data",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "event_data",
+          "default_value": null,
+          "description": "event data is the type of data you defined in the user event data type input of the Create User Event function."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "user event out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_event_out",
+          "default_value": null,
+          "description": "user event out returns the strictly typed user event refnum."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Destroy User Event Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/destroy-user-event.html",
+      "category": "Dialog & User Interface",
+      "description": "Releases a user event reference by destroying its associated user event refnum. Any Event structures registered for this user event no longer receive the event.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "user event",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "user_event",
+          "default_value": null,
+          "description": "user event is a user event refnum the Create User Event function created."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. With the following exception, this input provides standard error in functionality. This node runs normally even if an error occurred before this node runs."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Current VI's Menubar Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/current-vi-s-menubar.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the menu reference refnum of the current VI. Use the menu reference refnum in conjunction with other Menu functions to programmatically modify the run-time menu of a VI. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference refers to the menu bar of the current VI."
+        }
+      ]
+    },
+    {
+      "name": "Get Menu Selection Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/get-menu-selection.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the item tag of the last selected menu item, optionally waiting ms timeout milliseconds. Functions © National Instruments 1899 If you use this function with an Event structure configured to handle the same menu item, the Event structure takes precedence and LabVIEW ignores the Get Menu Selection function. In any given VI, use the Event structure or the Get Menu Selection function. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI. You can obtain this refnum with the Current VI's Menubar function."
+        },
+        {
+          "name": "ms timeout (200)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "ms_timeout",
+          "default_value": null,
+          "description": "ms timeout is the maximum amount of time this function checks for a menu selection. The default is 200 ms. –1 indicates never to time out."
+        },
+        {
+          "name": "block menu (F)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "block_menu",
+          "default_value": null,
+          "description": "If block menu is TRUE, LabVIEW disables menu tracking after reading an item tag. After you process the menu selection, you must use the Enable Menu Tracking function to enable menu tracking. The default is FALSE."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "timed out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "timed_out",
+          "default_value": null,
+          "description": "If timed out is TRUE, a user selection was not made within the time specified by ms timeout ."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "item tag",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tag",
+          "default_value": null,
+          "description": "item tag is the menu item that was selected. Wire this value to a Case structure selector terminal to handle the menu selection . When you create a case to handle each menu item, enter application item tags in the case selector label to handle application menu items."
+        },
+        {
+          "name": "item path",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_path",
+          "default_value": null,
+          "description": "item path describes the position of the item in the menu hierarchy, which is in the format of a list of menu tags separated by a colon (:). For example, if you choose the Open menu item from the File menu, the item path is File:Open ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Enable Menu Tracking Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/enable-menu-tracking.html",
+      "category": "Dialog & User Interface",
+      "description": "Enables or disables tracking of menu bar selections. If you use the Get Menu Selection function to block a menu, you must use this function to enable the menu. (Real-Time Module) You cannot use this function in VIs that run on RT targets. Functions © National Instruments 1901",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI. You can obtain this refnum with the Current VI's Menubar function."
+        },
+        {
+          "name": "enable (T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enable",
+          "default_value": null,
+          "description": "enable allows you to perform menu tracking if enable is TRUE (default). If enable is FALSE, menu tracking is disabled."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Insert Menu Items Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/insert-menu-items.html",
+      "category": "Dialog & User Interface",
+      "description": "Inserts menu items specified by item names or item tags into a menu or a submenu within the menu. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu tag",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_tag",
+          "default_value": null,
+          "description": "menu tag specifies the submenu in which to insert the items. If you do not specify menu tag , the function inserts the items at the top level of the menu."
+        },
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI or to a shortcut menu of a control. You can obtain this refnum with the Current VI's Menubar function or with the MenuRef event data field of menu events."
+        },
+        {
+          "name": "item names",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_names",
+          "default_value": null,
+          "description": "item names identifies the items to insert in the menu. item names is the string that appears in the menu. You can wire either item names or item tags , in which case both names and tags have the same values. If you want to insert only one item, wire a string to item names ."
+        },
+        {
+          "name": "item tags",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tags",
+          "default_value": null,
+          "description": "item tags identifies the items to insert in the menu. item tags is the string that is returned if the menu item is selected. You can wire either item names or item tags , in which case both names and tags have the same values. If you want to insert only one item, wire a string to item tags . Use application item tags to insert application menu items."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "after item",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "after_item",
+          "default_value": null,
+          "description": "after item specifies the position where the items are inserted. after item can be a tag (string) of an existing item or a position index (zero based integer) in the menu. To insert at the beginning of the menu, wire a number less than 0 to after item . To insert at the end of the menu, wire a number larger than the number of items in the menu. You can insert application items using application tags . You can insert a separator using the application tag APP_SEPARATOR . The function always ensures that the tags of all the inserted menu items are unique to the menu hierarchy by appending numbers to the supplied tags, if necessary."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "item tags out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tags_out",
+          "default_value": null,
+          "description": "item tags out returns the actual tags of the inserted items. If the function does not find menu tag or after item (tag), the function returns an error."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Delete Menu Items Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/delete-menu-items.html",
+      "category": "Dialog & User Interface",
+      "description": "Deletes menu items from the menu or a submenu within the menu. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI or to a shortcut menu of a control. You can obtain this refnum with the Current VI's Menubar function or with the MenuRef event data field of menu events."
+        },
+        {
+          "name": "menu tag",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_tag",
+          "default_value": null,
+          "description": "menu tag specifies the submenu from which to delete items. If you do not specify menu tag , the function deletes all items from the menu."
+        },
+        {
+          "name": "items",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "items",
+          "default_value": null,
+          "description": "items can be a tag (string) of an existing item, an array of tags of existing items, a position index (zero-based integer) of an item in the menu, or an array of position indexes of items in the menu. The default is to delete all the items in the menu or submenu specified by menu tag . If any of the specified items have a submenu, the function deletes the submenu and all its contents. Use application item tags for menus or shortcut menus to delete application menu items. Because separators do not have unique tags, you can delete them using their positional indexes."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Menu Item Info Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/set-menu-item-info.html",
+      "category": "Dialog & User Interface",
+      "description": "Sets the attributes of a menu item. Unwired attributes remain unchanged. (Real-Time Module) You cannot use this function in VIs that run on RT targets. Functions © National Instruments 1905",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "item tag",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tag",
+          "default_value": null,
+          "description": "item tag identifies the menu item you want to set attributes for. If item tag is not valid, the function returns an error. Use application item tags to set attributes for application menu items."
+        },
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI or to a shortcut menu of a control. You can obtain this refnum with the Current VI's Menubar function or with the MenuRef event data field of menu events."
+        },
+        {
+          "name": "item name",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_name",
+          "default_value": null,
+          "description": "item name is the string that appears in the menu."
+        },
+        {
+          "name": "enabled",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enabled",
+          "default_value": null,
+          "description": "If enabled is FALSE, the menu item is grayed out."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "checked",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "checked",
+          "default_value": null,
+          "description": "If checked is TRUE, the menu item has a checkmark next to it."
+        },
+        {
+          "name": "short cut",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "short_cut",
+          "default_value": null,
+          "description": "short cut is the keyboard equivalent of selecting the menu item with a mouse."
+        },
+        {
+          "name": "include Ctrl key?",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "include_ctrl_key",
+          "default_value": null,
+          "description": "If include Ctrl key? is TRUE, the shortcut includes the <Ctrl> key, in addition to the shortcut key . You can set include Ctrl key? to FALSE only if you select a function key, such as <F1>, <F2>, and so on, as the shortcut key . (macOS) The key included is <Command>. (Linux) The key included is <Alt>."
+        },
+        {
+          "name": "shortcut key",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shortcut_key",
+          "default_value": null,
+          "description": "shortcut key describes the key associated with the shortcut."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Get Menu Item Info Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/get-menu-item-info.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the attributes of a menu item or menu bar. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "item tag",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tag",
+          "default_value": null,
+          "description": "item tag identifies the item whose attributes you want to return. The default is to return the menu bar attributes. Use application item tags to return application menu item attributes."
+        },
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI or to a shortcut menu of a control. You can obtain this refnum with the Current VI's Menubar function or with the MenuRef event data field of menu events."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "submenu tags",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "submenu_tags",
+          "default_value": null,
+          "description": "submenu tags are the submenu item tags if the item has a submenu."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "item name",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_name",
+          "default_value": null,
+          "description": "item name is the string that appears in the menu."
+        },
+        {
+          "name": "enabled",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "enabled",
+          "default_value": null,
+          "description": "If enabled is FALSE, the menu item is grayed out."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        },
+        {
+          "name": "checked",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "checked",
+          "default_value": null,
+          "description": "If checked is TRUE, the menu item has a checkmark next to it."
+        },
+        {
+          "name": "short cut",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "short_cut",
+          "default_value": null,
+          "description": "short cut is the keyboard equivalent of selecting this menu item with a mouse."
+        },
+        {
+          "name": "include Ctrl key?",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "include_ctrl_key",
+          "default_value": null,
+          "description": "If include Ctrl key? is TRUE, the shortcut includes the <Ctrl> key, in addition to the shortcut key . You can set include Ctrl key? to FALSE only if you select a function key, such as <F1>, <F2>, and so on, as the shortcut key . On macOS, the key included is <Command>. On Linux, the key included is <Alt>."
+        },
+        {
+          "name": "shortcut key",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shortcut_key",
+          "default_value": null,
+          "description": "shortcut key describes the key associated with the shortcut."
+        }
+      ]
+    },
+    {
+      "name": "Get Menu Short Cut Info Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/get-menu-short-cut-info.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the menu item that is accessible through a given shortcut. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "menu reference",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference",
+          "default_value": null,
+          "description": "menu reference is the reference to a menu bar in a VI. You can obtain this refnum with the Current VI's Menubar function."
+        },
+        {
+          "name": "short cut",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "short_cut",
+          "default_value": null,
+          "description": "short cut is the keyboard equivalent of selecting the menu item with a mouse."
+        },
+        {
+          "name": "include Ctrl key?",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "include_ctrl_key",
+          "default_value": null,
+          "description": "If include Ctrl key? is TRUE, the shortcut includes the <Ctrl> key, in addition to the shortcut key . You can set include Ctrl key? to FALSE only if you select a function key, such as <F1>, <F2>, and so on, as the shortcut key . (macOS) The key included is <Command>. (Linux) The key included is <Alt>."
+        },
+        {
+          "name": "shortcut key",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "shortcut_key",
+          "default_value": null,
+          "description": "shortcut key describes the key associated with the shortcut."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "menu reference out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "menu_reference_out",
+          "default_value": null,
+          "description": "menu reference out returns menu reference unchanged."
+        },
+        {
+          "name": "item tag",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_tag",
+          "default_value": null,
+          "description": "item tag is the tag of the menu item that matches the shortcut."
+        },
+        {
+          "name": "item path",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "item_path",
+          "default_value": null,
+          "description": "item path describes the position of the item in the menu hierarchy, which is in the format of a list of menu tags separated by a colon (:). For example, on Windows, if you do not change the default shortcuts and you pass in <Ctrl-O> from the menu bar reference of a VI, item path returns File:Open ."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Create Cursor From File",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/cursorutil-llb/create-cursor-from-file-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns a reference to a cursor in a cursor file. If a VI that you want to distribute as a stand-alone application or as a shared library uses a cursor from a cursor file, you must distribute the cursor file with the application or shared library. (Real-Time Module) You cannot use this VI in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "cursor file",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cursor_file",
+          "default_value": null,
+          "description": "cursor file is the path to the file that contains the cursor for which you want a reference."
+        },
+        {
+          "name": "cursor resource ID",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cursor_resource_id",
+          "default_value": null,
+          "description": "(macOS) cursor resource ID is the ID for a cursor in the resource file wired to cursor file ."
+        },
+        {
+          "name": "hotspot",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "hotspot",
+          "default_value": null,
+          "description": "hotspot contains the coordinates of the cursor hot spot starting from the upper left corner. You cannot set the hot spot for animated cursors."
+        },
+        {
+          "name": "y",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "y",
+          "default_value": null,
+          "description": "y is the vertical coordinate of the hot spot, which increases to the bottom. The default is –1, which means the VI sets the vertical coordinate of the hot spot to the vertical coordinate of the default hot spot for the cursor."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "cursor ID",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cursor_id",
+          "default_value": null,
+          "description": "cursor ID is a reference to the cursor in the cursor file . If a reference to the cursor already exists, the VI returns the existing reference."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Cursor",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/cursorutil-llb/set-cursor-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Changes the appearance of the cursor on the front panel of a VI. Wire data to the icon input to determine the polymorphic instance to use or manually select the instance. (Real-Time Module) You cannot use this VI in VIs that run on RT targets. • Set Cursor (Icon Pict) VI • Set Cursor (Cursor ID) VI Examples Refer to the following example files included with LabVIEW. • labview\\examples\\Dialog and User Interface\\Cursor\\Change Cursor Icon.vi Set Cursor (Icon Pict) VI Set Cursor (Icon Pict) VI Chang",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "icon",
+          "description": "icon is the system or LabVIEW cursor you want to use on the front panel of the VI. Functions 1914 ni.com 0 Uses the default LabVIEW cursor. For example, if automatic tool selection is enabled and you move the cursor over a ring control, LabVIEW uses the cursor of the Operating tool. If you move the cursor over a string control, LabVIEW uses the cursor of the Labeling tool. 1 (Windows) LabVIEW uses this system cursor. (macOS and Linux) LabVIEW uses the system cursor that corresponds to this Windo",
+          "default_value": "LabVIEW cursor",
+          "enum_values": null,
+          "python_param": "icon"
+        }
+      ]
+    },
+    {
+      "name": "Destroy Cursor",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/cursorutil-llb/destroy-cursor-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Closes a reference to a cursor and changes the cursor to the default cursor in any VIs using the reference. (Real-Time Module) You cannot use this VI in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "cursor ID",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cursor_id",
+          "default_value": null,
+          "description": "cursor ID is the cursor reference you want to close."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Set Busy",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/cursorutil-llb/set-busy-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Changes the appearance of the cursor on the front panel of a VI to the system busy cursor. You also can use this VI to disable the mouse and keyboard on the front panel. Use the Unset Busy VI to change the cursor back to the default LabVIEW cursor and to enable the mouse and keyboard again. Using the Set Busy VI is similar to using the Set Cursor VI and wiring 1 to the icon input. (Real-Time Module) You cannot use this VI in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "cursor ID",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "cursor_id",
+          "default_value": null,
+          "description": "cursor ID is a reference to the cursor you want to use on the front panel of the VI. The default is the system busy cursor."
+        },
+        {
+          "name": "VI reference (current VI)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "vi_reference",
+          "default_value": null,
+          "description": "VI reference is a reference to the VI for which you want to change the cursor. The default is a reference to the current VI."
+        },
+        {
+          "name": "disable click? (T)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "disable_click",
+          "default_value": null,
+          "description": "If disable click? is TRUE (default), the VI disables the mouse and keyboard on the front panel."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "previous cursor ID",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "previous_cursor_id",
+          "default_value": null,
+          "description": "previous cursor ID is a reference to the cursor on the front panel before this VI ran."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Unset Busy",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/utility/cursorutil-llb/unset-busy-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Changes the appearance of the cursor on the front panel of a VI from a busy cursor to the default LabVIEW cursor and enables the mouse on the front panel. Functions 1920 ni.com Use this VI only after you use the Set Busy VI. (Real-Time Module) You cannot use this VI in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "VI reference (current VI)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "vi_reference",
+          "default_value": null,
+          "description": "VI reference is a reference to the VI for which you want to change the cursor. The default is a reference to the current VI."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. With the following exception, this input provides standard error in functionality. This node runs normally even if an error occurred before this node runs."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Control Help Window Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/control-help-window.html",
+      "category": "Dialog & User Interface",
+      "description": "Modifies the Context Help window by showing, hiding, or by repositioning the window. (Real-Time Module) You cannot use this function in VIs that run on RT targets. Functions 1922 ni.com",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Show",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "show",
+          "default_value": null,
+          "description": "If Show is TRUE, LabVIEW displays the Context Help window. If FALSE, LabVIEW hides the Context Help window. The default is to maintain the current visibility of the Context Help window."
+        },
+        {
+          "name": "Top Left Corner",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "top_left_corner",
+          "default_value": null,
+          "description": "Top Left Corner indicates the new position of the Context Help window and contains numbers that represent points offset from the upper left corner of the screen."
+        },
+        {
+          "name": "Vertical",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "vertical",
+          "default_value": null,
+          "description": "Vertical is the number of points to place the Context Help window below the upper left corner of the screen."
+        }
+      ]
+    },
+    {
+      "name": "Get Help Window Status Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/get-help-window-status.html",
+      "category": "Dialog & User Interface",
+      "description": "Returns the status and the position of the Context Help window. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Show",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "show",
+          "default_value": null,
+          "description": "If Show is TRUE, the Context Help window is visible. If FALSE, the Context Help window is not visible."
+        },
+        {
+          "name": "Top Left Corner",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "top_left_corner",
+          "default_value": null,
+          "description": "Top Left Corner indicates the position of the Context Help window and contains numbers that represent points offset from the upper left corner of the screen."
+        },
+        {
+          "name": "Vertical",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "vertical",
+          "default_value": null,
+          "description": "Vertical is the number of points that the Context Help window is below the upper left corner of the screen."
+        }
+      ]
+    },
+    {
+      "name": "Control Online Help Function",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/functions/control-online-help.html",
+      "category": "Dialog & User Interface",
+      "description": "Controls a compiled help file by displaying the table of contents, jumping to a specific topic in the file, or closing the help file. You can create a compiled help file and use this function to link from a VI to the help file. You also can use this function to display an HTML file in the default browser. (Real-Time Module) You cannot use this function in VIs that run on RT targets.",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "docs_enriched",
+      "terminals": [
+        {
+          "name": "Operation",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "operation",
+          "default_value": null,
+          "description": "Operation is the operation to perform on the help file. 0 Contents —Displays the table of contents of the help file. If you use this function to control a .chm file, setting this input to 0 displays the table of contents, index, or search tab, depending on which tab was visible the last time you closed the .chm file. 1 Key —Displays a specific topic in the help file using a keyword in the help file index or using the name of an individual HTML file in the compiled help file. 2 Close —Closes the help file."
+        },
+        {
+          "name": "String to search for",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "string_to_search_for",
+          "default_value": null,
+          "description": "String to search for is the index keyword or HTML filename for the topic in the help file that you want to display. The default is an empty string. LabVIEW ignores this string if Operation is 0 or 2. If this string contains an index keyword, the string must match the index keyword as it appears in the help file index. To jump to a topic with a multi-level index keyword, enter the first-level index keyword, a colon, and the second-level index keyword. Do not separate the elements with spaces. For example, a error codes:GPIB string jumps to a topic with a first-level index keyword of error codes and a second-level index keyword of GPIB . If Path to the help file contains a path to an HTML Help ( .chm ) file, this string can contain the filename ( .htm or .html ) of an individual HTML file in the HTML Help project."
+        },
+        {
+          "name": "Path to the help file",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "path_to_the_help_file",
+          "default_value": null,
+          "description": "Path to the help file is the path or symbolic path to the compiled help file you want to control. The help file can have a .chm or .hlp extension. (macOS and Linux) If this input contains a path to a .chm file and the file does not exist, LabVIEW ignores this input. However, if String to search for contains an HTML filename and that HTML file is in the help\\html\\ help .chm directory where help .chm is the filename you wire to this input, LabVIEW displays that HTML file in the default browser. If this input contains a path to a .chm file and String to search for contains an index keyword, this function does not display an HTML file."
+        },
+        {
+          "name": "error in (no error)",
+          "index": null,
+          "direction": "in",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_in",
+          "default_value": null,
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality."
+        },
+        {
+          "name": "error out",
+          "index": null,
+          "direction": "out",
+          "type": null,
+          "enum_values": null,
+          "python_param": "error_out",
+          "default_value": null,
+          "description": "error out contains error information. This output provides standard error out functionality."
+        }
+      ]
+    },
+    {
+      "name": "Open URL in Default Browser",
+      "doc_url": "https://www.ni.com/docs/en-US/bundle/labview-api-ref/page/vi-lib/platform/browser-llb/open-url-in-default-browser-vi.html",
+      "category": "Dialog & User Interface",
+      "description": "Displays a URL or HTML file in the default Web browser. If the URL or path you wire to this VI contains a space character, the VI encodes the space as %20 before displaying the URL or HTML file in the Web browser. Wire data to the URL input to determine the polymorphic instance to use or manually select the instance. (Real-Time Module) You cannot use this VI in VIs that run on RT targets. • Open URL in Default Browser (string) VI • Open URL in Default Browser (path) VI Open URL in Default Browse",
+      "vi_path": null,
+      "is_polymorphic": false,
+      "python_hint": null,
+      "status": "needs_terminals",
+      "terminals": [
+        {
+          "name": "URL",
+          "description": "URL is the URL you want to display in the default Web browser. For example, wire http://www.site.com/report.html to this input to display the HTML file report.html on the Web Server www.site.com in the browser.",
+          "default_value": "Web browser",
+          "enum_values": null,
+          "python_param": "url"
+        },
+        {
+          "name": "error in (no error)",
+          "description": "Functions 1926 ni.com error in describes error conditions that occur before this node runs. This input provides standard error in functionality.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error_in_no_error"
+        },
+        {
+          "name": "URL out",
+          "description": "URL out is the URL displayed in the Web browser.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "url_out"
+        },
+        {
+          "name": "error out",
+          "description": "error out contains error information. This output provides standard error out functionality. Open URL in Default Browser (path) VI Open URL in Default Browser (path) VI Displays a URL or HTML file in the default Web browser. If the URL or path you wire to this VI contains a space character, the VI encodes the space as %20 before displaying the URL or HTML file in the Web browser. Wire data to the URL input to determine the polymorphic instance to use or manually select the instance. (Real-Time M",
+          "default_value": "Browser (path) VI Open URL in Default Browser (path) VI Displays a URL or HTML file in the default Web browser",
+          "enum_values": null,
+          "python_param": "error_out"
+        },
+        {
+          "name": "path",
+          "description": "path is the path to the HTML file you want to display in the default Web browser. If the path is relative, the VI interprets the path as relative to the application directory, such as the labview directory or the directory containing the stand-alone application.",
+          "default_value": "Web browser",
+          "enum_values": null,
+          "python_param": "path"
+        },
+        {
+          "name": "error in (no error)",
+          "description": "error in describes error conditions that occur before this node runs. This input provides standard error in functionality.",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "error_in_no_error"
+        },
+        {
+          "name": "URL out",
+          "description": "Functions",
+          "default_value": null,
+          "enum_values": null,
+          "python_param": "url_out"
+        }
+      ]
+    }
+  ]
+}

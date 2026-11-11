@@ -489,7 +489,7 @@
         "main"
       ],
       "path": "scripts/build_desktop_agent_exe.py",
-      "sha256": "7ee0c53ef1b3102bb58db9d77494bb43b0d92d3801947f858675fef3a8a9037f"
+      "sha256": "d135c57307222db13a6ae8aaf58fae5df473a05eaa4876503c68c1a77c4c717f"
     },
     {
       "cli_flags": [],

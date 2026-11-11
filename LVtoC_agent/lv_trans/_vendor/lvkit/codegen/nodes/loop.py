@@ -1,0 +1,965 @@
+# Vendored from lvkit 0.8.12 (Apache-2.0); modified by LVtoC for private imports or parser integration.
+"""Code generator for loop structures (while, for)."""
+
+from __future__ import annotations
+
+import ast
+
+from lv_trans._vendor.lvkit.graph.models import AnyGraphNode, LoopNode
+from lv_trans._vendor.lvkit.models import LVType, LVTypeKind, Tunnel, TunnelMode, TunnelTerminal
+
+from ..ast_utils import (
+    build_assign,
+    default_value_expr,
+    parse_expr,
+    sanitize_state_var_suffix,
+    to_var_name,
+)
+from ..context import CodeGenContext
+from ..errors import CodeGenError
+from ..fragment import CodeFragment
+
+
+def _when_condition(
+    tunnel: Tunnel, write: ast.stmt, ctx: CodeGenContext, node: LoopNode
+) -> ast.stmt:
+    """An output tunnel's per-iteration write. A Conditional tunnel takes the
+    iteration's value only when its condition terminal is True, so its write
+    is wrapped in ``if <condition>:``."""
+    if tunnel.condition_terminal_uid is None:
+        return write
+    condition = ctx.resolve(tunnel.condition_terminal_uid)
+    if condition is None:
+        raise CodeGenError(
+            "Conditional tunnel's condition terminal is not wired", node
+        )
+    return ast.If(test=parse_expr(condition), body=[write], orelse=[])
+
+
+def _tunnel_is_input(outer_term_uid: str | None, term_by_id: dict) -> bool:
+    """True iff this lpTun is an INPUT tunnel — decided by its OUTER terminal's
+    direction, not by whether ``ctx.resolve`` finds a var. An OUTPUT tunnel's
+    outer can also resolve (through the loop to the body value), so a
+    resolve-truthiness test misclassifies the output accumulator as an input
+    array — dropping its accumulation and leaking it into the loop bound."""
+    t = term_by_id.get(outer_term_uid)
+    return t is not None and t.direction == "input"
+
+
+def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
+    """Generate code for a loop structure."""
+    loop_type = node.loop_type or "whileLoop"
+    tunnels = ctx.tunnels(node)
+    inner_nodes = ctx.child_nodes(node)
+
+    pre_loop_stmts: list[ast.stmt] = []
+    bindings: dict[str, str] = {}
+
+    # Create child context for loop interior (increment depth for nested loops)
+    inner_ctx = ctx.child(increment_loop_depth=True)
+
+    # Track shift register variable names for update statements
+    shift_reg_vars: dict[str, str] = {}  # lSR outer_terminal -> var_name
+    # lSR outer terminals whose left side is wired from OUTSIDE the loop
+    # (an initializer). These are local accumulators: their right-side value
+    # must be fed back into the local each iteration so the loop advances.
+    # An UNINITIALIZED lSR (not in this set) is LabVIEW's functional-global
+    # idiom -- it persists across CALLS via a module global (see below), so
+    # its local must NOT be overwritten mid-loop; a separate branch reads the
+    # pre-update value after the loop (e.g. the OpenG "Changed?" family).
+    initialized_sr_outers: set[str] = set()
+    # (global_name, lsr_outer_term, fallback_shift_var) for uninitialized
+    # SRs -- written back to the module global after the loop so the next
+    # VI call sees them. The final value used is looked up after step 5
+    # (falls back to fallback_shift_var if the paired rSR never got a
+    # binding, i.e. the SR is truly never written to).
+    uninitialized_sr_writebacks: list[tuple[str, str, str]] = []
+
+    # Terminal lookup for uninitialized shift registers: the outer tunnel
+    # terminal carries its own lv_type (from the connector-pane XML) even
+    # when nothing is wired in, so we don't need to trace data flow to
+    # find a default value.
+    term_by_id = {t.id: t for t in node.terminals}
+
+    # 1. Process INPUT tunnels (lSR, lpTun)
+    for tunnel in tunnels:
+        tunnel_type = tunnel.tunnel_type
+        outer_term = tunnel.outer_terminal_uid
+        inner_term = tunnel.inner_terminal_uid
+
+        if not outer_term or not inner_term:
+            continue
+
+        if tunnel_type == "lSR":
+            # Shift register: init variable from outer, bind inner
+            outer_var = ctx.resolve(outer_term)
+            if outer_var:
+                shift_var = _unique_shift_var_name(_make_var_name(tunnel, ctx), ctx)
+                pre_loop_stmts.append(build_assign(shift_var, parse_expr(outer_var)))
+                inner_ctx.bind(inner_term, shift_var)
+                shift_reg_vars[outer_term] = shift_var
+                initialized_sr_outers.add(outer_term)
+                # An array-typed shift register carries an array; track it so the
+                # module arrayify pass broadcasts operators over it (e.g. an
+                # element-wise Add of the accumulator to a per-iteration array,
+                # inlined past the per-node hook -- MD5's block-state update).
+                _sr_t = term_by_id.get(outer_term)
+                if (
+                    _sr_t is not None
+                    and _sr_t.lv_type is not None
+                    and _sr_t.lv_type.kind == LVTypeKind.ARRAY
+                ):
+                    ctx.array_vars.add(shift_var)
+            else:
+                # Uninitialized shift register: nothing wired into the
+                # left terminal from outside the loop. In LabVIEW this is
+                # the LV2/functional-global idiom -- the value PERSISTS
+                # ACROSS CALLS to the VI. Lower to a module-level global,
+                # seeded to the SR's type default, that this call site
+                # reads at loop entry and writes back after the loop.
+                global_name = f"_lv_state_{sanitize_state_var_suffix(outer_term)}"
+                sr_lv_type = None
+                outer_sr_term = term_by_id.get(outer_term)
+                inner_sr_term = term_by_id.get(inner_term)
+                if outer_sr_term is not None:
+                    sr_lv_type = outer_sr_term.lv_type
+                elif inner_sr_term is not None:
+                    sr_lv_type = inner_sr_term.lv_type
+                ctx.add_module_global(global_name, default_value_expr(sr_lv_type))
+
+                shift_var = _unique_shift_var_name(_make_var_name(tunnel, ctx), ctx)
+                pre_loop_stmts.append(ast.Global(names=[global_name]))
+                pre_loop_stmts.append(
+                    build_assign(shift_var, ast.Name(id=global_name, ctx=ast.Load()))
+                )
+                inner_ctx.bind(inner_term, shift_var)
+                shift_reg_vars[outer_term] = shift_var
+                # Resolved to the paired rSR's FINAL bound variable once
+                # step 5 runs (falls back to shift_var, unmodified, if
+                # this SR is never written to -- see step 5's docstring
+                # for why the rSR update does not mutate shift_var itself).
+                uninitialized_sr_writebacks.append((global_name, outer_term, shift_var))
+
+        elif tunnel_type == "lpTun" and _tunnel_is_input(outer_term, term_by_id):
+            # INPUT tunnel (outer terminal direction is "input"): its outer has a
+            # source feeding the loop. Classify by DIRECTION, not by whether
+            # resolve() finds a var — an OUTPUT tunnel's outer can also resolve
+            # (through the loop to the body value), which would misclassify the
+            # accumulator as an input array and drop its accumulation.
+            outer_var = ctx.resolve(outer_term)
+            if outer_var:
+                # While loops: pass the whole value through
+                # For loops: defer binding until we know enumerate vs range
+                if loop_type != "forLoop":
+                    inner_ctx.bind(inner_term, outer_var)
+                # For forLoop lpTun, binding happens after we determine loop style
+
+    # 2. Process OUTPUT tunnels - set up accumulators for lpTun (For loops)
+    # lMax is ALWAYS the N terminal (iteration count) -- corpus-verified
+    # (lMax count == loopLimitDCO count). It is never an auto-indexed
+    # accumulator; the real indexing/accumulator output is an lpTun tunnel
+    # (handled below).
+    #
+    # For For loops, lpTun OUTPUT tunnels are auto-indexed by default
+    # (they accumulate into arrays, not just return last value)
+    accum_tunnels: list[tuple[Tunnel, str]] = []  # (tunnel, accum_var) — indexed
+    # (tunnel, var) for indexing-DISABLED output tunnels: the loop's LAST-value
+    # output, a scalar assigned each iteration rather than accumulated.
+    lastval_tunnels: list[tuple[Tunnel, str]] = []
+    n_terminal_var: str | None = None  # For loop count
+
+    for tunnel in tunnels:
+        tunnel_type = tunnel.tunnel_type
+        outer_term = tunnel.outer_terminal_uid
+        inner_term = tunnel.inner_terminal_uid
+
+        if not outer_term or not inner_term:
+            continue
+
+        if tunnel_type == "lMax":
+            # N terminal: try to get count from outer terminal
+            outer_var = ctx.resolve(outer_term)
+            if outer_var:
+                # Check if array type - use len(), otherwise direct
+                lv_type = _get_terminal_type(outer_term, ctx)
+                if lv_type and lv_type.kind == LVTypeKind.ARRAY:
+                    n_terminal_var = f"len({outer_var})"
+                else:
+                    # Integer or unknown - use directly
+                    n_terminal_var = outer_var
+
+        elif tunnel_type == "lpTun" and not _tunnel_is_input(outer_term, term_by_id):
+            # A loop's lpTun OUTPUT tunnel (outer terminal direction is
+            # "output"). Its mode decides the shape:
+            # - INDEXING (default): auto-indexed into an array (accumulate).
+            # - LAST_VALUE (indexing disabled): the LAST-iteration value, a
+            #   scalar; assigned each pass, seeded to the type default so a
+            #   0-iteration loop -- or a Conditional tunnel whose condition is
+            #   never True -- yields the default. A While loop's body always
+            #   runs at least once, so its plain last value is just the body
+            #   value, bound after the loop (step 7).
+            if tunnel.mode == TunnelMode.LAST_VALUE:
+                if loop_type != "forLoop" and not tunnel.conditional:
+                    continue
+                # Disambiguate the generic fallback name ("value") so two
+                # last-value tunnels in one VI don't collapse to one var and
+                # clobber each other (mirrors the shift-register handling).
+                last_var = _unique_shift_var_name(_make_var_name(tunnel, ctx), ctx)
+                # Reserve it NOW: a second last-value tunnel on THIS loop is
+                # bound only locally (not yet on the graph), so the next
+                # _unique_shift_var_name must see this name to avoid reusing
+                # it (both would clobber into one variable otherwise).
+                ctx._allocated_vars.add(last_var)
+                outer_sr_term = term_by_id.get(outer_term)
+                seed = default_value_expr(
+                    outer_sr_term.lv_type if outer_sr_term else None
+                )
+                pre_loop_stmts.append(build_assign(last_var, seed))
+                lastval_tunnels.append((tunnel, last_var))
+                bindings[outer_term] = last_var
+            else:
+                # Auto-indexed accumulator — pluralized name to avoid
+                # conflict with the inner (singular) iteration variable, made
+                # unique and reserved like a last-value tunnel's so a loop
+                # nested in this one can't reuse (and reset) it.
+                accum_var = _unique_shift_var_name(
+                    _pluralize(_make_var_name(tunnel, ctx)), ctx
+                )
+                ctx._allocated_vars.add(accum_var)
+                pre_loop_stmts.append(
+                    build_assign(accum_var, ast.List(elts=[], ctx=ast.Load()))
+                )
+                accum_tunnels.append((tunnel, accum_var))
+                bindings[outer_term] = accum_var
+
+    # Input auto-index arrays for a For loop, classified ONCE here (step 3) and
+    # reused by _build_for_loop for the loop structure — so the inner-terminal
+    # binding and the loop's iteration form can never disagree (a divergence
+    # here is what let an OUTPUT accumulator leak into the range()). Each entry
+    # is (outer_var, inner_terminal_uid).
+    for_input_arrays: list[tuple[str, str]] = []
+
+    # 3. For forLoops: bind lpTun inner terminals based on loop style
+    #    Must happen BEFORE generating inner statements
+    if loop_type == "forLoop":
+        # Separate lpTun inputs into arrays and scalars
+        # (outer_var, inner_term, outer_term)
+        lpTun_array_inputs: list[tuple[str, str, str]] = []
+        lpTun_scalar_inputs: list[tuple[str, str]] = []  # (outer_var, inner_term)
+        materialized: set[str] = set()  # literal array sources already assigned
+
+        for tunnel in tunnels:
+            if tunnel.tunnel_type == "lpTun" and _tunnel_is_input(
+                tunnel.outer_terminal_uid, term_by_id
+            ):
+                outer_var = ctx.resolve(tunnel.outer_terminal_uid)
+                # A literal source (e.g. a list/array constant) can't be iterated
+                # or indexed by a bare value-derived name, so materialize it into
+                # a real local before the loop instead of leaving it undefined.
+                if outer_var and not outer_var.isidentifier():
+                    literal = outer_var
+                    outer_var = to_var_name(literal) or "items"
+                    if outer_var not in materialized:
+                        pre_loop_stmts.append(
+                            build_assign(outer_var, parse_expr(literal))
+                        )
+                        materialized.add(outer_var)
+                if outer_var and tunnel.inner_terminal_uid:
+                    outer_term = tunnel.outer_terminal_uid
+                    inner_term = tunnel.inner_terminal_uid
+                    lv_type = _get_terminal_type(outer_term, ctx)
+                    # Treat as array if type is array OR unknown (backward compat)
+                    # Only treat as scalar if type is known and NOT an array
+                    is_array = lv_type is None or lv_type.kind == LVTypeKind.ARRAY
+                    # A PASSTHROUGH input tunnel (LabVIEW "Disable Indexing")
+                    # passes the WHOLE value each iteration even when it's an
+                    # array — so it's a scalar pass-through, not auto-indexed.
+                    if tunnel.mode == TunnelMode.PASSTHROUGH:
+                        lpTun_scalar_inputs.append((outer_var, inner_term))
+                    elif is_array:
+                        lpTun_array_inputs.append((outer_var, inner_term, outer_term))
+                    else:
+                        # Known scalar type: pass through directly (no indexing)
+                        lpTun_scalar_inputs.append((outer_var, inner_term))
+
+        # Single source of truth for the loop's input arrays: _build_for_loop
+        # reuses exactly this set (never re-scans the tunnels), so the iteration
+        # form matches the bindings emitted just below.
+        for_input_arrays = [
+            (outer_var, inner) for outer_var, inner, _ in lpTun_array_inputs
+        ]
+
+        # Bind scalar inputs directly - same value each iteration
+        for outer_var, inner_term in lpTun_scalar_inputs:
+            inner_ctx.bind(inner_term, outer_var)
+
+        # Decide: enumerate (single array, no N) vs indexed access for arrays
+        depth = ctx.loop_depth
+        idx_var = "ijklmn"[depth] if depth < 6 else f"idx_{depth}"
+
+        # The loop's iteration terminal (the LabVIEW `i` counter — a plain output
+        # Terminal, not a tunnel) is the Python loop index. Bind it so code inside
+        # the body reads `i`, not the terminal's default 0. Both the enumerate and
+        # the range(...) forms emit `idx_var` as the loop variable.
+        iter_term = next(
+            (
+                t
+                for t in node.terminals
+                if t.direction == "output" and not isinstance(t, TunnelTerminal)
+            ),
+            None,
+        )
+        if iter_term is not None:
+            inner_ctx.bind(iter_term.id, idx_var)
+
+        if len(lpTun_array_inputs) == 1 and not n_terminal_var:
+            # Single array, no N terminal: use enumerate, bind to singular form
+            outer_var, inner_term, _ = lpTun_array_inputs[0]
+            item_var = _singularize(outer_var, inner_ctx)
+            inner_ctx.bind(inner_term, item_var)
+        else:
+            # Multiple arrays or N terminal: use indexed access
+            for outer_var, inner_term, _ in lpTun_array_inputs:
+                inner_ctx.bind(inner_term, f"{outer_var}[{idx_var}]")
+
+    # 4. Generate inner node code
+    inner_stmts = _generate_inner(inner_nodes, inner_ctx)
+
+    # 4. Add output-tunnel writes at end of loop body: append for indexed
+    # accumulators, plain assignment for last-value (indexing-disabled) tunnels.
+    for tunnel, accum_var in accum_tunnels:
+        inner_term = tunnel.inner_terminal_uid
+        inner_val = inner_ctx.resolve(inner_term)
+        if inner_val and inner_val != accum_var:
+            append = ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(
+                        value=ast.Name(id=accum_var, ctx=ast.Load()),
+                        attr="append",
+                        ctx=ast.Load(),
+                    ),
+                    args=[parse_expr(inner_val)],
+                    keywords=[],
+                )
+            )
+            inner_stmts.append(_when_condition(tunnel, append, inner_ctx, node))
+
+    for tunnel, last_var in lastval_tunnels:
+        inner_val = inner_ctx.resolve(tunnel.inner_terminal_uid)
+        if inner_val and inner_val != last_var:
+            assign = build_assign(last_var, parse_expr(inner_val))
+            inner_stmts.append(_when_condition(tunnel, assign, inner_ctx, node))
+
+    # 5. Handle shift register updates (rSR) at end of loop body
+    #
+    # Pair each rSR with its lSR by ORDER of appearance (first lSR <-> first
+    # rSR, second <-> second, ...): the graph-based tunnel reconstruction
+    # (graph/operations.py::_tunnels_from_terminals) never populates
+    # Tunnel.paired_terminal_uid -- only the legacy parser path
+    # (parser/nodes/loop.py::_pair_shift_registers) does, using this exact
+    # same positional heuristic (LabVIEW lists shift-register tunnels in
+    # matching left/right order). Without this, rSR-to-lSR correlation was
+    # silently unreachable and the update statement below never fired for
+    # ANY shift register (init'd or not) -- a real value written into rSR
+    # would just sit in its own freshly-named variable, never written back
+    # into the lSR's local, so the next loop *iteration* (not call) would
+    # keep reading the stale initial value.
+    lsr_outers_ordered = [
+        t.outer_terminal_uid for t in tunnels if t.tunnel_type == "lSR"
+    ]
+    rsr_outers_ordered = [
+        t.outer_terminal_uid for t in tunnels if t.tunnel_type == "rSR"
+    ]
+    rsr_to_lsr_outer = dict(zip(rsr_outers_ordered, lsr_outers_ordered, strict=False))
+
+    # Feedback writes (lSR local <- rSR's new value) are emitted AFTER every
+    # updated_var assignment, so cross-register reads in the same iteration
+    # still see the previous values -- LabVIEW updates all shift registers
+    # together at the iteration boundary.
+    sr_feedbacks: list[tuple[str, str]] = []  # (lsr_var, updated_var)
+    for tunnel in tunnels:
+        tunnel_type = tunnel.tunnel_type
+        outer_term = tunnel.outer_terminal_uid
+        inner_term = tunnel.inner_terminal_uid
+
+        if tunnel_type != "rSR" or not outer_term or not inner_term:
+            continue
+
+        # Find paired lSR to get the shift variable name
+        rsr_shift_var: str | None = None
+        lsr_outer = rsr_to_lsr_outer.get(outer_term)
+        if lsr_outer and lsr_outer in shift_reg_vars:
+            rsr_shift_var = shift_reg_vars[lsr_outer]
+
+        if rsr_shift_var:
+            inner_val = inner_ctx.resolve(inner_term)
+            if inner_val and inner_val != rsr_shift_var:
+                # Write the new value into a DISTINCT variable rather than
+                # mutating rsr_shift_var (the lSR-bound local) in place.
+                updated_var = ctx.make_output_var(
+                    f"{rsr_shift_var}_updated",
+                    node.id,
+                    terminal_id=outer_term,
+                )
+                inner_stmts.append(build_assign(updated_var, parse_expr(inner_val)))
+                # Feed the new value back into the lSR local for the NEXT
+                # iteration when the SR is INITIALIZED (a local accumulator):
+                # its next value is whatever the body wired to the right side
+                # -- `counter + 1`, a case-merged array, the found index + 1 --
+                # and it MUST advance each iteration regardless of whether that
+                # expression textually mentions the SR var. An UNINITIALIZED SR
+                # is skipped: it is the functional-global idiom whose state
+                # persists across CALLS via the module global below, and whose
+                # pre-update value is read by a post-loop branch (the OpenG
+                # "Changed?" `old != new`), so an in-loop write would clobber it.
+                if lsr_outer in initialized_sr_outers:
+                    sr_feedbacks.append((rsr_shift_var, updated_var))
+                    # A post-loop reader of an initialized SR reads the
+                    # loop-carried variable -- its initial value when the loop
+                    # runs 0 times, the last fed-back value otherwise -- NOT the
+                    # body-local updated_var, which is unbound if the body never
+                    # executes (e.g. an empty input array).
+                    bindings[outer_term] = rsr_shift_var
+                else:
+                    # Uninitialized (functional-global) SR: the module-global
+                    # writeback below reads this fresh updated_var.
+                    bindings[outer_term] = updated_var
+            else:
+                bindings[outer_term] = rsr_shift_var
+
+    for lsr_var, updated_var in sr_feedbacks:
+        inner_stmts.append(
+            build_assign(lsr_var, ast.Name(id=updated_var, ctx=ast.Load()))
+        )
+
+    # Resolve uninitialized-SR writebacks now that step 5 has run: use the
+    # paired rSR's final bound value (the fresh "updated" variable above)
+    # if one exists, else fall back to the unmodified seed (the SR is
+    # never written to -- persists the same value forever).
+    lsr_to_rsr_outer = {v: k for k, v in rsr_to_lsr_outer.items()}
+    resolved_sr_writebacks: list[tuple[str, str]] = []
+    for global_name, lsr_outer_term, fallback_var in uninitialized_sr_writebacks:
+        rsr_outer_term = lsr_to_rsr_outer.get(lsr_outer_term)
+        final_var = (
+            bindings.get(rsr_outer_term, fallback_var)
+            if rsr_outer_term
+            else fallback_var
+        )
+        resolved_sr_writebacks.append((global_name, final_var))
+
+    # 6. Build the loop
+    stop_condition_var: str | None = None
+    loop_ast: ast.While | ast.For
+    if loop_type == "whileLoop":
+        loop_ast, stop_condition_var = _build_while_loop(node, inner_stmts, inner_ctx)
+    else:
+        loop_ast = _build_for_loop(
+            node, inner_stmts, inner_ctx, n_terminal_var, for_input_arrays
+        )
+
+    # 7. Handle lpTun outputs (last value)
+    for tunnel in tunnels:
+        tunnel_type = tunnel.tunnel_type
+        outer_term = tunnel.outer_terminal_uid
+        inner_term = tunnel.inner_terminal_uid
+
+        if tunnel_type != "lpTun" or not outer_term or not inner_term:
+            continue
+
+        # Only if not already bound (it might be an input tunnel)
+        if outer_term not in bindings:
+            inner_val = inner_ctx.resolve(inner_term)
+            if inner_val:
+                bindings[outer_term] = inner_val
+
+    # Add initialization for while loop stop condition
+    # (condition is computed inside loop, so we init to False before)
+    # Skip if the variable is already a function parameter or if the
+    # resolved value is an expression (not a valid assignment target)
+    if stop_condition_var:
+        param_names = ctx.parameter_var_names()
+        is_identifier = stop_condition_var.isidentifier()
+        if is_identifier and stop_condition_var not in param_names:
+            pre_loop_stmts.append(
+                build_assign(stop_condition_var, ast.Constant(value=False))
+            )
+
+    # Write uninitialized-SR locals back to their module globals so the
+    # persisted value is visible on the VI's next call.
+    writeback_stmts: list[ast.stmt] = [
+        build_assign(global_name, ast.Name(id=final_var, ctx=ast.Load()))
+        for global_name, final_var in resolved_sr_writebacks
+    ]
+
+    all_stmts = pre_loop_stmts + [loop_ast] + writeback_stmts
+    return CodeFragment(
+        statements=all_stmts,
+        bindings=bindings,
+        imports=inner_ctx.imports,
+    )
+
+
+def _make_var_name(tunnel: Tunnel, ctx: CodeGenContext | None = None) -> str:
+    """Generate a variable name from tunnel info.
+
+    Priority:
+    1. Use outer source terminal name (if available from context flow)
+    2. Use downstream destination name (if source is unnamed)
+    3. Semantic inference based on tunnel type and data type
+    4. Fall back to generic names
+    """
+    outer = tunnel.outer_terminal_uid
+
+    # Try to get name from the source feeding this tunnel
+    if ctx:
+        source_name = _get_source_terminal_name(outer, ctx)
+        if source_name:
+            return to_var_name(source_name)
+
+        # Try downstream: where does this value ultimately go?
+        dest_name = _get_dest_terminal_name(outer, ctx)
+        if dest_name:
+            return to_var_name(dest_name)
+
+    # Semantic naming based on tunnel type
+    if tunnel.tunnel_type == "lSR":
+        # Shift registers: use semantic names based on common patterns
+        # Try to infer from the data type or use generic names
+        lv_type = _get_terminal_type(outer, ctx) if ctx else None
+        if lv_type and lv_type.kind == LVTypeKind.ARRAY:
+            return "collected"
+        # A string- or numeric-specific name ("accumulated_str"/"counter") would
+        # key on underlying_type, not kind -- kind is only ever an LVTypeKind
+        # family value (never "string"/"int"/"float"), so those checks were dead.
+        # That refinement isn't wired up; fall through to the generic name.
+        return "state"
+
+    # Fall back to generic tunnel name
+    return "value"
+
+
+def _unique_shift_var_name(base_name: str, ctx: CodeGenContext) -> str:
+    """Disambiguate a shift-register variable name against ones already
+    bound in this VI.
+
+    _make_var_name() falls back to a generic name ("state", "counter", ...)
+    whenever it has no naming hint -- a loop with TWO such shift registers
+    (e.g. two independent uninitialized SRs, as in the OpenG "Periodic
+    Trigger" idiom) would otherwise both get the SAME Python variable,
+    silently clobbering one with the other's seed value. Mirrors
+    _singularize()'s conflict-resolution pattern.
+    """
+    if not ctx.var_name_in_use(base_name):
+        return base_name
+    suffix = 2
+    candidate = f"{base_name}_{suffix}"
+    while ctx.var_name_in_use(candidate):
+        suffix += 1
+        candidate = f"{base_name}_{suffix}"
+    return candidate
+
+
+def _pluralize(var_name: str) -> str:
+    """Convert a variable name to plural form for accumulator naming.
+
+    Examples:
+        stripped_path -> stripped_paths
+        name -> names
+        entry -> entries
+        box -> boxes
+
+    This ensures accumulator variable names don't conflict with
+    inner iteration variables derived from the same source.
+    """
+    base = var_name.lower()
+
+    # If already plural-looking, add _list suffix
+    if base.endswith("s") and not base.endswith("ss"):
+        return f"{var_name}_list"
+
+    # Common plural transformations
+    if base.endswith("y") and len(base) > 1 and base[-2] not in "aeiou":
+        return base[:-1] + "ies"  # entry -> entries
+    if base.endswith(("s", "x", "ch", "sh")):
+        return base + "es"  # box -> boxes
+    return base + "s"  # name -> names
+
+
+def _singularize(array_var: str, ctx: CodeGenContext) -> str:
+    """Derive singular item name from array variable name.
+
+    Examples:
+        methods -> method
+        items -> item
+        values -> value
+        data -> datum (or data_item)
+        array -> element
+
+    For nested loops with name conflicts, appends a number.
+    """
+    base = array_var.lower()
+
+    # Common plural -> singular transformations
+    if base.endswith("ies"):
+        singular = base[:-3] + "y"  # entries -> entry
+    elif base.endswith("ses") or base.endswith("xes") or base.endswith("ches"):
+        singular = base[:-2]  # boxes -> box, matches -> match
+    elif base.endswith("s") and len(base) > 1:
+        singular = base[:-1]  # methods -> method
+    elif base == "data":
+        singular = "datum"
+    elif base == "array":
+        singular = "element"
+    else:
+        singular = base + "_item"
+
+    # Check for conflicts with existing bindings
+    candidate = singular
+    suffix = 2
+    while ctx.var_name_in_use(candidate):
+        candidate = f"{singular}_{suffix}"
+        suffix += 1
+
+    return candidate
+
+
+def _get_source_terminal_name(terminal_uid: str, ctx: CodeGenContext) -> str | None:
+    """Get the name of the source feeding a terminal.
+
+    Traces back through data flow to find a named source (FP control, constant).
+    """
+    flow_info = ctx.get_source(terminal_uid)
+    if not flow_info:
+        return None
+
+    if flow_info.src_parent_name:
+        return flow_info.src_parent_name
+
+    # Recurse to trace further back
+    if flow_info.src_terminal and flow_info.src_terminal != terminal_uid:
+        return _get_source_terminal_name(flow_info.src_terminal, ctx)
+
+    return None
+
+
+def _get_dest_terminal_name(
+    terminal_uid: str, ctx: CodeGenContext, visited: set[str] | None = None
+) -> str | None:
+    """Get the name of a destination this terminal flows to.
+
+    Traces forward through data flow to find a named destination:
+    - FP indicator names
+    - SubVI input names (from dest_parent_name in flow data)
+
+    Used when source has no name (e.g., unnamed constant).
+
+    Handles tunnel pass-through: when data flows to a tunnel inner terminal,
+    traces through the tunnel outer's other destinations.
+    """
+    if visited is None:
+        visited = set()
+    if terminal_uid in visited:
+        return None
+    visited.add(terminal_uid)
+
+    dest_list = ctx.get_destinations(terminal_uid)
+    for dest_info in dest_list:
+        # Check if it flows to a SubVI input - use SubVI name as hint
+        if dest_info.dest_parent_kind == "vi" and dest_info.dest_parent_name:
+            return dest_info.dest_parent_name
+
+        # Recurse through tunnels/connections
+        if dest_info.dest_terminal:
+            found = _get_dest_terminal_name(dest_info.dest_terminal, ctx, visited)
+            if found:
+                return found
+
+    # If no forward flow found, check source terminal's other destinations
+    source = ctx.get_source(terminal_uid)
+    if source:
+        if source.src_terminal not in visited:
+            found = _get_dest_terminal_name(source.src_terminal, ctx, visited)
+            if found:
+                return found
+
+    return None
+
+
+def _get_terminal_type(
+    terminal_uid: str,
+    ctx: CodeGenContext,
+    visited: set[str] | None = None,
+) -> LVType | None:
+    """Get the LVType for a terminal by tracing back to its source.
+
+    Traces through data flow to find the source FP terminal's lv_type.
+    This allows us to distinguish scalar vs array inputs to loops.
+
+    Args:
+        terminal_uid: Terminal ID to look up type for
+        ctx: Code generation context with vi_inputs and flow maps
+        visited: Set of already visited terminals (for cycle detection)
+
+    Returns:
+        LVType if found, None otherwise
+    """
+    if visited is None:
+        visited = set()
+    if terminal_uid in visited:
+        return None  # Cycle detection
+    visited.add(terminal_uid)
+
+    # Check if terminal is directly an FP input
+    for inp in ctx.vi_inputs:
+        if inp.id == terminal_uid:
+            return inp.lv_type
+
+    # Trace through data flow
+    flow_info = ctx.get_source(terminal_uid)
+    if flow_info:
+        # Check if source parent is an FP input
+        for inp in ctx.vi_inputs:
+            if inp.id == flow_info.src_parent_id:
+                return inp.lv_type
+
+        # Recurse to trace further
+        if flow_info.src_terminal and flow_info.src_terminal != terminal_uid:
+            return _get_terminal_type(flow_info.src_terminal, ctx, visited)
+
+    return None
+
+
+def _generate_inner(
+    inner_nodes: list[AnyGraphNode], ctx: CodeGenContext
+) -> list[ast.stmt]:
+    """Generate code for inner loop nodes."""
+    return ctx.generate_body(inner_nodes)
+
+
+def _build_while_loop(
+    node: LoopNode, body: list[ast.stmt], ctx: CodeGenContext
+) -> tuple[ast.While, str | None]:
+    """Build a while loop AST node.
+
+    LabVIEW while loops have do-while semantics: the body ALWAYS runs at
+    least once, then the stop condition is tested at the END of each
+    iteration. We model this directly with Python's do-while idiom:
+
+        while True:
+            <body>
+            if <stop_expr>:
+                break
+
+    The conditional terminal also has a polarity that LabVIEW lets the user
+    toggle (right-click "Stop if True" vs "Continue if True"):
+    - Stop-if-True (default, ``stop_condition_inverted`` False): break when
+      the resolved condition is True -> ``if cond: break``.
+    - Continue-if-True (``stop_condition_inverted`` True): the loop keeps
+      running while the condition is True, so it breaks when the condition
+      is False -> ``if not cond: break``.
+
+    Returns:
+        Tuple of (While AST node, stop condition variable name or None)
+    """
+    # Ensure non-empty body
+    if not body:
+        body = [ast.Pass()]
+
+    # Get stop condition from the lTst terminal
+    stop_terminal = node.stop_condition_terminal
+
+    if stop_terminal:
+        # Resolve the stop condition variable from the loop body
+        # The cpdArith or other operation computes this inside the loop
+        stop_condition = ctx.resolve(stop_terminal)
+        if stop_condition:
+            cond_expr = parse_expr(stop_condition)
+            if node.stop_condition_inverted:
+                cond_expr = ast.UnaryOp(op=ast.Not(), operand=cond_expr)
+            body = [
+                *body,
+                ast.If(test=cond_expr, body=[ast.Break()], orelse=[]),
+            ]
+            return ast.While(
+                test=ast.Constant(value=True),
+                body=body,
+                orelse=[],
+            ), stop_condition
+
+    # Fallback: no stop condition found, use break to prevent infinite loop.
+    # Do-while with no condition still runs the body exactly once.
+    body = [*body, ast.Break()]
+    return ast.While(
+        test=ast.Constant(value=True),
+        body=body,
+        orelse=[],
+    ), None
+
+
+def _build_for_loop(
+    node: LoopNode,
+    body: list[ast.stmt],
+    ctx: CodeGenContext,
+    n_terminal_var: str | None,
+    input_arrays: list[tuple[str, str]],
+) -> ast.For:
+    """Build a for loop AST node.
+
+    For loops can iterate:
+    1. Over a range (N terminal via lMax input)
+    2. Over array elements (autoindexing via lpTun input)
+
+    LabVIEW behavior with multiple auto-indexing inputs:
+    - Iterates min(len(arr1), len(arr2), ..., N) times
+    - Each array is accessed by index
+
+    Args:
+        n_terminal_var: Explicit count source (e.g., count or "len(array)")
+    """
+    # Ensure non-empty body
+    if not body:
+        body = [ast.Pass()]
+
+    # A For loop may carry an OPTIONAL conditional terminal (LabVIEW 2012+:
+    # "For Loop with conditional terminal") — the same lTst stop as a while
+    # loop, tested at the END of each iteration. If present, append the guarded
+    # break so the loop can exit before N (Stop-if-True -> ``if cond: break``,
+    # Continue-if-True -> ``if not cond: break``), mirroring _build_while_loop.
+    # Placed AFTER the body's auto-indexed accumulator appends, so the stopping
+    # iteration still contributes its output — LabVIEW stops after it completes.
+    stop_terminal = node.stop_condition_terminal
+    if stop_terminal:
+        stop_condition = ctx.resolve(stop_terminal)
+        if stop_condition:
+            cond_expr = parse_expr(stop_condition)
+            if node.stop_condition_inverted:
+                cond_expr = ast.UnaryOp(op=ast.Not(), operand=cond_expr)
+            body = [*body, ast.If(test=cond_expr, body=[ast.Break()], orelse=[])]
+
+    # Auto-indexing input arrays, classified once by generate() (step 3) and
+    # passed in — NOT re-scanned here, so this iteration form always matches the
+    # inner-terminal bindings that step 3 already emitted.
+    autoindex_arrays = input_arrays
+
+    # Get index variable for this loop depth (i, j, k, ...)
+    # Use depth-1 because ctx was already incremented for loop interior
+    depth = max(0, ctx.loop_depth - 1)
+    idx_var = "ijklmn"[depth] if depth < 6 else f"idx_{depth}"
+
+    # Single array, no N terminal: use enumerate for both index and item
+    # Note: inner terminal already bound in generate()
+    if len(autoindex_arrays) == 1 and not n_terminal_var:
+        array_var, inner_term = autoindex_arrays[0]
+        # Get item_var from binding (set in generate())
+        item_var = ctx.resolve(inner_term) or "item"
+        return ast.For(
+            target=ast.Tuple(
+                elts=[
+                    ast.Name(id=idx_var, ctx=ast.Store()),
+                    ast.Name(id=item_var, ctx=ast.Store()),
+                ],
+                ctx=ast.Store(),
+            ),
+            iter=ast.Call(
+                func=ast.Name(id="enumerate", ctx=ast.Load()),
+                args=[ast.Name(id=array_var, ctx=ast.Load())],
+                keywords=[],
+            ),
+            body=body,
+            orelse=[],
+        )
+
+    # Multiple arrays or N terminal: use indexed access with min()
+    if autoindex_arrays or n_terminal_var:
+        # Build min() arguments: len(arr1), len(arr2), ..., N
+        min_args: list[ast.expr] = []
+
+        for array_var, inner_term in autoindex_arrays:
+            # Add len(array) to min args
+            # Note: inner terminal already bound to array[idx] in generate()
+            min_args.append(
+                ast.Call(
+                    func=ast.Name(id="len", ctx=ast.Load()),
+                    args=[parse_expr(array_var)],
+                    keywords=[],
+                )
+            )
+
+        if n_terminal_var:
+            min_args.append(parse_expr(n_terminal_var))
+
+        # Build range argument
+        if len(min_args) == 1:
+            range_arg = min_args[0]
+        else:
+            range_arg = ast.Call(
+                func=ast.Name(id="min", ctx=ast.Load()),
+                args=min_args,
+                keywords=[],
+            )
+
+        return ast.For(
+            target=ast.Name(id=idx_var, ctx=ast.Store()),
+            iter=ast.Call(
+                func=ast.Name(id="range", ctx=ast.Load()),
+                args=[range_arg],
+                keywords=[],
+            ),
+            body=body,
+            orelse=[],
+        )
+
+    # Absolute fallback
+    return ast.For(
+        target=ast.Name(id=idx_var, ctx=ast.Store()),
+        iter=ast.Call(
+            func=ast.Name(id="range", ctx=ast.Load()),
+            args=[ast.Constant(value=10)],
+            keywords=[],
+        ),
+        body=body,
+        orelse=[],
+    )
+
+
+# Comparison operator inversions for cleaner negation
+_INVERT_CMPOP: dict[type, type] = {
+    ast.Eq: ast.NotEq,
+    ast.NotEq: ast.Eq,
+    ast.Lt: ast.GtE,
+    ast.LtE: ast.Gt,
+    ast.Gt: ast.LtE,
+    ast.GtE: ast.Lt,
+}
+
+
+def _negate_condition(expr: ast.expr) -> ast.expr:
+    """Negate a condition expression, simplifying where possible.
+
+    Produces cleaner Python by:
+    - Unwrapping double negation: not (not x) -> x
+    - Inverting comparisons: not (x < y) -> x >= y
+    - Applying De Morgan's law: not (a and b) -> (not a) or (not b)
+
+    Args:
+        expr: AST expression to negate
+
+    Returns:
+        Negated expression, simplified where possible
+    """
+    # Double negation: not (not x) -> x
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        return expr.operand
+
+    # Invert comparison: not (x < y) -> x >= y
+    if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
+        op_type = type(expr.ops[0])
+        if op_type in _INVERT_CMPOP:
+            return ast.Compare(
+                left=expr.left,
+                ops=[_INVERT_CMPOP[op_type]()],
+                comparators=expr.comparators,
+            )
+
+    # Default: wrap in not
+    return ast.UnaryOp(op=ast.Not(), operand=expr)

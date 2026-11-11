@@ -14,7 +14,7 @@ from lv_trans.workbench.storage import ManagedStorage, StoragePolicy, default_st
 
 def test_shared_output_port_budgets_workers_binary_and_atomic_guards(tmp_path):
     from lv_trans.common.atomic import atomic_write_text
-    from lv_trans.common.output import write_output_text, write_output_bytes
+    from lv_trans.common.output import open_output_stream, write_output_text, write_output_bytes
     service = storage(tmp_path, workspace_max_bytes=2000)
     try:
         unit = service.begin("worker")
@@ -30,6 +30,13 @@ def test_shared_output_port_budgets_workers_binary_and_atomic_guards(tmp_path):
         thread.start(); thread.join(timeout=5)
         assert not thread.is_alive() and not errors
         assert (unit.path / "binary.bin").read_bytes() == b"\xff\x00"
+        with open_output_stream(unit.path / "stream.bin", "wb") as stream:
+            stream.write(b"first")
+            stream.write(b"second")
+        assert (unit.path / "stream.bin").read_bytes() == b"firstsecond"
+        with pytest.raises(WorkbenchError), open_output_stream(unit.path / "oversize.bin", "wb") as stream:
+            stream.write(b"x" * 2001)
+        assert not (unit.path / "oversize.bin").exists()
         with pytest.raises(WorkbenchError):
             write_output_bytes(unit.path / "large.bin", b"x" * 2001)
         from contextlib import contextmanager

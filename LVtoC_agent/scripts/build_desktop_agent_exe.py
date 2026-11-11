@@ -43,6 +43,7 @@ def build_arguments(root: Path, output: Path, *, electron_backend: bool = False)
     entry = "scripts/run_electron_backend.py" if electron_backend else "scripts/run_desktop_agent.py"
     arguments = [str(root / entry), "--name", APP_NAME,
                  "--onedir", "--console", "--noupx", "--paths", str(root),
+                 "--exclude-module", "lv_trans._vendor",
                  "--workpath", str(output / "work"), "--specpath", str(output / "spec"),
                  "--distpath", str(output / "dist")]
     for relative in DATA_DIRECTORIES:
@@ -58,8 +59,13 @@ def build_arguments(root: Path, output: Path, *, electron_backend: bool = False)
 def prepare_worker_sources(root: Path, output: Path) -> Path:
     """Ship source imports for the isolated interpreter, never host bytecode/config."""
     destination = output / "lv_trans_worker_sources.zip"
+    vendor = root / "lv_trans" / "_vendor"
+    sources = set((root / "lv_trans").rglob("*.py"))
+    sources.update((vendor / "lvkit" / "data").rglob("*.json"))
+    notices = (vendor / "lvkit" / "LICENSE", vendor / "lvkit" / "NOTICE", vendor / "pylabview" / "LICENSE")
+    sources.update(p for p in notices if p.is_file())
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        for source in sorted((root / "lv_trans").rglob("*.py")):
+        for source in sorted(sources):
             if source.is_symlink() or getattr(source.lstat(), "st_file_attributes", 0) & 0x400:
                 raise ValueError("worker source cannot be a reparse point")
             archive.write(source, source.relative_to(root).as_posix())

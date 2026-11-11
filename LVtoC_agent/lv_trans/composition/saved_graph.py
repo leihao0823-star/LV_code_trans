@@ -1,18 +1,18 @@
 """One saved-graph composition boundary for desktop, CLI, Single and Batch.
 
-The host remains Python 3.8 compatible. The separately provisioned worker uses
-Python >=3.10 and pinned lvkit/pylabview; missing configuration never falls back
-to Advisor. Source roots are capability bounds, not an authorization decision.
+The host remains Python 3.8 compatible. The worker uses Python >=3.10 and the
+repository's parser sources. Source roots are capability bounds, not an
+authorization decision.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
-import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
+import sysconfig
 import threading
 import uuid
 
@@ -46,12 +46,10 @@ def worker_configuration(path=None):
     if not interpreter and (bundled / "python.exe").is_file():
         interpreter = str(bundled / "python.exe")
         dependencies = dependencies or str(bundled / "Lib" / "site-packages")
-    if not interpreter and sys.version_info >= (3, 10):
+    if not interpreter and sys.version_info >= (3, 10) and not getattr(sys, "frozen", False):
         interpreter = sys.executable
     if not dependencies and interpreter == sys.executable:
-        spec = importlib.util.find_spec("lvkit")
-        if spec and spec.origin:
-            dependencies = str(Path(spec.origin).parent.parent)
+        dependencies = sysconfig.get_path("purelib")
     if not interpreter or not dependencies:
         raise ValueError("GRAPH_WORKER_NOT_CONFIGURED: set LVKIT_WORKER_CONFIG or install the packaged worker")
     config.update(python_executable=interpreter, dependency_path=dependencies)

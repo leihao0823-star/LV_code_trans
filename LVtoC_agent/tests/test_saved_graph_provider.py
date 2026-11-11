@@ -1249,25 +1249,28 @@ for _ in sys.stdin:
         provider.close_reader()
 
 
-def test_worker_xml_slots_bind_saved_path_and_content(owned, monkeypatch):
+def test_worker_xml_slots_bind_saved_path_content_and_request(owned):
     import os
-    from types import SimpleNamespace
-    from lv_trans.saved_graph.saved_graph_worker import _per_vi_xml_cache
+    from concurrent.futures import ThreadPoolExecutor
+    from lv_trans._vendor.lvkit.cache_paths import global_cache_root, request_cache, request_cache_root, vi_cache_slot
 
     _, source, workspace = owned
     neighbor = source.with_name("Neighbor.vi")
     neighbor.write_bytes(source.read_bytes())
-    old = lambda path: workspace.path / "one-directory"
-    extractor = SimpleNamespace(_cache_target=old)
-    cache_paths = SimpleNamespace(cleanup_legacy_cache=lambda: None,
-                                  classify=lambda path, kind: (old(path), path.name, "adhoc"))
-    monkeypatch.setitem(sys.modules, "lvkit", SimpleNamespace(extractor=extractor, cache_paths=cache_paths))
-    with _per_vi_xml_cache():
-        initial = extractor._cache_target(source)
-        assert initial != extractor._cache_target(neighbor)
-        assert initial == extractor._cache_target(source)
+    target = workspace.path / "one-directory"
+    with request_cache(workspace.path):
+        assert global_cache_root() == workspace.path
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(request_cache_root).result() is None
+        with pytest.raises(RuntimeError), request_cache(neighbor.parent):
+            assert global_cache_root() == neighbor.parent
+            raise RuntimeError("interrupted request")
+        assert global_cache_root() == workspace.path
+        initial = vi_cache_slot(target, source)
+        assert initial != vi_cache_slot(target, neighbor)
+        assert initial == vi_cache_slot(target, source)
         observed = source.stat()
         source.write_bytes(b"x" * observed.st_size)
         os.utime(source, ns=(observed.st_atime_ns, observed.st_mtime_ns))
-        assert initial != extractor._cache_target(source)
-    assert extractor._cache_target is old
+        assert initial != vi_cache_slot(target, source)
+    assert request_cache_root() is None

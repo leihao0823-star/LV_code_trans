@@ -406,7 +406,8 @@ def test_worker_saved_cluster_defaults_are_fresh_and_keep_variant():
     import sys
     if sys.version_info < (3, 10):
         pytest.skip("lvkit worker requires Python 3.10")
-    pytest.importorskip("lvkit")
+    pytest.importorskip("networkx")
+    pytest.importorskip("PIL")
     from types import SimpleNamespace as NS
     from lv_trans.saved_graph.graph_rules import cluster_constant
     from lv_trans.saved_graph import graph_runtime
@@ -445,11 +446,12 @@ def test_worker_hooks_restore_on_failure():
     import sys
     if sys.version_info < (3, 10):
         pytest.skip("lvkit worker requires Python 3.10")
-    pytest.importorskip("lvkit")
-    from lvkit.codegen import builder
-    from lvkit.codegen.nodes import subvi
-    from lvkit.models import Terminal
-    from lvkit.parser import vi
+    pytest.importorskip("networkx")
+    pytest.importorskip("PIL")
+    from lv_trans._vendor.lvkit.codegen import builder
+    from lv_trans._vendor.lvkit.codegen.nodes import subvi
+    from lv_trans._vendor.lvkit.models import Terminal
+    from lv_trans._vendor.lvkit.parser import vi
     from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
     originals = (builder.classify_error_node, builder.needs_error_handling,
                  Terminal.is_error_cluster, subvi.generate, vi._decode_element)
@@ -540,9 +542,10 @@ def test_disabled_type_evidence_is_same_frame_and_restores_saved_edges(monkeypat
     class Diagram(SimpleNamespace):
         pass
 
-    modules = {name: ModuleType(name) for name in ("lvkit", "lvkit.graph", "lvkit.graph.models", "lvkit.models")}
-    modules["lvkit.graph.models"].DisableStructureNode = Diagram
-    modules["lvkit.models"].DisableStructureKind = SimpleNamespace(DIAGRAM="diagram")
+    prefix = "lv_trans._vendor.lvkit"
+    modules = {prefix + name: ModuleType(prefix + name) for name in (".graph", ".graph.models", ".models")}
+    modules[prefix + ".graph.models"].DisableStructureNode = Diagram
+    modules[prefix + ".models"].DisableStructureKind = SimpleNamespace(DIAGRAM="diagram")
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
 

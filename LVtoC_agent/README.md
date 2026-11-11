@@ -1,6 +1,6 @@
 # LVtoC_agent
 
-源码默认解析已切换为 lvkit 保存图链，Workbench、CLI、Single、Batch 共用前端与共享 IR，并保留 Python/C 生成。C 为原生 C11 值运行时，不通过 Python 执行。已验证的 IOExpansion 范围保留真实 HLS 外部调用，未知/不支持项明确诊断；生成、编译和行为资格分别报告。各入口使用请求内分片进程复用和子 VI 连接板投影复用。配置独立 worker 后使用，详见[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。业务验收范围及已知限制见现状计划。
+源码默认使用仓库内的保存图解析器。Workbench、CLI、Single、Batch 共用前端与共享 IR，支持 Python/C 生成。解析环境安装通用依赖即可。C 为原生 C11 值运行时，不通过 Python 执行。已验证的 IOExpansion 范围保留真实 HLS 外部调用，未知/不支持项明确诊断；生成、编译和行为资格分别报告。各入口使用请求内分片进程复用和子 VI 连接板投影复用。配置独立 worker 后使用，详见[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。业务验收范围及已知限制见现状计划。
 
 Workbench 对话会显示转换的最新进度，包括 VI 读取、代码处理和工件登记。点击「此前进度」可展开前面的步骤。转换结束后，可在工件面板分别查看已登记文件和报告中的生成、编译及行为验证状态。
 
@@ -35,12 +35,12 @@ LabVIEW 已保存 VI → 共享 IR → Python/C 转换框架（默认 lvkit，Ad
 
 ## 快速开始
 
-宿主安装 requirements.txt，解析环境单独安装固定依赖。示例须在应用根执行；先改好本机 worker 配置。
+宿主安装 requirements.txt，解析环境安装 `saved-graph-worker` 依赖组。示例在应用根执行。先核对本机 worker 配置。
 
 ~~~powershell
 pip install -r requirements.txt
 py -3.10 -m venv .venv-lvkit
-.venv-lvkit/Scripts/python.exe -m pip install lvkit==0.8.12 pylabview==0.1.2
+.venv-lvkit/Scripts/python.exe -m pip install -e ".[saved-graph-worker]"
 Copy-Item config/saved_graph.example.json config/saved_graph.local.json
 # 编辑 local.json 中解释器、依赖、源根和 vi.lib 路径
 python -B -m lv_trans path/to/Main.vi --output output/run
