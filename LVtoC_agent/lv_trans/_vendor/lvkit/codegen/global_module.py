@@ -15,7 +15,7 @@ node on such a control generates nothing for the same reason.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 
 from lv_trans._vendor.lvkit.graph.core import _uid_of
 from lv_trans._vendor.lvkit.graph.models import Constant, VINode

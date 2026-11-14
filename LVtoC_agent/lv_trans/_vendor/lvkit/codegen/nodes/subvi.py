@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import re
 from typing import NoReturn
 

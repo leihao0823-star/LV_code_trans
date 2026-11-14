@@ -7,7 +7,7 @@ this adapter alone is not a general VI reader or a replacement node lowerer.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import copy
 import hashlib
 import json

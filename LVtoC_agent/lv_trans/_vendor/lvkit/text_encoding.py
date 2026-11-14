@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from lv_trans.common.output import write_output_text
+from lv_trans.common.output import write_output_bytes
 
 import os
 import re
@@ -137,4 +137,5 @@ def normalize_extracted_xml(path: Path, encoding: str | None = None) -> None:
     )
     normalized = normalized.replace('Encoding="mac_roman"', f'Encoding="{target}"')
 
-    write_output_text(path, normalized, encoding="utf-8")
+    # Preserve the saved-graph XML fingerprint under a managed writer.
+    write_output_bytes(path, normalized.replace("\n", os.linesep).encode("utf-8"))

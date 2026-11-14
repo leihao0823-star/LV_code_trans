@@ -16,7 +16,7 @@ import re
 import struct
 import warnings
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator, Sequence
+from typing import Iterator, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path

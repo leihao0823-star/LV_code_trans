@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import ast
 import logging
-from collections.abc import Callable
+from typing import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 

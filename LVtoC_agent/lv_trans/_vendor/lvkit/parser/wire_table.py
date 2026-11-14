@@ -34,7 +34,10 @@ auto-router (see task #84 / #76).
 
 from __future__ import annotations
 
-Point = tuple[float, float]
+from typing import Tuple
+
+
+Point = Tuple[float, float]
 DIR: dict[int, Point] = {0x08: (1, 0), 0x04: (0, 1), 0x02: (-1, 0), 0x01: (0, -1)}
 
 # Deterministic fork rule (see docs/wire-compression-format.md "Layout B").

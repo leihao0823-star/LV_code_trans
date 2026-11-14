@@ -446,13 +446,17 @@ class ExecutionEngine:
             self._finish_storage(handle)
             if execution.publication_service is not None:
                 execution.publication_failures.append(error)
+            quota_exceeded = isinstance(error, WorkbenchError) and error.code is WorkbenchErrorCode.storage_quota
+            message = str(error) if quota_exceeded else "请求初始化失败，请检查本地诊断"
             try:
-                self._fail_silent(handle, "请求初始化失败，请检查本地诊断")
+                self._fail_silent(handle, message)
             except BaseException as cleanup_error:
                 if execution.publication_service is None:
                     raise
                 execution.publication_failures.append(cleanup_error)
-            raise WorkbenchError(WorkbenchErrorCode.internal, "请求初始化失败，请检查本地诊断") from error
+            if quota_exceeded:
+                raise
+            raise WorkbenchError(WorkbenchErrorCode.internal, message) from error
         with self._lock:
             if self._closed:
                 try:

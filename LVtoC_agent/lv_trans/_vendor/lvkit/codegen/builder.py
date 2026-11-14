@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import warnings
 from collections import deque
 
@@ -469,7 +469,7 @@ class _AssignedNameVisitor(ast.NodeVisitor):
     def _add_target(self, target: ast.expr) -> None:
         if isinstance(target, ast.Name):
             self.names.add(target.id)
-        elif isinstance(target, ast.Tuple | ast.List):
+        elif isinstance(target, (ast.Tuple, ast.List)):
             for element in target.elts:
                 self._add_target(element)
         elif isinstance(target, ast.Starred):

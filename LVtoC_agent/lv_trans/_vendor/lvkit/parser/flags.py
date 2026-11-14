@@ -1,5 +1,7 @@
 """LabVIEW flag bit constants for terminal and control parsing."""
 
+from __future__ import annotations
+
 from .models import ParsedWiringRule
 
 # Terminal flags (from objFlags/termFlags)

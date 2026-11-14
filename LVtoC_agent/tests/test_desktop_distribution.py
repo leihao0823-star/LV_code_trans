@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import json
 from pathlib import Path
 import runpy
@@ -163,8 +164,10 @@ def test_desktop_exe_plan_includes_runtime_resources_without_user_data(tmp_path)
     module = runpy.run_path(str(script))
     arguments = module["build_arguments"](tmp_path, tmp_path / "output" / "build")
     data = [arguments[i + 1] for i, arg in enumerate(arguments) if arg == "--add-data"]
-    assert len(data) == len(module["DATA_DIRECTORIES"]) + 1
-    assert any("lv_trans_worker_sources.zip" in value for value in data)
+    assert len(data) == len(module["DATA_DIRECTORIES"]) + len(module["VENDOR_NOTICES"])
+    assert any("lv_trans/_vendor/lvkit/data" in value.replace("\\", "/") for value in data)
+    assert not any("lv_trans_worker_sources.zip" in value for value in data)
+    assert arguments[arguments.index("--collect-submodules") + 1] == "lv_trans._vendor.lvkit"
     assert all(any(relative in value.replace("\\", "/") for value in data)
                for relative in module["DATA_DIRECTORIES"])
     assert "--onedir" in arguments and "--console" in arguments
@@ -411,25 +414,26 @@ def test_http_worker_system_exit_is_not_reported_as_success(monkeypatch):
     assert "SystemExit: 1" in err.getvalue()
 
 
-def test_packaged_worker_sources_exclude_bytecode_and_configuration(tmp_path):
-    import zipfile
+def test_host_parser_distribution_includes_tables_and_licenses(tmp_path):
     script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
     module = runpy.run_path(str(script))
-    package = tmp_path / "lv_trans"
-    package.mkdir()
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "worker.py").write_text("value = 7", encoding="utf-8")
-    (package / "private.json").write_text("not packaged", encoding="utf-8")
-    (package / "worker.pyc").write_bytes(b"not source")
-    vendor = package / "_vendor" / "lvkit"
-    (vendor / "data").mkdir(parents=True)
-    (vendor / "data" / "primitives.json").write_text("{}", encoding="utf-8")
-    (vendor / "LICENSE").write_text("license", encoding="utf-8")
-    (vendor / "private.json").write_text("not packaged", encoding="utf-8")
-    output = tmp_path / "build"
-    output.mkdir()
-    result = module["prepare_worker_sources"](tmp_path, output)
-    with zipfile.ZipFile(result) as archive:
-        assert set(archive.namelist()) == {"lv_trans/__init__.py", "lv_trans/worker.py",
-                                         "lv_trans/_vendor/lvkit/data/primitives.json",
-                                         "lv_trans/_vendor/lvkit/LICENSE"}
+    arguments = module["build_arguments"](tmp_path, tmp_path / "build")
+    data = [arguments[index + 1] for index, flag in enumerate(arguments) if flag == "--add-data"]
+    added = [item.split(os.pathsep, 1)[0] for item in data]
+    for relative in module["VENDOR_NOTICES"]:
+        assert str(tmp_path / relative) in added
+    assert str(tmp_path / "lv_trans/_vendor/lvkit/data") in added
+    assert all("config" not in name and not name.endswith(".zip") for name in added)
+
+
+def test_desktop_build_collects_primitive_handlers_without_importing_them(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts/build_desktop_agent_exe.py"
+    module = runpy.run_path(str(script))
+    ops = tmp_path / "lv_trans/_vendor/lvkit/codegen/nodes/ops"
+    ops.mkdir(parents=True)
+    (ops / "divide.py").write_text("raise RuntimeError('build must not import this')", encoding="utf-8")
+    (ops / "_shared.py").write_text("", encoding="utf-8")
+    arguments = module["build_arguments"](tmp_path, tmp_path / "build")
+    hidden = [arguments[i + 1] for i, flag in enumerate(arguments) if flag == "--hidden-import"]
+    assert "lv_trans._vendor.lvkit.codegen.nodes.ops.divide" in hidden
+    assert "lv_trans._vendor.lvkit.codegen.nodes.ops._shared" not in hidden

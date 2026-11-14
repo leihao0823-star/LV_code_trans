@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import struct
 import sys
-import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +22,7 @@ DATA_DIRECTORIES = (
     "lv_trans/agent/resources",
     "lv_trans/extraction/schemas",
     "lv_trans/saved_graph",
+    "lv_trans/_vendor/lvkit/data",
 )
 HIDDEN_IMPORTS = (
     "pythoncom", "pywintypes", "win32com.client.dynamic", "win32timezone",
@@ -30,8 +30,16 @@ HIDDEN_IMPORTS = (
     "uvicorn.logging", "uvicorn.loops.asyncio", "uvicorn.protocols.http.h11_impl",
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.off",
 )
+VENDOR_NOTICES = (
+    "lv_trans/_vendor/LICENSE.cpython",
+    "lv_trans/_vendor/lvkit/LICENSE",
+    "lv_trans/_vendor/lvkit/NOTICE",
+    "lv_trans/_vendor/pylabview/LICENSE",
+)
 REQUIRED_BUNDLE_FILES = (
-    "lv_trans_worker_sources.zip",
+    *VENDOR_NOTICES,
+    "lv_trans/_vendor/lvkit/data/builtin_types.json",
+    "lv_trans/_vendor/lvkit/data/primitives/numeric.json",
     "lv_trans/workbench/webassets/index.html",
     "lv_trans/agent/resources/vi-inspection.txt",
     "lv_trans/extraction/schemas/vi_graph_v0_1.schema.json",
@@ -43,33 +51,25 @@ def build_arguments(root: Path, output: Path, *, electron_backend: bool = False)
     entry = "scripts/run_electron_backend.py" if electron_backend else "scripts/run_desktop_agent.py"
     arguments = [str(root / entry), "--name", APP_NAME,
                  "--onedir", "--console", "--noupx", "--paths", str(root),
-                 "--exclude-module", "lv_trans._vendor",
+                 "--collect-submodules", "lv_trans._vendor.lvkit",
                  "--workpath", str(output / "work"), "--specpath", str(output / "spec"),
                  "--distpath", str(output / "dist")]
     for relative in DATA_DIRECTORIES:
         arguments.extend(("--add-data", str(root / relative) + os.pathsep + relative))
+    for relative in VENDOR_NOTICES:
+        arguments.extend(("--add-data", str(root / relative) + os.pathsep + str(Path(relative).parent)))
     for module in HIDDEN_IMPORTS:
         arguments.extend(("--hidden-import", module))
+    # The op package discovers handlers at runtime. Include them explicitly
+    # even when PyInstaller's isolated discovery cannot import the dependencies.
+    ops = root / "lv_trans/_vendor/lvkit/codegen/nodes/ops"
+    for source in sorted(ops.glob("*.py")):
+        if not source.stem.startswith("_"):
+            module = ".".join(source.relative_to(root).with_suffix("").parts)
+            arguments.extend(("--hidden-import", module))
     for header in sorted((root / "lv_trans/codegen").glob("saved_graph_*.h")):
         arguments.extend(("--add-data", str(header) + os.pathsep + "lv_trans/codegen"))
-    arguments.extend(("--add-data", str(output / "lv_trans_worker_sources.zip") + os.pathsep + "."))
     return arguments
-
-
-def prepare_worker_sources(root: Path, output: Path) -> Path:
-    """Ship source imports for the isolated interpreter, never host bytecode/config."""
-    destination = output / "lv_trans_worker_sources.zip"
-    vendor = root / "lv_trans" / "_vendor"
-    sources = set((root / "lv_trans").rglob("*.py"))
-    sources.update((vendor / "lvkit" / "data").rglob("*.json"))
-    notices = (vendor / "lvkit" / "LICENSE", vendor / "lvkit" / "NOTICE", vendor / "pylabview" / "LICENSE")
-    sources.update(p for p in notices if p.is_file())
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        for source in sorted(sources):
-            if source.is_symlink() or getattr(source.lstat(), "st_file_attributes", 0) & 0x400:
-                raise ValueError("worker source cannot be a reparse point")
-            archive.write(source, source.relative_to(root).as_posix())
-    return destination
 
 
 def prepare_output(root: Path, output: Path) -> Path:
@@ -139,7 +139,6 @@ def main(argv=None) -> int:
         output = prepare_output(ROOT, args.out)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    prepare_worker_sources(ROOT, output)
     arguments = build_arguments(ROOT, output, electron_backend=args.electron_backend)
     (output / "plan.json").write_text(json.dumps(dict(
         target_bitness=args.target_bitness, arguments=arguments,

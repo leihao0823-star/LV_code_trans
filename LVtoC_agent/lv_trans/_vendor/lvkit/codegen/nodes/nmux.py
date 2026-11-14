@@ -7,7 +7,7 @@ uses the <i> field index from XML + dep_graph class fields. No heuristics.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 
 from lv_trans._vendor.lvkit.graph.models import PrimitiveNode
 from lv_trans._vendor.lvkit.graph.op_walk import _flatten_fields

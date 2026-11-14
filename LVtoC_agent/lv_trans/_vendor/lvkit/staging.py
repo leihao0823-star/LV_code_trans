@@ -180,6 +180,11 @@ def _release(cache_root: Path) -> None:
             pass
 
 
+def release_cache(cache_root: Path) -> None:
+    """Release only this request's staging directory and OS lock."""
+    _release(cache_root)
+
+
 def release_all() -> None:
     """Release every staging directory this process holds (normal exit does this
     automatically; exposed for callers that switch cache roots mid-process)."""

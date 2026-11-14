@@ -6,7 +6,7 @@ composition never installs them. Run in an isolated, single-threaded worker.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import math
 import re
 from contextlib import contextmanager

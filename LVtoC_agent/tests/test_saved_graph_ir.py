@@ -318,6 +318,7 @@ def test_fresh_frontend_failure_keeps_diagnostic_and_cause():
     from contextlib import nullcontext
     from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
     frontend = object.__new__(DirectGraphFrontend)
+    frontend.checkpoint = lambda: None
     frontend._rules = nullcontext
     def fail(path):
         raise ValueError("missing saved operation")

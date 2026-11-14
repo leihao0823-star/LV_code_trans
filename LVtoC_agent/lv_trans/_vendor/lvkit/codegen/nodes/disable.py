@@ -4,7 +4,7 @@ structures."""
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 
 from lv_trans._vendor.lvkit.graph.models import DisableStructureNode
 from lv_trans._vendor.lvkit.models import CaseFrame

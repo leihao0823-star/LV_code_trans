@@ -2,12 +2,12 @@
 
 lvkit supplies typed graph traversal and transient node expressions. This module
 binds saved paths/connector slots, then lowers those fresh expressions into the
-shared IR. Optional dependencies are loaded only in the explicit worker.
+shared IR. Parser dependencies are loaded when a saved VI is requested.
 """
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import copy
 import hashlib
 import json
@@ -45,13 +45,15 @@ class GraphFrontendError(ValueError):
 
 
 class DirectGraphFrontend:
-    """Single-worker session over freshly loaded graphs and exact saved paths."""
+    """One read over freshly loaded graphs and exact saved paths."""
 
-    def __init__(self, *, vilib_root=None, external_calls=None, connector_cache=None):
+    def __init__(self, *, vilib_root=None, external_calls=None, connector_cache=None,
+                 checkpoint=lambda: None):
         from .._vendor.lvkit import __version__
 
         if __version__ != "0.8.12":
             raise ValueError("Direct graph frontend is pinned to lvkit 0.8.12")
+        self.checkpoint = checkpoint
         self.external_calls = external_calls or {}
         self.external_records = []
         self.vilib_root = Path(vilib_root).resolve() if vilib_root else None
@@ -70,6 +72,7 @@ class DirectGraphFrontend:
         from .._vendor.lvkit.graph import LoadMode
         from .._vendor.lvkit.extractor import extract_vi_xml
 
+        self.checkpoint()
         path = Path(path).resolve(strict=True)
         key = str(path)
         if key in self.contexts and (connector_only or key in self.xml):
@@ -84,6 +87,7 @@ class DirectGraphFrontend:
             self.contexts[key] = context
             return key
         key = self.graph.load_vi(path, mode=LoadMode.NONE)
+        self.checkpoint()
         bd, fp, main = extract_vi_xml(path)
         self.xml[key] = (bd, fp, main)
         context = self.graph.get_vi_context(key)
@@ -156,6 +160,7 @@ class DirectGraphFrontend:
         from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
         from .._vendor.lvkit.codegen.fragment import CodeFragment
 
+        self.checkpoint()
         binding = self.external_calls.get(node.qualified_path)
         if binding is not None:
             slots = {t.index: t for t in node.terminals}
@@ -208,15 +213,13 @@ class DirectGraphFrontend:
 
     @contextmanager
     def _rules(self):
-        from .._vendor.lvkit.codegen.nodes import subvi
-
-        from .._vendor.lvkit.models import Terminal
         from .._vendor.lvkit.codegen import builder
+        from .._vendor.lvkit.codegen.nodes import subvi
+        from .._vendor.lvkit.models import Terminal
+        from .._vendor.lvkit.parser import vi as parser_vi
+
         old_needs_errors = builder.needs_error_handling
         old_classifier = builder.classify_error_node
-        builder.needs_error_handling = lambda nodes, ctx: False
-        builder.classify_error_node = lambda node: builder.ErrorHandlingPattern.NONE
-        from .._vendor.lvkit.parser import vi as parser_vi
         original_decode = parser_vi._decode_element
 
         def render(value):
@@ -232,12 +235,14 @@ class DirectGraphFrontend:
                 shown = render(structured)
             return shown, size, structured
 
-        parser_vi._decode_element = decode
         original_error_property = Terminal.is_error_cluster
-        Terminal.is_error_cluster = property(lambda terminal: False)
         original = subvi.generate
-        subvi.generate = self._call_fragment
         try:
+            builder.needs_error_handling = lambda nodes, ctx: False
+            builder.classify_error_node = lambda node: builder.ErrorHandlingPattern.NONE
+            parser_vi._decode_element = decode
+            Terminal.is_error_cluster = property(lambda terminal: False)
+            subvi.generate = self._call_fragment
             yield
         finally:
             subvi.generate = original
@@ -246,10 +251,21 @@ class DirectGraphFrontend:
             builder.needs_error_handling = old_needs_errors
             builder.classify_error_node = old_classifier
 
+    @contextmanager
+    def _build_ownership(self):
+        # Rule hooks temporarily replace module functions and must have one owner.
+        self.checkpoint()
+        while not _BUILD_LOCK.acquire(timeout=0.02):
+            self.checkpoint()
+        try:
+            self.checkpoint()
+            yield
+        finally:
+            _BUILD_LOCK.release()
+
     def build(self, path):
         try:
-            # Rule hooks temporarily replace module functions and must have one owner.
-            with _BUILD_LOCK, self._rules():
+            with self._build_ownership(), self._rules():
                 return self._build_once(path)
         except GraphFrontendError:
             raise
@@ -284,6 +300,7 @@ class DirectGraphFrontend:
                 builder.build_module(context, key, graph=self.graph)
         finally:
             builder.optimize_module = original
+        self.checkpoint()
         tree = _FreshControlFlow().visit(captured[-1])
         for item in ast.walk(tree):
             if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr in ("placeholder", "not_implemented"):

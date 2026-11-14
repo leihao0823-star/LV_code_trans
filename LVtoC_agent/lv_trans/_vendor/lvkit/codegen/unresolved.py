@@ -28,7 +28,7 @@ otherwise consumers will see ``None`` instead of a real value.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 
 from lv_trans._vendor.lvkit.graph.models import AnyGraphNode
 
@@ -147,7 +147,7 @@ def _is_json_safe(value: object) -> bool:
     """Recursive check for JSON-safe literals."""
     if not isinstance(value, _JSON_SAFE_TYPES):
         return False
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return all(_is_json_safe(v) for v in value)
     if isinstance(value, dict):
         return all(isinstance(k, str) and _is_json_safe(v) for k, v in value.items())

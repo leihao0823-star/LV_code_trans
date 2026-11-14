@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from collections.abc import Callable
+from typing import Callable
 from typing import TYPE_CHECKING
 
 from lv_trans._vendor.lvkit.graph.models import PrimitiveNode

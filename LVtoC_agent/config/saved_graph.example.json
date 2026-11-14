@@ -1,6 +1,4 @@
 {
-  "python_executable": "C:/path/to/worker/Scripts/python.exe",
-  "dependency_path": "C:/path/to/worker/Lib/site-packages",
   "allowed_roots": ["D:/path/to/authorized/project"],
   "vilib_root": "C:/Program Files/National Instruments/LabVIEW 2020/vi.lib",
   "external_calls": {},

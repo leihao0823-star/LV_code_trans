@@ -11,14 +11,12 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import sys
-import sysconfig
 import threading
 import uuid
 
 from ..common.atomic import atomic_write_text
 from ..contracts.targets import TargetLanguage
-from ..saved_graph.saved_graph_provider import SavedGraphProvider
+from ..saved_graph.inprocess_provider import InProcessSavedGraphProvider
 from ..saved_graph.saved_graph_session import SavedGraphSession
 from ..saved_graph.saved_graph_batch import SavedGraphBatchConverter
 from ..workbench.storage import ManagedStorage
@@ -36,23 +34,10 @@ def worker_configuration(path=None):
                  "external_calls", "timeout_seconds", "max_response_bytes"}
     if set(config) - supported:
         raise ValueError("GRAPH_WORKER_CONFIG_INVALID: unknown fields")
-    interpreter = config.get("python_executable") or os.environ.get("LVKIT_PYTHON")
-    dependencies = config.get("dependency_path") or os.environ.get("LVKIT_DEPENDENCIES")
-    bundled = Path(__file__).resolve().parents[1] / "_worker"
-    development = Path(__file__).resolve().parents[2] / ".venv-lvkit"
-    if not interpreter and (development / "Scripts" / "python.exe").is_file():
-        interpreter = str(development / "Scripts" / "python.exe")
-        dependencies = dependencies or str(development / "Lib" / "site-packages")
-    if not interpreter and (bundled / "python.exe").is_file():
-        interpreter = str(bundled / "python.exe")
-        dependencies = dependencies or str(bundled / "Lib" / "site-packages")
-    if not interpreter and sys.version_info >= (3, 10) and not getattr(sys, "frozen", False):
-        interpreter = sys.executable
-    if not dependencies and interpreter == sys.executable:
-        dependencies = sysconfig.get_path("purelib")
-    if not interpreter or not dependencies:
-        raise ValueError("GRAPH_WORKER_NOT_CONFIGURED: set LVKIT_WORKER_CONFIG or install the packaged worker")
-    config.update(python_executable=interpreter, dependency_path=dependencies)
+    # Preserve local config files from the old transport. Host dependencies
+    # come from the running interpreter.
+    config.pop("python_executable", None)
+    config.pop("dependency_path", None)
     roots = config.get("allowed_roots", [])
     if not isinstance(roots, list) or any(not isinstance(p, str) for p in roots):
         raise ValueError("GRAPH_WORKER_CONFIG_INVALID: allowed_roots must be path strings")
@@ -66,7 +51,9 @@ def create_provider(workspace, *, source_roots=(), config=None):
                  list(configured) + list(source_roots) + [workspace.path]))
     if config.get("vilib_root"):
         roots.append(config["vilib_root"])
-    return SavedGraphProvider(workspace=workspace, allowed_roots=roots, **config)
+    config.pop("python_executable", None)
+    config.pop("dependency_path", None)
+    return InProcessSavedGraphProvider(workspace=workspace, allowed_roots=roots, **config)
 
 
 @contextmanager

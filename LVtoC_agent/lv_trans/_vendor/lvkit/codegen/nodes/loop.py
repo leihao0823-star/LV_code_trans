@@ -370,7 +370,7 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
     rsr_outers_ordered = [
         t.outer_terminal_uid for t in tunnels if t.tunnel_type == "rSR"
     ]
-    rsr_to_lsr_outer = dict(zip(rsr_outers_ordered, lsr_outers_ordered, strict=False))
+    rsr_to_lsr_outer = dict(zip(rsr_outers_ordered, lsr_outers_ordered))
 
     # Feedback writes (lSR local <- rSR's new value) are emitted AFTER every
     # updated_var assignment, so cross-register reads in the same iteration

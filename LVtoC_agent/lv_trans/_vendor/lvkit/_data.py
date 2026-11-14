@@ -13,7 +13,7 @@ switch to importlib.resources) only touches one file.
 from __future__ import annotations
 
 import json
-from importlib.resources import files
+from lv_trans._vendor.lvkit._compat import resource_files as files
 from pathlib import Path
 
 # The bundled data directory lives next to this module inside the

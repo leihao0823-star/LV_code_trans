@@ -720,17 +720,137 @@ def command(provider, monkeypatch, code):
     monkeypatch.setattr(provider, "_command", lambda request: [sys.executable, "-I", "-B", "-c", code, str(request)])
 
 
-def successful_worker(provider, source, monkeypatch):
+def fixture_reply(source):
     program = ast.parse('from typing import NamedTuple\nclass Result(NamedTuple):\n    value: int\ndef fixture():\n    return Result(value=7)\n')
     pane = [{"arg_name": "value", "direction": "output", "slot": 0,
              "type": ["numeric", "NumInt32"]}]
     module = build_saved_graph_module(str(source), {"sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "module": "fixture", "calls": []},
                                      program, pane, source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
-    reply = {"protocol": 1, "ok": True, "ir": module_to_dict(module),
-             "sources": {str(source): hashlib.sha256(source.read_bytes()).hexdigest()}}
+    return {"protocol": 1, "ok": True, "ir": module_to_dict(module),
+            "sources": {str(source): hashlib.sha256(source.read_bytes()).hexdigest()}}
+
+
+def successful_worker(provider, source, monkeypatch):
+    reply = fixture_reply(source)
     code = "import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());v=" + repr(reply)
     command(provider, monkeypatch, code + ";v['request_id']=r['request_id'];print(json.dumps(v))")
 
+
+@pytest.mark.parametrize("action,code", [("timeout", "GRAPH_TIMEOUT"), ("cancel", "CANCELED")])
+def test_host_parser_pending_until_actual_thread_and_staging_release(tmp_path, monkeypatch, action, code):
+    from lv_trans._vendor.lvkit import staging
+    from lv_trans.common.output import write_output_bytes
+    from lv_trans.composition.saved_graph import create_provider
+    from lv_trans.saved_graph import inprocess_provider
+    from lv_trans.saved_graph.direct_graph_frontend import _BUILD_LOCK
+
+    source = tmp_path / "Fixture.vi"
+    source.write_bytes(b"saved source")
+    storage = ManagedStorage(tmp_path / "runtime", maintenance_seconds=0)
+    workspace = storage.begin("interrupted")
+    provider = create_provider(workspace, source_roots=[source],
+                               config={"timeout_seconds": 0.4 if action == "timeout" else 10})
+    peer_workspace = storage.begin("waiting")
+    peer = create_provider(peer_workspace, source_roots=[source], config={"timeout_seconds": 0.2})
+    entered = threading.Event()
+    release = threading.Event()
+    accepted = []
+    returned = []
+    reached_parser = []
+
+    def parse(payload, connectors, *, checkpoint):
+        from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend
+
+        cache = Path(payload["cache"])
+        if cache.parent == peer_workspace.path:
+            frontend = DirectGraphFrontend.__new__(DirectGraphFrontend)
+            frontend.checkpoint = checkpoint
+            with frontend._build_ownership():
+                reached_parser.append(True)
+            return {}
+        with _BUILD_LOCK:
+            write_output_bytes(staging.work_dir(cache) / "parser.tmp", b"owned")
+            entered.set()
+            assert release.wait(8)
+        return {}
+
+    monkeypatch.setattr(inprocess_provider, "read_saved_graph", parse)
+    monkeypatch.setattr(provider, "_accept", lambda *args: accepted.append(args))
+    caller = threading.Thread(target=lambda: returned.append(provider.extract(ExtractionRequest(source))))
+    try:
+        caller.start()
+        assert entered.wait(3)
+        if action == "cancel":
+            provider.request_cancel()
+        caller.join(3)
+        assert not caller.is_alive()
+        assert returned[0].errors[0]["code"] == code
+        assert returned[0].diagnostics["worker"]["pending"]
+        assert provider.resource_observation().pending
+        if action == "timeout":
+            assert provider.extract(ExtractionRequest(source)).errors[0]["code"] == "GRAPH_OWNER_PENDING"
+        assert peer.extract(ExtractionRequest(source)).errors[0]["code"] == "GRAPH_TIMEOUT"
+        peer._thread.join(3)
+        assert not peer.resource_observation().pending and not reached_parser
+        storage.finish(workspace.unit_id, discard=True, released=lambda: not provider.resource_observation().pending)
+        storage.collect()
+        assert workspace.path.exists()
+        assert list((workspace.path / "cache").rglob("parser.tmp"))
+        release.set()
+        provider._thread.join(3)
+        assert not provider.resource_observation().pending and not accepted
+        assert workspace.path / "cache" not in staging._runs
+        storage.collect()
+        assert not workspace.path.exists()
+    finally:
+        release.set()
+        caller.join(3)
+        for owner in (provider, peer):
+            if owner._thread is not None:
+                owner._thread.join(3)
+            storage.finish(owner.workspace.unit_id, discard=True, released=lambda owner=owner: not owner.resource_observation().pending)
+        storage.close()
+
+
+def test_host_parser_uses_request_local_cache_and_connector_state(owned, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from lv_trans.composition.saved_graph import create_provider
+    from lv_trans.saved_graph import inprocess_provider
+
+    _, source, workspace = owned
+    monkeypatch.setenv("LVKIT_PYTHON", str(source.parent / "missing.exe"))
+    providers = (create_provider(workspace, source_roots=[source], config={}),
+                 create_provider(workspace.storage.begin("parallel-host"), source_roots=[source], config={}))
+    barrier = threading.Barrier(2)
+    seen = []
+
+    def parse(payload, connectors, *, checkpoint):
+        barrier.wait(3)
+        checkpoint()
+        seen.append((Path(payload["cache"]), connectors))
+        reply = fixture_reply(source)
+        reply["request_id"] = payload["request_id"]
+        return reply
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("The default parser must not launch an interpreter")
+
+    from lv_trans.saved_graph.saved_graph_cache import SavedSources
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+    assert SavedSources(SavedGraphSession(providers[0], persistent_sources=True)).key
+
+    monkeypatch.setattr(inprocess_provider, "read_saved_graph", parse)
+    monkeypatch.setattr("subprocess.Popen", forbidden)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            requests = [pool.submit(provider.extract, ExtractionRequest(source)) for provider in providers]
+            assert all(request.result(timeout=8).ok for request in requests)
+        assert {path for path, _ in seen} == {owner.workspace.path / "cache" for owner in providers}
+        assert seen[0][1] is not seen[1][1]
+        assert all(not owner.resource_observation().pending for owner in providers)
+    finally:
+        other = providers[1]
+        workspace.storage.finish(other.workspace.unit_id, discard=True, released=lambda: not other.resource_observation().pending)
 
 @pytest.mark.parametrize("code,expected", [
     ("print('not json')", "GRAPH_INVALID_REPLY"),

@@ -12,7 +12,8 @@ callers were seen using, so it is checked terminal by terminal for direction.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from typing import Tuple
+from typing import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -40,7 +41,7 @@ class NodeSlot:
     direction: str  # "in" or "out", the one spelling every catalog uses
 
 
-SlotKey = tuple[int, str]
+SlotKey = Tuple[int, str]
 
 
 def _direction_fits(catalog_direction: str | None, node_direction: str) -> bool:

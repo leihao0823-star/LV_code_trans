@@ -10,7 +10,7 @@ operand is actually present, keeping scalar codegen clean).
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 
 LV_IMPORT = "from lvkit.runtime import lv as _lv"
 

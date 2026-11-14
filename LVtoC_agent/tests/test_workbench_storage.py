@@ -629,6 +629,43 @@ def test_active_capacity_is_independent_of_cache_retention_count(tmp_path):
         service.close()
 
 
+def test_retired_shards_allow_next_request_and_keep_reusable_cache(tmp_path):
+    service = storage(tmp_path, cache_max_files=3, sweep_max_files=1,
+                      workspace_max_bytes=500, active_max_bytes=560, active_max_units=2)
+    warm = material(service, "warm")
+    activity = service.begin_activity()
+    try:
+        shard = service.begin("python")
+        for index in range(4):
+            shard.write_text(shard.path / ("part-%d" % index), "x" * 80)
+        service.finish(shard.unit_id, discard=True)
+        activity.finish()
+
+        activity = service.begin_activity()
+        next_workspace = service.begin("c")
+        groups = service.snapshot()["groups"]
+        assert groups["deleting"]["files"] == 5
+        assert groups["cache"]["files"] == 2
+        assert service.collect()["freed_files"] == 0
+        with pytest.raises(WorkbenchError) as error:
+            next_workspace.write_text(next_workspace.path / "too-large", "x" * 230)
+        assert error.value.code is WorkbenchErrorCode.storage_quota
+        assert not (next_workspace.path / "too-large").exists()
+        next_workspace.write_text(next_workspace.path / "report", "ok")
+        with pytest.raises(WorkbenchError) as error:
+            service.begin("third")
+        assert error.value.code is WorkbenchErrorCode.storage_quota
+
+        activity.finish()
+        assert service.collect()["freed_files"] == 1
+        assert service.snapshot()["groups"]["cache"]["files"] == 2
+        assert (warm.path / "report.json").is_file()
+        service.finish(next_workspace.unit_id, discard=True)
+    finally:
+        activity.finish()
+        service.close()
+
+
 def test_busy_tasks_defer_manual_policy_and_automatic_collection(tmp_path, monkeypatch):
     service = storage(tmp_path)
     cached = material(service, "previous")
@@ -715,7 +752,8 @@ def test_new_task_preempts_a_running_cleanup_between_file_operations(tmp_path, m
 
 
 def test_last_task_release_wakes_the_idle_collector(tmp_path, monkeypatch):
-    service = ManagedStorage(tmp_path / "owned", maintenance_seconds=3600)
+    service = ManagedStorage(tmp_path / "owned", policy=StoragePolicy(sweep_max_files=1),
+                             maintenance_seconds=3600)
     cached = material(service, "previous")
     activity = service.begin_activity()
     removed = threading.Event()
@@ -731,7 +769,7 @@ def test_last_task_release_wakes_the_idle_collector(tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(Path, "rmdir", rmdir)
             activity.finish()
-            assert removed.wait(5)  # Does not wait for the one-hour polling interval.
+            assert removed.wait(5)  # Both files are removed across bounded passes.
     finally:
         activity.finish()
         service.close()

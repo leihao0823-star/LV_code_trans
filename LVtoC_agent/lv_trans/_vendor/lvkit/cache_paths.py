@@ -395,7 +395,7 @@ def _embedded_fingerprints() -> dict[str, str]:
     empty dict for a live source/wheel install (no such file)."""
     # This module lives inside the package, so its own directory IS the package
     # root — no need to import the top-level package to find it.
-    from importlib.resources import files
+    from lv_trans._vendor.lvkit._compat import resource_files as files
 
     f = files(__package__) / _BUILD_FINGERPRINTS_FILE
     if not f.is_file():
@@ -433,7 +433,7 @@ def source_fingerprint() -> str:
     embedded next to the package (``_BUILD_FINGERPRINTS_FILE``) instead of
     hashing the code-blind data-file remnant.
     """
-    from importlib.resources import files
+    from lv_trans._vendor.lvkit._compat import resource_files as files
 
     embedded = _embedded_fingerprints().get("source")
     if embedded:
@@ -482,7 +482,7 @@ def extraction_fingerprint() -> str:
     build with neither the sources nor an embedded fingerprint — it never crashes
     trying to read its own source at runtime.
     """
-    from importlib.resources import files
+    from lv_trans._vendor.lvkit._compat import resource_files as files
 
     embedded = _embedded_fingerprints().get("extraction")
     if embedded:

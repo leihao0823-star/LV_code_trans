@@ -31,7 +31,7 @@ from lv_trans.common.output import write_output_text
 
 import json
 import os
-from importlib.resources import files
+from lv_trans._vendor.lvkit._compat import resource_files as files
 from pathlib import Path
 from typing import Any
 

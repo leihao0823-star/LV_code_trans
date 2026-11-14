@@ -21,7 +21,7 @@ whose terminal count does not make whole sets, has no layout.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from typing import Callable, Sequence
 from dataclasses import dataclass
 
 from ..models import LVType, LVTypeKind, Terminal

@@ -19,7 +19,7 @@
 
 ## 当前项目的实际边界
 
-当前默认桌面主链：SavedGraphWorkbenchRegistry → SavedGraphSession → SavedGraphProvider → 独立 lvkit worker → 共享 IR → Python/C。以下为仍保留的显式 Advisor 对照链：
+当前默认桌面主链：SavedGraphWorkbenchRegistry → SavedGraphSession → InProcessSavedGraphProvider → 宿主内保存图解析器 → 共享 IR → Python/C。以下为仍保留的显式 Advisor 对照链：
 
 ```text
 DesktopToolRegistry → ComExtractionBroker / BrokeredAdvisorClient

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
+
+from lv_trans._vendor.lvkit._compat import strict_zip
 import builtins
 import keyword
 import logging
@@ -307,7 +309,7 @@ def parameter_names(terminals: list[Terminal]) -> dict[str, str]:
     bound to both take their name from here."""
     params = [t for t in terminals if not t.is_error_cluster]
     names = unique_names([to_var_name(t.name or "input") for t in params])
-    return {t.id: name for t, name in zip(params, names, strict=True)}
+    return {t.id: name for t, name in strict_zip(params, names)}
 
 
 def result_field_names(

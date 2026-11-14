@@ -9,7 +9,7 @@ No classes — each module exposes generate(node, ctx) + helpers.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+from typing import Callable
 
 from lv_trans._vendor.lvkit.graph.core import _graph_node_to_op_kind
 from lv_trans._vendor.lvkit.graph.models import (

@@ -49,6 +49,34 @@ def test_storage_idle_guard_is_released_on_early_run_exit(tmp_path, monkeypatch,
         harness.close(); storage.close()
 
 
+def test_run_admission_reports_actual_storage_quota(tmp_path, monkeypatch):
+    from lv_trans.workbench.storage import ManagedStorage, StoragePolicy
+    storage = ManagedStorage(tmp_path / "runtime", policy=StoragePolicy(active_max_units=1),
+                             maintenance_seconds=0)
+    harness = ApiHarness(tmp_path / "storage.db", storage=storage)
+    try:
+        blocker = storage.begin("existing-owner")
+        monkeypatch.setattr(harness.service.engine, "_client_factory",
+                            lambda: storage.begin("new-owner"))
+        conversation = harness.service.create_conversation()
+        base = "/api/v1/conversations/{}/runs".format(conversation.id)
+        headers = harness.headers()
+        response = harness.client.post(base, headers=headers,
+                                       json={"message": "convert", "idempotency_key": "quota"})
+        assert response.status_code == 413, response.text
+        assert response.json()["error"]["code"] == "storage_quota"
+        accepted = harness.client.get(base + "/by-idempotency-key", headers=headers,
+                                      params={"idempotency_key": "quota"})
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["status"] == "failed"
+        assert len(harness.service.list_messages(conversation.id)) == 1
+        storage.finish(blocker.unit_id, discard=True)
+        assert not blocker.path.exists()
+    finally:
+        harness.close()
+        storage.close()
+
+
 def test_storage_policy_cleanup_and_http_authority(tmp_path):
     from lv_trans.workbench.storage import ManagedStorage
     storage = ManagedStorage(tmp_path / "runtime", maintenance_seconds=0)

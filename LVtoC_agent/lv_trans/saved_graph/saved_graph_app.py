@@ -1,4 +1,4 @@
-"""Explicit isolated Workbench launcher; never changes the default Advisor factory."""
+"""Isolated Workbench launcher using the default saved-graph provider."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ from ..workbench.launcher import WorkbenchLauncher
 from ..workbench.model_settings import canonical_fields, service_identity
 from ..workbench.production import DpapiSecretStore, make_client_factory
 from ..workbench.chat_connections import ChatConnections
-from .saved_graph_provider import SavedGraphProvider
+from ..composition.saved_graph import create_provider
 from .saved_graph_workbench import open_saved_graph_workbench
 
 
@@ -69,11 +69,11 @@ def isolated_service_factory(config, *, model=None, on_open=None):
                 settings_reader=lambda: cell["service"].settings, secret_store=secret_store)
 
         def provider_factory(workspace):
-            return SavedGraphProvider(python_executable=config["python_executable"],
-                dependency_path=Path(config["dependency_path"]), workspace=workspace,
-                allowed_roots=list(config["allowed_roots"]) + [str(workspace.path)],
-                vilib_root=config["vilib_root"], external_calls=config.get("external_calls", {}),
-                timeout_seconds=config.get("timeout_seconds", 120))
+            options = {key: config[key] for key in
+                       ("allowed_roots", "vilib_root", "external_calls", "timeout_seconds", "max_response_bytes")
+                       if key in config}
+            options.setdefault("timeout_seconds", 120)
+            return create_provider(workspace, config=options)
 
         service = open_saved_graph_workbench(db_path, provider_factory=provider_factory,
                                              persistent_sdk=True, resume=True, **options)

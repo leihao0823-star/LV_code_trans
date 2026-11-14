@@ -1,4 +1,4 @@
-"""Explicit process-isolated frontend over the existing extraction envelope."""
+"""Shared saved-graph admission and explicit process transport."""
 
 from __future__ import annotations
 
@@ -36,14 +36,12 @@ class WorkerObservation:
     pending: bool
 
 
-class SavedGraphProvider(ResourceOwner):
+class _SavedGraphProvider(ResourceOwner):
     name = "lvkit_saved_graph"
 
-    def __init__(self, *, python_executable, dependency_path, workspace,
+    def __init__(self, *, workspace,
                  allowed_roots, vilib_root=None, external_calls=None,
                  timeout_seconds=30.0, max_response_bytes=64 * 1024 * 1024):
-        self.python_executable = Path(python_executable).resolve(strict=True)
-        self.dependency_path = Path(dependency_path).resolve(strict=True)
         self.workspace = workspace
         self.allowed_roots = tuple(Path(p).resolve(strict=True) for p in allowed_roots)
         if not self.allowed_roots:
@@ -59,19 +57,135 @@ class SavedGraphProvider(ResourceOwner):
         self._cancel = threading.Event()
         self._serial = threading.Lock()
         self._state_lock = threading.Lock()
+        self._active = False
+        self._ledger = ResourceLedger()
+
+    def resource_ledger(self):
+        return self._ledger
+
+    def capture_resource_cancel(self):
+        return self._cancel.set
+
+    def request_cancel(self):
+        self._cancel.set()
+
+    @property
+    def cancelled(self):
+        return self._cancel.is_set()
+
+    def _failure(self, path, code, message, stage, **details):
+        issue = {"code": code, "message": message, "stage": stage,
+                 "path": str(path), "fatal": True, "retryable": False}
+        issue.update(details)
+        return SavedGraphArtifact(str(path), self.name, False, errors=[issue],
+                                  diagnostics={"worker": {"pending": self.resource_observation().pending}})
+
+    def extract(self, request: ExtractionRequest) -> SavedGraphArtifact:
+        activity = self.workspace.storage.begin_activity()
+        try:
+            return self._extract_request(request)
+        finally:
+            activity.finish(released=lambda: not self.resource_observation().pending)
+
+    def _extract_request(self, request):
+        path = request.resolved_vi_path
+        if self._cancel.is_set():
+            return self._failure(path, "CANCELED", "Saved graph request canceled", "preflight")
+        if not path.is_file():
+            return self._failure(path, "VI_NOT_FOUND", "Saved VI does not exist", "preflight")
+        if not any(path == p or p in path.parents for p in self.allowed_roots):
+            return self._failure(path, "SOURCE_OUT_OF_SCOPE", "Outside explicit source roots", "preflight")
+        if request.need_pic or request.options:
+            return self._failure(path, "GRAPH_OPTIONS_UNSUPPORTED", "Pictures and request options are not qualified", "preflight")
+        if not self._serial.acquire(blocking=False):
+            return self._failure(path, "GRAPH_WORKER_BUSY", "This request owner already has an active extraction", "admission")
+        try:
+            if not self.can_read():
+                return self._failure(path, "GRAPH_OWNER_PENDING", "Previous parser execution has not exited", "admission")
+            with self._state_lock:
+                self._active = True
+            result = self._extract(path)
+        except WorkbenchError as error:
+            result = self._failure(path, "GRAPH_STORAGE_FAILED", str(error), "storage")
+        except Exception as error:
+            result = self._failure(path, "GRAPH_PROVIDER_FAILED", "{}: {}".format(type(error).__name__, error), "provider")
+        finally:
+            with self._state_lock:
+                self._active = False
+            self._serial.release()
+        result.diagnostics["worker"] = {**result.diagnostics.get("worker", {}),
+                                        "pending": not self.can_read()}
+        return result
+
+    def _accept(self, path, original, request_id, raw):
+        try:
+            reply = json.loads(raw.decode("utf-8"))
+            if not isinstance(reply, dict):
+                raise ValueError("Worker envelope must be an object")
+            if reply.get("protocol") != 1 or reply.get("request_id") != request_id or type(reply.get("ok")) is not bool:
+                raise ValueError("Worker envelope identity mismatch")
+            if not reply["ok"]:
+                issue = reply["diagnostic"]
+                return self._failure(issue.get("path", path), issue["code"], issue["detail"], "graph", node=issue.get("node"))
+            module = module_from_dict(reply["ir"])
+            if module.capability_strategy != PROFILE or Path(module.vi_path).resolve() != path:
+                raise ValueError("Worker IR profile or source mismatch")
+            validate_program(module)
+            if module.body[0].attrs["source_sha256"] != original:
+                raise ValueError("Worker root source identity mismatch")
+            sources = reply["sources"]
+            if sources.get(str(path)) != original:
+                raise ValueError("Worker root source observation missing")
+            for source, expected in sources.items():
+                observed = Path(source).resolve(strict=True)
+                if not any(observed == p or p in observed.parents for p in self.allowed_roots + (self.workspace.path,)):
+                    raise ValueError("Worker observed an out-of-scope source")
+                if hashlib.sha256(observed.read_bytes()).hexdigest() != expected:
+                    return self._failure(observed, "SOURCE_CHANGED", "Saved source changed before acceptance", "accept")
+            derived = reply.get("derived_members", {})
+            for member_path, origin in derived.items():
+                member = Path(member_path).resolve(strict=True)
+                archive = Path(origin["archive"]).resolve(strict=True)
+                relative = Path(origin["member"])
+                if (self.workspace.path / "cache" not in member.parents or member.suffix.lower() != ".vi"
+                        or archive.suffix.lower() != ".llb" or relative.is_absolute()
+                        or ".." in relative.parts or relative.name != member.name
+                        or sources.get(str(member)) != origin["sha256"]
+                        or sources.get(str(archive)) != origin["archive_sha256"]):
+                    raise ValueError("Invalid derived archive member binding")
+            return SavedGraphArtifact(str(path), self.name, True, ir=reply["ir"],
+                                      diagnostics={"sources": sources, "derived_members": derived,
+                                                   "source_kind": "saved_file", "memory_revision": "unknown"})
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+            return self._failure(path, "GRAPH_INVALID_REPLY", "{}: {}".format(type(error).__name__, error), "accept")
+
+
+class SavedGraphProvider(_SavedGraphProvider):
+    """Explicit process transport for callers that select it directly."""
+
+    def __init__(self, *, python_executable, dependency_path, **options):
+        super().__init__(**options)
+        self.python_executable = Path(python_executable).resolve(strict=True)
+        self.dependency_path = Path(dependency_path).resolve(strict=True)
         self._process = None
         self._readers = []
-        self._active = False
         self._serve = False
         self._ready = False
         self._stderr = deque(maxlen=4)
-        self._ledger = ResourceLedger()
 
     def fork(self, workspace):
         return SavedGraphProvider(python_executable=self.python_executable, dependency_path=self.dependency_path,
             workspace=workspace, allowed_roots=self.allowed_roots, vilib_root=self.vilib_root,
             external_calls=self.external_calls, timeout_seconds=self.timeout_seconds,
             max_response_bytes=self.max_response_bytes)
+
+    def parser_environment(self):
+        packages = sorted(self.dependency_path.glob("*.dist-info"))
+        pinned = {p.name: hashlib.sha256((p / "METADATA").read_bytes()).hexdigest()
+                  for p in packages if p.name.lower().startswith(
+                      ("networkx-", "pillow-", "pydantic-", "pydantic_core-"))}
+        return {"transport": "process", "python": str(self.python_executable),
+                "dependencies": str(self.dependency_path), "packages": pinned}
 
     def open_reader(self):
         """A closure owns this lane until close_reader, including idle time."""
@@ -120,24 +234,11 @@ class SavedGraphProvider(ResourceOwner):
                     except OSError:
                         pass
 
-    def resource_ledger(self):
-        return self._ledger
-
     def resource_observation(self):
         with self._state_lock:
             pending = self._active or (self._process is not None and self._process.poll() is None)
             pending = pending or any(t.is_alive() for t in self._readers)
         return WorkerObservation(True, bool(pending))
-
-    def capture_resource_cancel(self):
-        return self._cancel.set
-
-    def request_cancel(self):
-        self._cancel.set()
-
-    @property
-    def cancelled(self):
-        return self._cancel.is_set()
 
     def _command(self, request_file):
         source = Path(__file__).resolve().parents[2]
@@ -149,50 +250,6 @@ class SavedGraphProvider(ResourceOwner):
                      "del sys.argv[1:3];runpy.run_module('lv_trans.saved_graph.saved_graph_worker',run_name='__main__')")
         return [str(self.python_executable), "-I", "-B", "-c", bootstrap,
                 str(source), str(self.dependency_path), str(request_file)]
-
-    def _failure(self, path, code, message, stage, **details):
-        issue = {"code": code, "message": message, "stage": stage,
-                 "path": str(path), "fatal": True, "retryable": False}
-        issue.update(details)
-        return SavedGraphArtifact(str(path), self.name, False, errors=[issue],
-                                  diagnostics={"worker": {"pending": self.resource_observation().pending}})
-
-    def extract(self, request: ExtractionRequest) -> SavedGraphArtifact:
-        activity = self.workspace.storage.begin_activity()
-        try:
-            return self._extract_request(request)
-        finally:
-            activity.finish(released=lambda: not self.resource_observation().pending)
-
-    def _extract_request(self, request):
-        path = request.resolved_vi_path
-        if self._cancel.is_set():
-            return self._failure(path, "CANCELED", "Saved graph request canceled", "preflight")
-        if not path.is_file():
-            return self._failure(path, "VI_NOT_FOUND", "Saved VI does not exist", "preflight")
-        if not any(path == p or p in path.parents for p in self.allowed_roots):
-            return self._failure(path, "SOURCE_OUT_OF_SCOPE", "Outside explicit source roots", "preflight")
-        if request.need_pic or request.options:
-            return self._failure(path, "GRAPH_OPTIONS_UNSUPPORTED", "Pictures and request options are not qualified", "preflight")
-        if not self._serial.acquire(blocking=False):
-            return self._failure(path, "GRAPH_WORKER_BUSY", "This request owner already has an active extraction", "admission")
-        try:
-            if not self.can_read():
-                return self._failure(path, "GRAPH_OWNER_PENDING", "Previous worker has not exited", "admission")
-            with self._state_lock:
-                self._active = True
-            result = self._extract(path)
-        except WorkbenchError as error:
-            result = self._failure(path, "GRAPH_STORAGE_FAILED", str(error), "storage")
-        except Exception as error:
-            result = self._failure(path, "GRAPH_PROVIDER_FAILED", "{}: {}".format(type(error).__name__, error), "provider")
-        finally:
-            with self._state_lock:
-                self._active = False
-            self._serial.release()
-        result.diagnostics["worker"] = {**result.diagnostics.get("worker", {}),
-                                        "pending": not self.can_read()}
-        return result
 
     def _extract(self, path):
         start = time.monotonic()
@@ -421,45 +478,3 @@ class SavedGraphProvider(ResourceOwner):
             if self.cancelled:
                 return self._failure(path, "CANCELED", "Canceled result discarded", "worker")
             return self._failure(path, "GRAPH_WORKER_EXIT", str(error), "worker")
-
-    def _accept(self, path, original, request_id, raw):
-        try:
-            reply = json.loads(raw.decode("utf-8"))
-            if not isinstance(reply, dict):
-                raise ValueError("Worker envelope must be an object")
-            if reply.get("protocol") != 1 or reply.get("request_id") != request_id or type(reply.get("ok")) is not bool:
-                raise ValueError("Worker envelope identity mismatch")
-            if not reply["ok"]:
-                issue = reply["diagnostic"]
-                return self._failure(issue.get("path", path), issue["code"], issue["detail"], "graph", node=issue.get("node"))
-            module = module_from_dict(reply["ir"])
-            if module.capability_strategy != PROFILE or Path(module.vi_path).resolve() != path:
-                raise ValueError("Worker IR profile or source mismatch")
-            validate_program(module)
-            if module.body[0].attrs["source_sha256"] != original:
-                raise ValueError("Worker root source identity mismatch")
-            sources = reply["sources"]
-            if sources.get(str(path)) != original:
-                raise ValueError("Worker root source observation missing")
-            for source, expected in sources.items():
-                observed = Path(source).resolve(strict=True)
-                if not any(observed == p or p in observed.parents for p in self.allowed_roots + (self.workspace.path,)):
-                    raise ValueError("Worker observed an out-of-scope source")
-                if hashlib.sha256(observed.read_bytes()).hexdigest() != expected:
-                    return self._failure(observed, "SOURCE_CHANGED", "Saved source changed before acceptance", "accept")
-            derived = reply.get("derived_members", {})
-            for member_path, origin in derived.items():
-                member = Path(member_path).resolve(strict=True)
-                archive = Path(origin["archive"]).resolve(strict=True)
-                relative = Path(origin["member"])
-                if (self.workspace.path / "cache" not in member.parents or member.suffix.lower() != ".vi"
-                        or archive.suffix.lower() != ".llb" or relative.is_absolute()
-                        or ".." in relative.parts or relative.name != member.name
-                        or sources.get(str(member)) != origin["sha256"]
-                        or sources.get(str(archive)) != origin["archive_sha256"]):
-                    raise ValueError("Invalid derived archive member binding")
-            return SavedGraphArtifact(str(path), self.name, True, ir=reply["ir"],
-                                      diagnostics={"sources": sources, "derived_members": derived,
-                                                   "source_kind": "saved_file", "memory_revision": "unknown"})
-        except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
-            return self._failure(path, "GRAPH_INVALID_REPLY", "{}: {}".format(type(error).__name__, error), "accept")

@@ -8,7 +8,7 @@ get_stub_vi_info, dependency graph queries, polymorphic VI methods.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from typing import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any

@@ -18,11 +18,12 @@ of both sections (issue #82).
 
 from __future__ import annotations
 
+from typing import Tuple
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-Point = tuple[float, float]
+Point = Tuple[float, float]
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 

@@ -26,6 +26,7 @@ this can only make a load faster, never break it.
 
 from __future__ import annotations
 
+from typing import Optional, Tuple
 import logging
 import multiprocessing as mp
 import os
@@ -51,7 +52,7 @@ _BATCH_SIZE = 20
 # the worker can pin the parser's identity to it — the managed cache names BD XML
 # ``vi_BDHb.xml`` (a bounded fixed name), so parsing without the real path would
 # label every VI ``vi.vi`` (see parse_vi's source_override).
-_ParseItem = tuple[Path, Path, Path | None, Path | None]
+_ParseItem = Tuple[Path, Path, Optional[Path], Optional[Path]]
 
 
 def _parse_batch(items: list[_ParseItem]) -> dict[str, ParsedVI]:

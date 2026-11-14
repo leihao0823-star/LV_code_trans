@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
-import ast
+from typing import Dict, List
+from lv_trans._vendor import ast_compat as ast
+
+from lv_trans._vendor.lvkit._compat import strict_zip
 import keyword
 import logging
 from dataclasses import dataclass, field
@@ -32,7 +35,7 @@ from ..fragment import CodeFragment
 logger = logging.getLogger(__name__)
 
 # A per-frame view: the frame metadata paired with the graph nodes it contains.
-_OpsByFrame = dict[int, list[AnyGraphNode]]
+_OpsByFrame = Dict[int, List[AnyGraphNode]]
 
 
 @dataclass
@@ -321,7 +324,7 @@ def _generate_match_case(
     # the rest. (A guarded wildcard `case _ if …:` is NOT a catch-all and stays
     # in place.)
     default_case: ast.match_case | None = None
-    for (frame, body), (pattern, guard) in zip(frame_bodies, patterns, strict=True):
+    for (frame, body), (pattern, guard) in strict_zip(frame_bodies, patterns):
         if not body:
             body.append(ast.Pass())
         match_case = ast.match_case(pattern=pattern, guard=guard, body=body)

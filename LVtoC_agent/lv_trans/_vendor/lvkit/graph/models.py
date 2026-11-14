@@ -8,6 +8,7 @@ Dependency: lvkit.models (shared primitives + flow types)
 
 from __future__ import annotations
 
+from typing import Union
 import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
@@ -535,20 +536,20 @@ class SharedVariableNode(GraphNode):
 
 
 # Discriminated union of all node types
-AnyGraphNode = (
-    VINode
-    | PrimitiveNode
-    | StructureNode
-    | ConstantNode
-    | InPlaceNode
-    | FormulaNode
-    | LocalVariableNode
-    | GlobalVariableNode
-    | SharedVariableNode
-    | DisableStructureNode
-    | EventStructureNode
-    | LabelNode
-)
+AnyGraphNode = Union[
+    VINode,
+    PrimitiveNode,
+    StructureNode,
+    ConstantNode,
+    InPlaceNode,
+    FormulaNode,
+    LocalVariableNode,
+    GlobalVariableNode,
+    SharedVariableNode,
+    DisableStructureNode,
+    EventStructureNode,
+    LabelNode,
+]
 
 
 # ============================================================

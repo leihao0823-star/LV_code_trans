@@ -5,6 +5,7 @@ Handles parsing TypeID mappings and VCTP section to build LVType structures.
 
 from __future__ import annotations
 
+from typing import Dict
 import dataclasses
 import re
 import xml.etree.ElementTree as ET
@@ -17,7 +18,7 @@ from .naming import build_qualified_name, build_relative_path
 from .utils import clean_labview_string
 
 
-class TypeMap(dict[int, LVType]):
+class TypeMap(Dict[int, LVType]):
     """A VI's TypeID -> type table. ``pool_failure`` says why a pre-LV9 VI's heap
     type pool could not be read to its end (None when it could, and for every
     VI that has a VCTP)."""

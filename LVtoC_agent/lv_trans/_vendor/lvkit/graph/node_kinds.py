@@ -4,7 +4,7 @@ member equals the raw string the graph stores, drop-in for ``== "class"``."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from typing import Mapping
 from enum import Enum
 from typing import Any
 

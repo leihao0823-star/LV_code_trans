@@ -123,7 +123,7 @@ from __future__ import annotations
 import re
 import struct
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from typing import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path

@@ -21,7 +21,7 @@ generate() is structured as three explicit passes:
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 from dataclasses import dataclass
 
 from lv_trans._vendor.lvkit.graph.models import AnyGraphNode, InPlaceNode, PrimitiveNode
@@ -306,7 +306,7 @@ def _write_fields_back(
 
 
 def _assign(target: ast.expr, value: str) -> ast.stmt:
-    if isinstance(target, ast.Subscript | ast.Attribute):
+    if isinstance(target, (ast.Subscript, ast.Attribute)):
         target.ctx = ast.Store()
     return ast.Assign(
         targets=[target],

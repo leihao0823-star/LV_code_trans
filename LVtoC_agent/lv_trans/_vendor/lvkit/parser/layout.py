@@ -24,6 +24,7 @@ before looking up geometry.
 
 from __future__ import annotations
 
+from typing import Tuple
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,8 +33,8 @@ from ..extractor import extract_vi_xml
 from .image_resources import carve_png, decode_picc_points, resources_for_heap
 from .utils import extract_caption, extract_label_strict
 
-Point = tuple[float, float]
-Rect = tuple[float, float, float, float]  # x1, y1, x2, y2
+Point = Tuple[float, float]
+Rect = Tuple[float, float, float, float]  # x1, y1, x2, y2
 
 
 def bundle_aggregate_columns(box: Rect, node: Rect) -> tuple[Rect, Rect]:

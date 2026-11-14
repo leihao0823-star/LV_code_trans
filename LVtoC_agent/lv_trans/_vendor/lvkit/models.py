@@ -16,9 +16,10 @@ subclasses are the single source of truth for node structure.
 
 from __future__ import annotations
 
+from typing import Optional, Union
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum, IntEnum
 from typing import Literal
@@ -30,7 +31,7 @@ from .lv_type_codes import BOOLEAN_TYPE_NAMES, STRING_TYPE_NAMES
 from .type_names import derive_python_name, is_enum_member_name
 
 # Type alias for scalar constant/default values
-ScalarValue = str | int | float | bool | None
+ScalarValue = Union[str, int, float, bool, None]
 
 # ============================================================
 # Shared types (used by both graph and codegen layers)
@@ -92,7 +93,7 @@ class UnreadPrivateData:
         return f"an object of {self.class_name} whose private data is not read"
 
 
-UnwritableValue = ValuesNotKept | UndecodedPicture | UnreadPrivateData
+UnwritableValue = Union[ValuesNotKept, UndecodedPicture, UnreadPrivateData]
 
 
 def find_unwritable(value: object) -> UnwritableValue | None:
@@ -202,7 +203,7 @@ _SHARED_VARIABLE_KIND_LABELS: dict[SharedVariableKind, str] = {
 # The name a module spells a named type's class as -- its own, or an alias when
 # two classes of one module derive the same name -- or None when the module has
 # no class to import for the type.
-TypeNamer = Callable[["LVType"], str | None]
+TypeNamer = Callable[['LVType'], Optional[str]]
 
 
 @dataclass

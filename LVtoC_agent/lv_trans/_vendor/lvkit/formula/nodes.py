@@ -6,6 +6,7 @@ The C emitter walks these; the parser produces them.
 
 from __future__ import annotations
 
+from typing import Union
 from dataclasses import dataclass, field
 
 # --- Expressions ---
@@ -47,8 +48,8 @@ class Binary:
     right: Expr
 
 
-Expr = Num | Var | Index | Call | Unary | Binary
-LValue = Var | Index
+Expr = Union[Num, Var, Index, Call, Unary, Binary]
+LValue = Union[Var, Index]
 
 # --- Statements ---
 
@@ -114,4 +115,15 @@ class Empty:
     pass
 
 
-Stmt = Decl | Assign | IncDec | If | For | While | DoWhile | Block | ExprStmt | Empty
+Stmt = Union[
+    Decl,
+    Assign,
+    IncDec,
+    If,
+    For,
+    While,
+    DoWhile,
+    Block,
+    ExprStmt,
+    Empty,
+]

@@ -6,10 +6,10 @@ resolve() queries the graph directly. One graph. No copies.
 
 from __future__ import annotations
 
-import ast
+from lv_trans._vendor import ast_compat as ast
 import math
 from collections import deque
-from collections.abc import Callable
+from typing import Callable
 from dataclasses import dataclass, field
 from typing import Any
 

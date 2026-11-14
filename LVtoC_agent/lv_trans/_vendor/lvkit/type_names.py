@@ -30,7 +30,7 @@ def derive_python_name(type_name: str) -> str:
     """
     name = type_name.rsplit(":", 1)[-1]
     for extension in _TYPE_EXTENSIONS:
-        name = name.removesuffix(extension)
+        name = name[:-len(extension)] if name.endswith(extension) else name
     words = name.replace("-", " ").replace("_", " ").split()
     result = "".join(word[:1].upper() + word[1:] for word in words)
     result = "".join(c for c in result if c.isalnum() or c == "_")

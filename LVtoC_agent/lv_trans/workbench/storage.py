@@ -170,8 +170,10 @@ class ManagedStorage:
             # interrupted writers get a grace period, rather than being active forever.
             self._db.execute("UPDATE units SET role='orphan' WHERE role IN ('active','creating') AND session<>?", (self._session,))
             self._binding = bind_output_root(self.objects, _OutputWriter(self))
-            self.collect()
+            initial_sweep = self.collect()
             if maintenance_seconds > 0:
+                if initial_sweep["pending"]:
+                    self._wake.set()
                 self._thread = threading.Thread(target=self._maintain,
                     args=(maintenance_seconds,), name="lvagent-storage", daemon=True)
                 self._thread.start()
@@ -184,13 +186,17 @@ class ManagedStorage:
             raise
 
     def _maintain(self, seconds: float) -> None:
+        delay = seconds
         while not self._stop.is_set():
-            self._wake.wait(seconds)
+            self._wake.wait(delay)
             self._wake.clear()
             if self._stop.is_set():
                 break
+            delay = seconds
             try:
-                self.collect()
+                result = self.collect()
+                if result["pending"] and (result["freed_files"] or result["removed_units"]):
+                    delay = min(seconds, 0.1)
             except Exception:
                 self._last_failure = True  # No paths, messages or secrets in logs.
 
@@ -304,25 +310,40 @@ class ManagedStorage:
             self._file_sizes[row["id"]] = {str(path): path.stat().st_size for path, _ in files}
         return size, len(files)
 
+    def _cache_usage(self) -> tuple:
+        return tuple(self._db.execute("""
+            SELECT COALESCE(SUM(bytes),0),COALESCE(SUM(files),0),COUNT(*)
+            FROM units WHERE role='cache'
+        """).fetchone())
+
+    def _transient_usage(self) -> tuple:
+        # Retired units are unavailable for reuse but still occupy disk until swept.
+        return tuple(self._db.execute("""
+            SELECT COALESCE(SUM(bytes),0),COUNT(*) FROM units
+            WHERE role IN ('active','orphan','creating','deleting')
+        """).fetchone())
+
     def begin(self, owner: str) -> "StorageWorkspace":
         with self._lock:
             self._guard()
             self.collect()
-            cached = self._db.execute("SELECT COALESCE(SUM(bytes),0),COALESCE(SUM(files),0),COUNT(*) FROM units WHERE role IN ('cache','deleting')").fetchone()
-            if (cached[0] > self.policy.cache_max_bytes or cached[1] > self.policy.cache_max_files
-                    or cached[2] > self.policy.cache_max_units):
-                self._quota()
-            active = self._db.execute("SELECT COALESCE(SUM(bytes),0),COUNT(*) FROM units WHERE role IN ('active','orphan','creating')").fetchone()
-            if active[0] >= self.policy.active_max_bytes or active[1] >= self.policy.active_max_units:
+            cached_bytes, cached_files, cached_units = self._cache_usage()
+            if (cached_bytes > self.policy.cache_max_bytes or cached_files > self.policy.cache_max_files
+                    or cached_units > self.policy.cache_max_units):
                 self._quota()
             unit_id = uuid.uuid4().hex
+            marker = json.dumps({"schema": 1, "id": unit_id})
+            transient_bytes, transient_units = self._transient_usage()
+            if (transient_bytes + len(marker) > self.policy.active_max_bytes
+                    or transient_units >= self.policy.active_max_units):
+                self._quota()
             path = self.objects / unit_id
             self._db.execute("INSERT INTO units VALUES (?,?,?,?,?,?,?,?,?)",
                 (unit_id, "creating", owner, self._session, self._clock(), self._clock(), 0, 0, "[]"))
             try:
                 path.mkdir()
                 self._db.execute("UPDATE units SET identity=? WHERE id=?", (json.dumps(_identity(path)), unit_id))
-                atomic_write_text(path / ".lvagent-owned.json", json.dumps({"schema": 1, "id": unit_id}))
+                atomic_write_text(path / ".lvagent-owned.json", marker)
                 self._db.execute("UPDATE units SET role='active' WHERE id=?", (unit_id,))
                 self._leases[unit_id] = 1
                 self._measure(self._row(unit_id))
@@ -350,10 +371,10 @@ class ManagedStorage:
     def _admit(self, row: Any, extra_bytes: int, extra_files: int) -> None:
         if row["role"] != "active" or not self._leases.get(row["id"], 0):
             raise OSError("Workspace has no active writer")
-        active = self._db.execute("SELECT COALESCE(SUM(bytes),0) FROM units WHERE role IN ('active','orphan')").fetchone()[0]
+        transient_bytes, _ = self._transient_usage()
         if (row["bytes"] + extra_bytes > self.policy.workspace_max_bytes
                 or row["files"] + extra_files > self.policy.workspace_max_files
-                or active + extra_bytes > self.policy.active_max_bytes):
+                or transient_bytes + extra_bytes > self.policy.active_max_bytes):
             self._quota()
 
     def write_text(self, unit_id: str, path: Path, text: str, *, encoding: str = "utf-8", commit_guard=None) -> int:
@@ -683,8 +704,7 @@ class ManagedStorage:
                 offset = next((index for index, row in enumerate(rows)
                                if (row["accessed"], row["id"]) > self._sweep_after), len(rows))
                 rows = rows[offset:] + rows[:offset]
-            totals = self._db.execute("SELECT COALESCE(SUM(bytes),0),COALESCE(SUM(files),0),COUNT(*) FROM units WHERE role IN ('cache','deleting')").fetchone()
-            size, files, count = totals
+            size, files, count = self._cache_usage()
             visited = 0
             for row in rows:
                 if self._activity_busy.is_set() or time.monotonic() - started >= self.policy.sweep_max_seconds:
@@ -713,17 +733,19 @@ class ManagedStorage:
                     result["removed_units"] += int(complete)
                     result["failed_units"] += int(failed)
                     result["pending"] = result["pending"] or not complete
-                    if row["role"] in ("cache", "deleting"):
-                        size -= freed; files -= removed; count -= int(complete)
                 except FileNotFoundError:
                     if not (self.objects / row["id"]).exists():
                         self._db.execute("DELETE FROM units WHERE id=?", (row["id"],))
-                        if row["role"] in ("cache", "deleting"):
-                            size -= row["bytes"]; files -= row["files"]; count -= 1
                     else:
                         result["failed_units"] += 1
+                        continue
                 except OSError:
                     result["failed_units"] += 1
+                    continue
+                if row["role"] == "cache":
+                    size -= row["bytes"]
+                    files -= row["files"]
+                    count -= 1
             else:
                 self._sweep_after = None
             with self._delete_lock:

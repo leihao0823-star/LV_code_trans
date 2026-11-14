@@ -32,13 +32,12 @@ def _implementation():
                     for p in (root / folder).glob("*") if p.suffix in (".py", ".h", ".lvkit")})
     identity = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     if getattr(sys, "frozen", False):
-        archive = Path(sys._MEIPASS) / "lv_trans_worker_sources.zip"
-        identity[archive.name] = hashlib.sha256(archive.read_bytes()).hexdigest()
-    else:
-        vendor = root / "_vendor"
-        for p in vendor.rglob("*"):
-            if p.is_file() and (p.suffix in (".py", ".json") or p.name in ("LICENSE", "NOTICE")):
-                identity[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+        # The backend executable contains PyInstaller's compiled parser modules.
+        identity["backend"] = hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest()
+    vendor = root / "_vendor"
+    for p in vendor.rglob("*"):
+        if p.is_file() and (p.suffix in (".py", ".json") or p.name.startswith(("LICENSE", "NOTICE"))):
+            identity[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
     return _digest(identity)
 
 
