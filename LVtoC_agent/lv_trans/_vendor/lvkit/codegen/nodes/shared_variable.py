@@ -5,8 +5,8 @@ A Shared Variable holds one value shared by the whole application, as a global
 variable does, so a node reads or writes it through
 ``lvkit.runtime.shared_variable``, which keeps the value per library and variable:
 every generated module that names the same library and variable reaches the same
-value. A single-process and a network-published variable are generated the same
-way. The timestamp output is the time of the variable's last write.
+value. A network-published variable also carries its saved network path.
+The timestamp output is the time of the variable's last write.
 
 A node whose library the calling VI's link table does not record, or records in a
 form that could not be read, has no generated code: it raises a ``CodeGenError``
@@ -72,7 +72,9 @@ def generate(node: SharedVariableNode, ctx: CodeGenContext) -> CodeFragment:
             node,
         )
     name: list[ast.expr] = [
+        ast.Constant(value=library.network_path),
         ast.Constant(value=library.qualified_name),
+        ast.Constant(value=library.persistent_id),
         ast.Constant(value=node.variable_name),
     ]
     value_term = _terminal(node, SharedVariableTerminal.VARIABLE)

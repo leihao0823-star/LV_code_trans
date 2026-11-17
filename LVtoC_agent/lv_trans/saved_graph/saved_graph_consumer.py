@@ -30,7 +30,8 @@ from .saved_graph_provider import WorkerObservation
 
 
 _RUNTIME_FILES = ("graph_runtime.py", "numeric_semantics.py", "runtime_support.py",
-                  "variant_support.py", "lv_runtime.py", "match_pattern.py", "LICENSE.lvkit", "NOTICE.lvkit")
+                  "variant_support.py", "lv_runtime.py", "match_pattern.py", "queue_runtime.py", "dialog_runtime.py",
+                  "analysis_runtime.py", "error_runtime.py", "shared_variable.py", "LICENSE.lvkit", "NOTICE.lvkit")
 
 
 class RuntimeDelivery:

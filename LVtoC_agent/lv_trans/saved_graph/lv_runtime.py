@@ -669,6 +669,12 @@ class DefaultReference:
         self.__dict__["owner"] = owner
 
     def __getattr__(self, name: str):
+        from .error_runtime import dialog_property
+
+        try:
+            return dialog_property(self.class_name, self.owner, name)
+        except KeyError:
+            pass
         raise UnavailableReferenceMember(
             f"default {self.class_name} reference of {self.owner!r} has no"
             f" value for {name!r}"

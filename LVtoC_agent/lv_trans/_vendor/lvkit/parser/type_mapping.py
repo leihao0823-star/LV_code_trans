@@ -262,7 +262,10 @@ def parse_vctp_types(xml_path: Path | str) -> dict[int, LVType]:
         root = tree.getroot()
     except ET.ParseError:
         return {}
+    return vctp_types_from_root(root)
 
+
+def vctp_types_from_root(root: ET.Element) -> dict[int, LVType]:
     # First pass: collect all TypeDescs by FlatTypeID
     flat_types: dict[int, ET.Element] = {}
     flat_id = 0

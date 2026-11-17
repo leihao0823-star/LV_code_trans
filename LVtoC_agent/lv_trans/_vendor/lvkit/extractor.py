@@ -108,18 +108,24 @@ def _cache_target(vi_path: Path) -> Path:
 
     A one-time cleanup drops the abandoned kind-first cache trees on first use.
     """
-    owned = request_cache_root() is not None
-    if not owned:
-        cleanup_legacy_cache()
+    owned = request_cache_root()
+    if owned is not None:
+        # The request already owns the cache and the slot hashes both source
+        # identity and bytes. Keep space for the longest pylabview sidecars.
+        return vi_cache_slot(owned / "extract" / "slot", vi_path)
+    cleanup_legacy_cache()
     target, _, _ = classify(vi_path, "extract")
-    return vi_cache_slot(target, vi_path) if owned else target
+    return target
 
 
 def _write_cache_meta(vi_path: Path, meta_path: Path) -> None:
     """Write the cache-VALID marker for ``vi_path`` at ``meta_path``. ``meta_path``
     is inside a private staging directory; it reaches the cache only when the
     finished extraction is published (meta last, atomically)."""
-    _, source, _ = classify(vi_path, "extract")
+    if request_cache_root() is None:
+        _, source, _ = classify(vi_path, "extract")
+    else:
+        source = str(vi_path)
     write_meta(
         vi_path,
         meta_path,

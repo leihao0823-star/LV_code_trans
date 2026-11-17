@@ -175,6 +175,8 @@ def match_pattern(
     counts as 0). With no match: the whole string, empty, empty, -1.
     """
     start = max(offset, 0)
+    if start > len(string):
+        return string, "", "", -1
     m = _re.compile(to_python_regex(pattern)).search(string[start:])
     if m is None:
         return string, "", "", -1

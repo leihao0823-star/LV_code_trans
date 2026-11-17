@@ -13,16 +13,26 @@ def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None):
     roots = [Path(p).resolve(strict=True) for p in request["allowed_roots"]]
     cache = Path(request["cache"]).resolve(strict=True)
 
-    class ScopedFrontend(DirectGraphFrontend):
-        def load(self, path, *, connector_only=False):
-            checkpoint()
-            resolved = Path(path).resolve(strict=True)
-            if not any(resolved == root or root in resolved.parents for root in roots + [cache]):
-                raise GraphFrontendError("SOURCE_OUT_OF_SCOPE", resolved, None, "outside explicit source roots")
-            return super().load(resolved, connector_only=connector_only)
+    def allowed(path):
+        return any(path == root or root in path.parents for root in roots)
 
+    class ScopedFrontend(DirectGraphFrontend):
+        def source_path(self, path):
+            resolved = super().source_path(path)
+            if not (allowed(resolved) or resolved == cache or cache in resolved.parents):
+                raise GraphFrontendError("SOURCE_OUT_OF_SCOPE", resolved, None, "outside explicit source roots")
+            return resolved
+
+    library = request.get("vilib_root")
+    library_roots = {}
+    if library and Path(library).name.lower() == "vi.lib":
+        install = Path(library).resolve().parent
+        for marker, folder in (("<instrlib>", "instr.lib"), ("<userlib>", "user.lib"), ("<resource>", "resource")):
+            candidate = (install / folder).resolve()
+            if allowed(candidate) and candidate.is_dir():
+                library_roots[marker] = candidate
     with request_cache(cache):
-        frontend = ScopedFrontend(vilib_root=request.get("vilib_root"),
+        frontend = ScopedFrontend(vilib_root=library, library_roots=library_roots,
                                   external_calls=request.get("external_calls"), connector_cache=connector_cache,
                                   checkpoint=checkpoint)
         module = frontend.build(request["vi_path"])

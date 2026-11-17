@@ -3,10 +3,105 @@
 from __future__ import annotations
 
 import copy
+import operator
+import os
 import re
 import struct
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
+
+
+_vi_reference_provider = ContextVar("labview_vi_reference_provider", default=None)
+_saved_state = ContextVar("labview_saved_state", default=None)
+_saved_call_path = ContextVar("labview_saved_call_path", default=())
+
+
+@contextmanager
+def use_vi_references(provider):
+    """Resolve saved VI reference constants through the caller's LabVIEW host."""
+    token = _vi_reference_provider.set(provider)
+    try:
+        yield
+    finally:
+        _vi_reference_provider.reset(token)
+
+
+def open_saved_vi_reference(caller, path_tokens):
+    provider = _vi_reference_provider.get()
+    if provider is None:
+        raise RuntimeError("Provide saved front panel references using use_vi_references(...)")
+    return provider(caller, path_tokens)
+
+
+@contextmanager
+def saved_execution():
+    """Own the preallocated subVI instances for one top-level execution."""
+    token = _saved_state.set({})
+    path_token = _saved_call_path.set(())
+    try:
+        yield
+    finally:
+        _saved_call_path.reset(path_token)
+        _saved_state.reset(token)
+
+
+def run_saved_vi(body, /, *args):
+    if _saved_state.get() is not None:
+        return body(*args)
+    with saved_execution():
+        return body(*args)
+
+
+def call_saved_vi(body, call_site, /, **kwargs):
+    token = _saved_call_path.set(_saved_call_path.get() + (call_site,))
+    try:
+        return body(**kwargs)
+    finally:
+        _saved_call_path.reset(token)
+
+
+def read_vi_state(cell, default):
+    state = _saved_state.get()
+    return default if state is None else state.get((_saved_call_path.get(), cell), default)
+
+
+def write_vi_state(cell, value):
+    state = _saved_state.get()
+    if state is not None:
+        state[_saved_call_path.get(), cell] = value
+
+
+def to_timestamp(seconds):
+    """Encode numerical seconds since 1904 as signed seconds and an unsigned fraction."""
+    numerator, denominator = seconds.as_integer_ratio()
+    integral, fraction = divmod(numerator, denominator)
+    if not -(1 << 63) <= integral < (1 << 63):
+        raise OverflowError("Value is outside the saved LabVIEW timestamp range")
+    return integral, (fraction << 64) // denominator
+
+
+def sinc(value):
+    if not math.isfinite(value):
+        return math.nan
+    return math.sin(value) / value if value else 1.0
+
+
+def sine_cosine(value):
+    return (math.sin(value), math.cos(value)) if math.isfinite(value) else (math.nan, math.nan)
+
+
+def dvr_valid(reference):
+    """Recognize the package's one-cell data value reference representation."""
+    return isinstance(reference, list) and len(reference) == 1
+
+
+def dvr_error(reference, vi_name):
+    if dvr_valid(reference):
+        return make_cluster((False, 0, ""), ("status", "code", "source"))
+    return make_cluster((True, 1556, "In Place Element Structure in " + vi_name),
+                        ("status", "code", "source"))
 
 
 class Cluster(tuple):
@@ -29,6 +124,89 @@ class Cluster(tuple):
 
 def make_cluster(values, names):
     return Cluster(values, names)
+
+
+_FORMAT_TOKEN = re.compile(r"%(?:(\d+)\$)?([-+ 0]*)(\d{0,4})(\.\d{1,3})?([dsfuxo])")
+_FORMAT_ESCAPE = {"\\": "\\", "s": " ", "r": "\r", "n": "\n", "t": "\t",
+                  "b": "\b", "f": "\f"}
+
+
+class LabVIEWStop(RuntimeError):
+    """The current generated VI call hierarchy was aborted by Stop."""
+
+
+def stop_vi(condition):
+    if condition:
+        raise LabVIEWStop("The saved Stop node aborted this VI call hierarchy")
+
+
+def format_into_string(template, initial, arguments, error):
+    error_names = ("status", "code", "source")
+    if error is None:
+        error = make_cluster((False, 0, ""), error_names)
+    if field(error, 0, "status"):
+        return initial, error
+    if template is None:
+        template = " ".join("%s" if isinstance(value, (str, bool)) else
+                            "%d" if isinstance(value, int) else "%f" for value in arguments)
+
+    parts = [initial]
+    cursor = sequential = 0
+    positional = False
+
+    def failure(code, index):
+        return "".join(parts), make_cluster((True, code, "Format Into String (arg {})".format(index + 1)), error_names)
+
+    while cursor < len(template):
+        char = template[cursor]
+        cursor += 1
+        if char == "\\":
+            escaped = template[cursor:cursor + 2]
+            if escaped[:1] in _FORMAT_ESCAPE:
+                parts.append(_FORMAT_ESCAPE[escaped[0]])
+                cursor += 1
+            elif re.fullmatch(r"[\da-fA-F]{2}", escaped):
+                parts.append(chr(int(escaped, 16)))
+                cursor += 2
+            else:
+                raise ValueError("Unsupported saved Format Into String escape")
+        elif char != "%":
+            parts.append(char)
+        elif template[cursor:cursor + 1] == "%":
+            parts.append("%")
+            cursor += 1
+        else:
+            match = _FORMAT_TOKEN.match(template, cursor - 1)
+            if match is None:
+                raise ValueError("Unsupported saved Format Into String specifier: " + repr(template[cursor - 1:]))
+            position, flags, width, precision, conversion = match.groups()
+            index = int(position) - 1 if position else sequential
+            sequential += position is None
+            positional |= position is not None
+            if index < 0 or index >= len(arguments):
+                return failure(84, index)
+            value = arguments[index]
+            if isinstance(value, complex):
+                value = value.real
+            if conversion == "s":
+                if isinstance(value, bool):
+                    value = "TRUE" if value else "FALSE"
+                if not isinstance(value, str):
+                    return failure(81, index)
+            elif not isinstance(value, (int, float)):
+                return failure(81, index)
+            elif conversion != "f" and isinstance(value, float):
+                low, high = -(1 << 63), (1 << 63) - 1
+                value = high if math.isnan(value) else round(min(high, max(low, value)))
+            if conversion in "uxo" and value < 0:
+                raise ValueError("Unsigned string formatting needs the saved integer width")
+            if conversion == "x":
+                conversion = "X"
+            parts.append(("%" + flags + width + (precision or "") + conversion) % value)
+            cursor = match.end()
+    if sequential < len(arguments) and not positional:
+        return failure(83, sequential)
+    return "".join(parts), error
 
 
 def field(value, index, name):
@@ -59,15 +237,123 @@ def replace_fields(value, updates):
     return result
 
 
+def class_fields(value, owner):
+    """Select the declared owning class's private data from an explicit value."""
+    if not isinstance(value, dict) or owner not in value:
+        raise ValueError("Missing saved class data for " + owner)
+    return value[owner]
+
+
+def extend_class_value(parent, owner, fields):
+    value = dict(parent)
+    value[owner] = fields
+    return value
+
+
+def replace_class_fields(value, owner, updates):
+    fields = class_fields(value, owner)
+    result = dict(value)
+    result[owner] = replace_fields(fields, updates)
+    return result
+
+
 def cluster_array(value, names):
     return [field(value, i, name) for i, name in enumerate(names)]
 
 
-def concatenate(parts):
+def complex_numeric(operation, operands, ranks, encoding, position):
+    rank = max(ranks)
+    if rank:
+        size = min(len(value) for value, depth in zip(operands, ranks) if depth)
+        child_ranks = tuple(max(0, depth - 1) for depth in ranks)
+        return [complex_numeric(operation, [value[index] if depth else value
+                                           for value, depth in zip(operands, ranks)],
+                                child_ranks, encoding, position) for index in range(size)]
+
+    from .numeric_semantics import sgl
+
+    if operation == "from_polar":
+        radius, angle = operands
+        sine, cosine = sine_cosine(angle)
+        value = complex(radius * cosine, radius * sine)
+    else:
+        value = complex(*operands)
+    if operation == "conjugate":
+        value = value.conjugate()
+    elif operation == "components":
+        value = value.imag if position else value.real
+    elif operation == "polar":
+        value = math.atan2(value.imag, value.real) if position else abs(value)
+    if encoding == "NumComplex64":
+        return complex(sgl(value.real), sgl(value.imag))
+    return sgl(value) if encoding == "NumFloat32" else value
+
+
+def concatenate(parts, rank=1, default=None):
     result = []
     for part in parts:
         result.extend(part)
-    return result
+    if rank == 1:
+        return result
+
+    sizes = [len(result)] + [0] * (rank - 1)
+
+    def measure(array, depth):
+        sizes[depth] = max(sizes[depth], len(array))
+        if depth + 1 < rank:
+            for child in array:
+                measure(child, depth + 1)
+
+    def padded(array, depth):
+        if depth + 1 == rank:
+            return list(array) + [copy.deepcopy(default) for _ in range(sizes[depth] - len(array))]
+        return [padded(array[i] if i < len(array) else (), depth + 1) for i in range(sizes[depth])]
+
+    measure(result, 0)
+    return padded(result, 0)
+
+
+def aggregate_logic(operation, operands, schema):
+    complement = operation in ("not", "nand", "nor", "xnor")
+    combine = {"and": operator.and_, "or": operator.or_, "xor": operator.xor,
+               "nand": operator.and_, "nor": operator.or_, "xnor": operator.xor}.get(operation)
+
+    def evaluate(values, shape):
+        kind, detail = shape
+        if kind == "array":
+            is_array = [isinstance(v, (tuple, list)) and not isinstance(v, Cluster) for v in values]
+            length = min(len(v) for v, array in zip(values, is_array) if array)
+            return [evaluate([v[i] if array else v for v, array in zip(values, is_array)], detail)
+                    for i in range(length)]
+        if kind == "cluster":
+            return Cluster([evaluate([field(v, i, name) if type(v) not in (bool, int, float) else v
+                                       for v in values], child)
+                            for i, (name, child) in enumerate(detail)], [name for name, _ in detail])
+        if kind == "boolean":
+            result = bool(values[0]) if combine is None else combine(bool(values[0]), bool(values[1]))
+            return not result if complement else result
+        width, signed = detail
+        ints = [integer_coerce(v, width, signed) for v in values]
+        result = ints[0] if combine is None else combine(*ints)
+        return integer_coerce(~result if complement else result, width, signed)
+
+    return evaluate(operands, schema)
+
+
+_SPREADSHEET_FORMAT = re.compile(r"%[-+ #0]*[0-9]*(?:\.[0-9]+)?([disfFeEgG])")
+
+
+def array_to_spreadsheet_string(values, format_string, delimiter, rank):
+    if not values:
+        return ""
+    match = _SPREADSHEET_FORMAT.fullmatch(format_string)
+    if not match:
+        raise ValueError("Unsupported saved spreadsheet format: " + repr(format_string))
+    integer_format = match.group(1) in ("d", "i")
+    delimiter = delimiter or "\t"
+    rows = (values,) if rank == 1 else values
+    return "".join(delimiter.join(format_string % (round(value) if integer_format else value)
+                                  for value in row) + os.linesep for row in rows)
 
 
 def initialize_array(value, dimensions):
@@ -142,6 +428,35 @@ def integer_coerce(value, width, signed):
 
 def index_row(value, index):
     return list(value[index]) if 0 <= index < len(value) else []
+
+
+def index_column(value, index):
+    return [row[index] for row in value] if value and 0 <= index < min(map(len, value)) else []
+
+
+def index_cell(value, row, column, default):
+    if 0 <= row < len(value) and 0 <= column < len(value[row]):
+        return value[row][column]
+    return copy.deepcopy(default)
+
+
+def numeric_unary(operation, value, encoding):
+    if isinstance(value, (list, tuple)):
+        return [numeric_unary(operation, item, encoding) for item in value]
+    if operation == "square" and encoding.startswith(("NumInt", "NumUInt")):
+        signed = encoding.startswith("NumInt")
+        return integer_coerce(value * value, int(encoding[6 if signed else 7:]), signed)
+    value = float(value)
+    if operation == "square":
+        result = value * value
+    elif operation == "sqrt":
+        result = math.sqrt(value) if value >= 0 else float("nan")
+    else:
+        result = 1.0 / value if value else math.copysign(float("inf"), value)
+    if encoding == "NumFloat32":
+        from .numeric_semantics import sgl
+        return sgl(result)
+    return result
 
 
 def search_array(value, element, start=0):

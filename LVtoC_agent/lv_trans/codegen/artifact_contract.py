@@ -11,7 +11,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
-POLICY_VERSION = 3
+POLICY_VERSION = 4
 _REFLECTION = {"locals", "globals", "vars", "eval", "exec", "dir", "compile"}
 _UNSUPPORTED = (ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal,
                 ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
@@ -219,6 +219,7 @@ class GeneratedArtifactContract:
         block the artifact, while C lexical checks remain not_verified.
         """
         from ..types.type_system import terminal_py_name
+        from ..ir.structured_program import structured_metadata
         from .c_runtime import parameter_declarations
 
         adapter = module.interface_status == "declared" and not module.terminals and bool(module.panel_terminals)
@@ -231,18 +232,13 @@ class GeneratedArtifactContract:
         result = public.assess(source, target, header)
         if not adapter:
             return result
-        terminals = module.panel_terminals
-        parameters = [(terminal_py_name(item), item.direction.name) for item in terminals]
-        try:
-            c_parameters = parameter_declarations(terminals) if target == "c" else []
-            panel = replace(public, public_symbol=self.public_symbol + "_panel", mode="function",
-                parameters=parameters,
-                python_parameters=[name for name, direction in parameters if direction != "OUTPUT"],
-                outputs=[name for name, direction in parameters if direction != "INPUT"],
-                c_parameters=c_parameters)
-            panel_result = panel.assess(source, target, header)
-        except ValueError:
-            panel_result = {"status": "failed", "violations": ["panel ABI type remains unproven"]}
+        saved = structured_metadata(module) if target == "python" else None
+        if saved is not None:
+            panel_result = self._assess_saved_panel(source, module, saved)
+        else:
+            terminals = module.panel_terminals
+            parameters = [(terminal_py_name(item), item.direction.name) for item in terminals]
+            panel_result = self._assess_typed_panel(source, target, header, public, terminals, parameters)
         result["panel_adapter"] = panel_result
         result["fingerprint"] = digest([result["fingerprint"], panel_result.get("fingerprint")])
         result["violations"].extend("panel adapter: " + item for item in panel_result["violations"])
@@ -250,6 +246,53 @@ class GeneratedArtifactContract:
             result["status"] = "failed"
         elif panel_result["status"] != "passed":
             result["status"] = "not_verified"
+        return result
+
+    @staticmethod
+    def _assess_typed_panel(source, target, header, public, terminals, parameters):
+        from .c_runtime import parameter_declarations
+
+        try:
+            c_parameters = parameter_declarations(terminals) if target == "c" else []
+            panel = replace(public, public_symbol=public.public_symbol + "_panel", mode="function",
+                parameters=parameters,
+                python_parameters=[name for name, direction in parameters if direction != "OUTPUT"],
+                outputs=[name for name, direction in parameters if direction != "INPUT"],
+                c_parameters=c_parameters)
+            return panel.assess(source, target, header)
+        except ValueError:
+            return {"status": "failed", "violations": ["panel ABI type remains unproven"]}
+
+    def _assess_saved_panel(self, source, module, saved):
+        from ..ir.nodes import IrNodeKind
+
+        entry = next(node for node in module.body if node.kind == IrNodeKind.FUNCTION and node.attrs["entry"])
+        fields = saved["result_fields"]
+        panel = replace(self, public_symbol=saved["entry"], mode="function", outputs=fields,
+                        python_parameters=[param["name"] for param in entry.attrs["parameters"]])
+        result = replace(panel, outputs=[]).assess(source, "python")
+        result["fingerprint"] = digest([panel.fingerprint, saved["result_name"]])
+        if result["status"] == "failed":
+            return result
+
+        tree = python_tree(source)
+        declarations = [node for node in tree.body if isinstance(node, ast.ClassDef)
+                        and node.name == saved["result_name"]]
+        if (len(declarations) != 1 or len(declarations[0].bases) != 1
+                or not isinstance(declarations[0].bases[0], ast.Name)
+                or declarations[0].bases[0].id != "NamedTuple"
+                or [node.target.id for node in declarations[0].body if isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)] != fields):
+            result["violations"].append("saved result fields changed")
+        adapters = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == saved["entry"]]
+        returns = [node.value for adapter in adapters for node in ast.walk(adapter) if isinstance(node, ast.Return)]
+        call = returns[0] if len(adapters) == 1 and len(returns) == 1 else None
+        if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
+                or call.func.id != saved["result_name"] or call.keywords or len(call.args) != bool(fields)
+                or (fields and isinstance(call.args[0], ast.Starred) != (len(fields) > 1))):
+            result["violations"].append("saved result projection changed")
+        if result["violations"]:
+            result["status"] = "failed"
         return result
 
     def assess(self, source, target, header=None):
@@ -276,6 +319,19 @@ class GeneratedArtifactContract:
                         if self.outputs and arity != len(self.outputs):
                             violations.append("return slot count changed")
                     calls = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+                    graph_runtimes = {alias.asname or alias.name for node in tree.body
+                                      if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is None
+                                      for alias in node.names if alias.name == "graph_runtime"}
+                    if graph_runtimes:
+                        imports = {alias.asname or alias.name for node in tree.body
+                                   if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module
+                                   for alias in node.names}
+                        calls.update(node.args[0].id for node in ast.walk(tree)
+                                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                                     and isinstance(node.func.value, ast.Name) and node.func.value.id in graph_runtimes
+                                     and node.func.attr == "call_saved_vi" and len(node.args) == 2
+                                     and isinstance(node.args[0], ast.Name) and node.args[0].id in imports
+                                     and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))
                     if set(self.required_subvis) - calls:
                         if stubbed:
                             status = "not_verified"

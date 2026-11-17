@@ -73,6 +73,75 @@ def test_worker_configuration_is_explicit_and_does_not_fallback(tmp_path, monkey
         worker_configuration(tmp_path / "missing.json")
 
 
+@pytest.mark.parametrize("authorized", [False, True])
+def test_saved_installation_aliases_require_an_explicit_source_root(tmp_path, monkeypatch, authorized):
+    from types import SimpleNamespace
+    pytest.importorskip("networkx")
+    pytest.importorskip("PIL")
+    from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
+
+    library = tmp_path / "vi.lib"
+    resource = tmp_path / "resource"
+    cache = tmp_path / "cache"
+    for folder in (library, resource, cache):
+        folder.mkdir()
+    member = resource / "Exact.vi"
+    member.write_bytes(b"fixture")
+
+    class PathObserved(Exception):
+        pass
+
+    def build(frontend, path):
+        frontend.resolve_call(SimpleNamespace(vi_path=path, name=member.name, qualified_name=None,
+            qualified_path="<resource>/Exact.vi", id="call", node_type="iUse"))
+
+    def load(frontend, path, *, connector_only=False):
+        raise PathObserved(frontend.source_path(path))
+
+    monkeypatch.setattr(DirectGraphFrontend, "build", build)
+    monkeypatch.setattr(DirectGraphFrontend, "load", load)
+    roots = [library, resource] if authorized else [library]
+    payload = {"vi_path": str(library / "Owner.vi"), "allowed_roots": list(map(str, roots)),
+               "cache": str(cache), "vilib_root": str(library)}
+    if authorized:
+        with pytest.raises(PathObserved) as result:
+            read_saved_graph(payload)
+        assert result.value.args == (member.resolve(),)
+    else:
+        with pytest.raises(GraphFrontendError) as result:
+            read_saved_graph(payload)
+        assert result.value.diagnostic["code"] == "SAVED_CALLEE_UNAVAILABLE"
+        assert result.value.diagnostic["detail"] == "<resource>/Exact.vi"
+
+
+def test_saved_graph_checks_archive_scope_before_opening(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    pytest.importorskip("networkx")
+    pytest.importorskip("PIL")
+    from lv_trans._vendor.lvkit import extractor
+    from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
+
+    allowed, cache = tmp_path / "allowed", tmp_path / "cache"
+    allowed.mkdir()
+    cache.mkdir()
+    (tmp_path / "Foreign.llb").write_bytes(b"not authorized")
+
+    def build(frontend, path):
+        frontend.resolve_call(SimpleNamespace(vi_path=path, name="Member.vi", qualified_name=None,
+            qualified_path="//Foreign.llb/Member.vi", id="call", node_type="iUse"))
+
+    def forbidden(*args):
+        pytest.fail("Archive extraction ran outside the source scope")
+
+    monkeypatch.setattr(DirectGraphFrontend, "build", build)
+    monkeypatch.setattr(extractor, "extract_llb", forbidden)
+    with pytest.raises(GraphFrontendError) as result:
+        read_saved_graph({"vi_path": str(allowed / "Owner.vi"), "allowed_roots": [str(allowed)], "cache": str(cache)})
+    assert result.value.diagnostic["code"] == "SOURCE_OUT_OF_SCOPE"
+
+
 def saved_workbench(provider, source, workspace):
     from types import SimpleNamespace
     from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
@@ -267,6 +336,26 @@ def test_saved_graph_partial_tree_keeps_diagnostics_when_paged(owned, monkeypatc
     page = registry.execute("read_vi_section", {"vi_path": str(root), "offset": 0})
     assert page["ok"] and page["degraded"] and page["diagnostics"][0]["code"] == "UNSUPPORTED_NODE"
     assert published[-1].status == "degraded"
+
+
+def test_saved_graph_batch_keeps_request_identity_when_callee_reports_failure(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    provider, root, workspace = owned
+    child = root.with_name("Child.vi")
+    graph_worker(provider, [root], {}, monkeypatch, failed=[root.name])
+    reply_file = workspace.path / "fixture-replies.json"
+    replies = json.loads(reply_file.read_text(encoding="utf-8"))
+    replies[str(root)]["diagnostic"]["path"] = str(child)
+    reply_file.write_text(json.dumps(replies), encoding="utf-8")
+
+    batch = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = batch.convert_paths([root])
+    item, = result.items
+    assert (item.vi_path, item.status, item.error_kind) == (str(root), "FAILED", "UNSUPPORTED_NODE")
+    node = batch.tree.nodes_by_path[str(root).lower()]
+    assert node.extraction_diagnostics[0]["path"] == str(child)
 
 
 def test_saved_graph_workbench_permission_and_target_gates_remain(owned, monkeypatch):
@@ -1394,3 +1483,24 @@ def test_worker_xml_slots_bind_saved_path_content_and_request(owned):
         os.utime(source, ns=(observed.st_atime_ns, observed.st_mtime_ns))
         assert initial != vi_cache_slot(target, source)
     assert request_cache_root() is None
+
+
+def test_managed_xml_slots_do_not_include_the_project_folder_name(tmp_path, monkeypatch):
+    pytest.importorskip("PIL")
+    from lv_trans._vendor.lvkit import extractor
+    from lv_trans._vendor.lvkit.cache_paths import request_cache
+
+    project = tmp_path / ("Long LabVIEW example name " * 4).strip()
+    project.mkdir()
+    source = project / "Root.vi"
+    source.write_bytes(b"fixture")
+    cache = tmp_path / "cache"
+
+    def unexpected(*args):
+        pytest.fail("Request-owned XML used the project cache layout")
+
+    monkeypatch.setattr(extractor, "classify", unexpected)
+    with request_cache(cache):
+        slot = extractor._cache_target(source)
+        assert slot.parent == cache / "extract" and slot.name.startswith("vi-")
+        assert project.name not in str(slot / "vi_LVSR_Field90.bin")

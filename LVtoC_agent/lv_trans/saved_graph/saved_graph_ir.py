@@ -11,6 +11,7 @@ from lv_trans._vendor import ast_compat as ast
 import copy
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -87,6 +88,13 @@ class _ProgramLowerer:
         if node is None:
             return {"op": "constant", "value": None}
         if isinstance(node, ast.Constant):
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                return {"op": "invoke", "args": [{"op": "read", "name": "float"},
+                                                {"op": "constant", "value": str(node.value)}]}
+            if isinstance(node.value, complex):
+                return {"op": "invoke", "args": [{"op": "read", "name": "complex"},
+                                                self.expr(ast.Constant(value=node.value.real)),
+                                                self.expr(ast.Constant(value=node.value.imag))]}
             return {"op": "constant", "value": node.value}
         if isinstance(node, ast.JoinedStr):
             parts = []
@@ -220,15 +228,21 @@ class _ProgramLowerer:
     def statements(self, nodes):
         return [self.statement(node) for node in nodes]
 
-    def function(self, node, entry=False):
+    def function(self, node, entry=False, implicit_empty_result=False):
         if node.decorator_list or node.args.vararg or node.args.kwarg or node.args.kwonlyargs or node.args.posonlyargs:
             raise ValueError("Unsupported saved-graph function interface")
         defaults = [None] * (len(node.args.args) - len(node.args.defaults)) + list(node.args.defaults)
         parameters = [{"name": identifier(arg.arg), "default": self.expr(value) if value is not None else None}
                       for arg, value in zip(node.args.args, defaults)]
         self.entry = entry
+        body = list(node.body)
+        if implicit_empty_result:
+            if any(isinstance(statement, ast.Return) for statement in ast.walk(node)):
+                raise ValueError("Output-free saved graph has an explicit return")
+            body.append(ast.Return(value=ast.Call(func=ast.Name(id=self.result_name, ctx=ast.Load()),
+                                                  args=[], keywords=[])))
         return TypedIrNode(IrNodeKind.FUNCTION, attrs={"structured": True, "operation": "function",
-            "name": identifier(node.name), "parameters": parameters, "entry": entry}, children=self.statements(node.body))
+            "name": identifier(node.name), "parameters": parameters, "entry": entry}, children=self.statements(body))
 
 
 def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane, *, source_sha256):
@@ -243,19 +257,24 @@ def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane
         raise ValueError("Saved graph/source identity mismatch")
     functions = [x for x in lowered_tree.body if isinstance(x, ast.FunctionDef)]
     classes = [x for x in lowered_tree.body if isinstance(x, ast.ClassDef)]
-    if len(classes) != 1 or not functions:
-        raise ValueError("Expected one connector result declaration")
-    result = classes[0]
-    if result.decorator_list or len(result.bases) != 1 or not isinstance(result.bases[0], ast.Name) or result.bases[0].id != "NamedTuple":
-        raise ValueError("Unsupported result declaration")
-    fields = []
-    for node in result.body:
-        if not isinstance(node, ast.AnnAssign) or node.value is not None or not isinstance(node.target, ast.Name):
-            raise ValueError("Only declared connector result fields are supported")
-        fields.append(identifier(node.target.id))
     entry = next((f for f in functions if f.name == graph_record.get("module")), None)
     if entry is None:
         raise ValueError("Saved graph entry is not present in lowering program")
+    implicit_empty_result = not classes and not any(pin["direction"] == "output" for pin in connector_pane)
+    fields = []
+    if implicit_empty_result:
+        result_name = entry.name + "_result"
+    else:
+        if len(classes) != 1:
+            raise ValueError("Expected one connector result declaration")
+        result = classes[0]
+        if result.decorator_list or len(result.bases) != 1 or not isinstance(result.bases[0], ast.Name) or result.bases[0].id != "NamedTuple":
+            raise ValueError("Unsupported result declaration")
+        result_name = result.name
+        for node in result.body:
+            if not isinstance(node, ast.AnnAssign) or node.value is not None or not isinstance(node.target, ast.Name):
+                raise ValueError("Only declared connector result fields are supported")
+            fields.append(identifier(node.target.id))
     params = [a.arg for a in entry.args.args]
     if len(set(params)) != len(params) or len(set(fields)) != len(fields):
         raise ValueError("Duplicate connector names")
@@ -294,9 +313,9 @@ def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane
     json_intrinsics = [alias or name for record in imports
                        if record["module"] == "runtime_support" and record["level"] == 1
                        for name, alias in record["names"] if name == "flatten_json"]
-    lowerer = _ProgramLowerer(result.name, fields, json_intrinsics)
+    lowerer = _ProgramLowerer(result_name, fields, json_intrinsics)
     header = TypedIrNode(IrNodeKind.COMMENT, attrs={
-        "structured_profile": PROFILE, "entry": entry.name, "result_name": result.name,
+        "structured_profile": PROFILE, "entry": entry.name, "result_name": result_name,
         "result_fields": fields, "imports": imports, "connector_bindings": bindings,
         "source_sha256": source_sha256, "graph_sha256": _digest(graph_record),
         "lowering_ast_sha256": hashlib.sha256(ast.dump(lowered_tree, include_attributes=False).encode()).hexdigest(),
@@ -309,7 +328,8 @@ def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane
         extraction_source="lvkit_saved_graph_lowering", output_slots={n: i for i, n in enumerate(output_names)},
         callees=list(dict.fromkeys(c["callee"] for c in graph_record.get("calls", [])
                                   if c.get("callee") and c.get("frame_scope") == "enabled")),
-        body=[header] + [lowerer.function(f, entry=f is entry) for f in functions])
+        body=[header] + [lowerer.function(f, entry=f is entry, implicit_empty_result=f is entry and implicit_empty_result)
+                         for f in functions])
     validate_program(module)
     header.attrs["type_contract"] = {
         "version": 1, "value_model": "tagged-values",

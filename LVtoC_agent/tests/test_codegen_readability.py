@@ -584,3 +584,36 @@ def test_every_production_pass_reports_before_after_delta_and_real_application()
                 assert diagnostic["delta"][metric] == (after - before if before is not None and after is not None else None)
         assert report["actual_naming"]["applied_symbols"] == 1
         assert report["actual_naming"]["generated_identifier_references"] == 0
+def test_generated_python_wrap_keeps_ast_literals_and_comments():
+    import ast
+
+    from lv_trans.codegen.structured_python_format import string_literal, wrap_generated_python
+
+    original = 'long literal with \'quotes\', "double quotes" and tabs\t' * 6
+    source = (
+        "def sample(really_long_parameter_name, second_long_parameter_name, "
+        "third_long_parameter_name, fourth_long_parameter_name):\n"
+        "    # Observable comment.\n"
+        "    return (" + string_literal(original) + ", really_long_parameter_name, "
+        "second_long_parameter_name, third_long_parameter_name, fourth_long_parameter_name)\n"
+    )
+    wrapped = wrap_generated_python(source)
+    assert max(map(len, wrapped.splitlines())) <= 100
+    assert wrap_generated_python(wrapped) == wrapped
+    assert ast.dump(ast.parse(wrapped)) == ast.dump(ast.parse(source))
+    assert "    # Observable comment.\n" in wrapped
+    scope = {}
+    exec(wrapped, scope)
+    assert scope["sample"](1, 2, 3, 4) == (original, 1, 2, 3, 4)
+
+
+def test_generated_python_wraps_long_subvi_import_alias():
+    import ast
+
+    from lv_trans.codegen.structured_python_format import wrap_generated_python
+
+    name = "simex_sub_ac_machine_inductances_to_coefficients"
+    source = "from .{} import ({} as call_{})\n".format(name, name, name)
+    wrapped = wrap_generated_python(source)
+    assert max(map(len, wrapped.splitlines())) <= 100
+    assert ast.dump(ast.parse(wrapped)) == ast.dump(ast.parse(source))

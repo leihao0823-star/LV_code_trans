@@ -246,24 +246,25 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
         # (outer_var, inner_term, outer_term)
         lpTun_array_inputs: list[tuple[str, str, str]] = []
         lpTun_scalar_inputs: list[tuple[str, str]] = []  # (outer_var, inner_term)
-        materialized: set[str] = set()  # literal array sources already assigned
+        materialized: dict[str, str] = {}
 
         for tunnel in tunnels:
             if tunnel.tunnel_type == "lpTun" and _tunnel_is_input(
                 tunnel.outer_terminal_uid, term_by_id
             ):
                 outer_var = ctx.resolve(tunnel.outer_terminal_uid)
-                # A literal source (e.g. a list/array constant) can't be iterated
-                # or indexed by a bare value-derived name, so materialize it into
-                # a real local before the loop instead of leaving it undefined.
+                # Bind expression sources once before the loop. Do not derive
+                # an identifier from the contents of an array or string literal.
                 if outer_var and not outer_var.isidentifier():
                     literal = outer_var
-                    outer_var = to_var_name(literal) or "items"
-                    if outer_var not in materialized:
+                    if literal not in materialized:
+                        slot = tunnel.outer_terminal_uid.rsplit("::", 1)[-1]
+                        name = ctx.make_output_var("loop_input_" + slot, node.id)
                         pre_loop_stmts.append(
-                            build_assign(outer_var, parse_expr(literal))
+                            build_assign(name, parse_expr(literal))
                         )
-                        materialized.add(outer_var)
+                        materialized[literal] = name
+                    outer_var = materialized[literal]
                 if outer_var and tunnel.inner_terminal_uid:
                     outer_term = tunnel.outer_terminal_uid
                     inner_term = tunnel.inner_terminal_uid

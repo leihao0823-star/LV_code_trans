@@ -532,6 +532,10 @@ def parse_link_path_refs(link_bin: Path) -> list[ParsedDependencyRef]:
     except OSError:
         return []
 
+    return link_path_refs_from_bytes(data)
+
+
+def link_path_refs_from_bytes(data: bytes) -> list[ParsedDependencyRef]:
     refs: list[ParsedDependencyRef] = []
     seen: set[tuple[str, ...]] = set()
     for m in re.finditer(b"PTH0", data):

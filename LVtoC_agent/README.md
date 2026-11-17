@@ -49,6 +49,12 @@ python -B -m lv_trans path/to/folder --folder --target c --resume --output outpu
 
 默认不运行 LabVIEW 解析工具，读取磁盘保存态。HLS 等外部调用只在执行生成代码时由调用者提供。提取输出共享 IR/调用树，转换包含启用依赖闭包；产物在指定输出根 .saved_graph/objects/<unit>/，以结果中的路径为准。配置错误退出 2、失败/跳过退出 1，降级/未验证不等于等价。图片、自动执行和旧 --deps-first 调度明确不支持默认链；--frontend advisor 可选旧对照，不自动回退。C ABI 与部署细节见[运行说明](docs/文档治理/运行与开发.md)。
 
+在安装了 LabVIEW 2020 示例的 Windows 上，可用 `python -B scripts/run_ni_lvkit_validation.py --output output/ni-validation` 验证保存图到 Python 的整套样本。脚本保存逐 VI 回执和通过生成门禁的 Python 包。参数、可读性检查及行为验证口径见[NI 示例验证](docs/文档治理/运行与开发.md#ni-示例-python-验证)。
+
+Python 保存图生成支持多维 Build Array 补齐、集合布尔运算、一维和二维数组转表格字符串及常用 Format Into String。生成包内置队列运行时。保存的类默认常量可从已授权的类文件恢复私有数据和继承层级。生成长行经过 AST 等价检查后换行。支持的类型、参数形状及依赖范围见[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。
+
+Python 生成包可执行已识别签名的部分 NI 分析库调用，包括 Real FFT、DBL 余弦窗、有种子和继续状态的均匀白噪声，以及 `IIR_Filter` 的 IIR 和 FIR 布局。Polar To Complex 按保存的角度、幅值和目标类型生成。已识别的 `Gauss` 签名通过 NI 宿主执行。生成包也交付单按钮、双按钮和共享变量运行时。错误目录、帮助、原生面板、静态 VI 引用和网络共享变量可按调用上下文接入宿主。逐 VI 回执列出启用链路的宿主需求，未识别的外部库签名继续报告诊断。支持范围和调用示例见[运行说明](docs/文档治理/运行与开发.md#lvkit-保存图到共享-ir-桥接)。
+
 ## 目录说明
 
 | 路径 | 说明 |

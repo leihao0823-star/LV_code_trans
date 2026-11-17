@@ -890,6 +890,34 @@
     },
     {
       "cli_flags": [
+        "--examples-root",
+        "--group-size",
+        "--jobs",
+        "--output",
+        "--resume",
+        "--vilib-root"
+      ],
+      "functions": [
+        "scratch",
+        "discover_examples",
+        "closure_evidence",
+        "inspect_row",
+        "convert_group",
+        "report_summary",
+        "failed_rows",
+        "convert_with_retry",
+        "collect_scratch",
+        "close_scratch",
+        "run_group",
+        "read_checkpoint",
+        "reusable_row",
+        "main"
+      ],
+      "path": "scripts/run_ni_lvkit_validation.py",
+      "sha256": "3edade92b5e3fca89f0c6e9c89a40dd5789788b765620f2742240f18ae63f691"
+    },
+    {
+      "cli_flags": [
         "--group",
         "--manifest",
         "--manifest-sha256",

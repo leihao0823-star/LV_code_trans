@@ -36,6 +36,8 @@ class StructuredCEmitter:
         self.prepared = prepared
         self.module = prepared.module
         self.metadata = validate_program(self.module)
+        if any(record["module"] in ("queue_runtime", "lvkit.labview_queue") for record in self.metadata["imports"]):
+            raise ValueError("Saved queue operations are not qualified for native C")
         self.lines = []
         self.serial = 0
         self.depth = 1
@@ -174,6 +176,12 @@ class StructuredCEmitter:
             return self.invoke_builtin("flatten_i32_json", args, [])
         if op == "invoke":
             func = args[0]
+            if (func["op"] == "member" and func["name"] == "call_saved_vi"
+                    and func["args"][0] == {"op": "read", "name": "_front"}):
+                if (len(args) != 3 or args[1]["op"] != "read" or args[1]["name"] not in self.callables
+                        or args[2]["op"] != "constant" or not isinstance(args[2]["value"], str)):
+                    raise ValueError("Invalid saved subVI execution scope")
+                return self.expr({**value, "args": [args[1]]})
             values = [self.expr(a) for a in args[1:]]
             pairs = ["{NULL, " + v + "}" for v in values]
             pairs.extend("{" + c_string(k) + ", " + self.expr(v) + "}" for k, v in value.get("keywords", []))
@@ -181,12 +189,40 @@ class StructuredCEmitter:
             suffix = "{}, {}".format(len(pairs), array)
             if func["op"] == "read":
                 name = func["name"]
+                if name == "complex" and name not in self.callables:
+                    raise ValueError("Saved complex values are not qualified for native C")
                 if name in self.callables:
                     return self.temp("{}(c, {})".format(self.callables[name], suffix))
                 return self.temp("sg_builtin(c, {}, {})".format(c_string(self.builtins.get(name, name)), suffix))
             if func["op"] == "member":
                 base = func["args"][0]
+                if base["op"] == "read" and base["name"] == "_dialog":
+                    raise ValueError("Saved modal dialogs are not qualified for native C")
+                if base["op"] == "read" and base["name"] == "_analysis":
+                    raise ValueError("Saved NI analysis calls require the Python runtime")
+                if base["op"] == "read" and base["name"] == "_errors":
+                    raise ValueError("Saved error handling services require the Python runtime")
+                if base["op"] == "read" and base["name"] == "_shared_variable":
+                    raise ValueError("Saved shared variables require the Python runtime")
                 if base["op"] == "read" and base["name"] in ("_front", "_num", "_lv", "math"):
+                    if base["name"] == "_front" and func["name"] == "open_saved_vi_reference":
+                        raise ValueError("Saved VI references require the Python runtime")
+                    if base["name"] == "_front" and func["name"] in ("to_timestamp", "sinc", "sine_cosine"):
+                        raise ValueError("Saved timestamp and trigonometric operations require the Python runtime")
+                    if base["name"] == "_front" and func["name"] in ("read_vi_state", "write_vi_state"):
+                        raise ValueError("Saved clone state requires the Python runtime")
+                    if base["name"] == "_front" and func["name"] in ("dvr_valid", "dvr_error"):
+                        raise ValueError("Saved Data Value Reference operations require the Python runtime")
+                    if base["name"] == "_front" and func["name"] == "array_to_spreadsheet_string":
+                        raise ValueError("Array To Spreadsheet String is not qualified for native C")
+                    if base["name"] == "_front" and func["name"] == "format_into_string":
+                        raise ValueError("Format Into String is not qualified for native C")
+                    if base["name"] == "_front" and func["name"] == "complex_numeric":
+                        raise ValueError("Saved complex values are not qualified for native C")
+                    if base["name"] == "_front" and func["name"] == "stop_vi":
+                        raise ValueError("Stop is not qualified for native C")
+                    if base["name"] == "_front" and func["name"] in ("class_fields", "replace_class_fields", "extend_class_value"):
+                        raise ValueError("Saved class values are not qualified for native C")
                     return self.temp("sg_builtin(c, {}, {})".format(c_string(base["name"] + "." + func["name"]), suffix))
                 return self.temp("sg_method(c, {}, {}, {})".format(self.expr(base), c_string(func["name"]), suffix))
             raise ValueError("C dynamic callable is not qualified")

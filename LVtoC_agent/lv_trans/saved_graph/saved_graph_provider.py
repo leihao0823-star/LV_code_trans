@@ -73,11 +73,11 @@ class _SavedGraphProvider(ResourceOwner):
     def cancelled(self):
         return self._cancel.is_set()
 
-    def _failure(self, path, code, message, stage, **details):
+    def _failure(self, vi_path, code, message, stage, **details):
         issue = {"code": code, "message": message, "stage": stage,
-                 "path": str(path), "fatal": True, "retryable": False}
+                 "path": str(vi_path), "fatal": True, "retryable": False}
         issue.update(details)
-        return SavedGraphArtifact(str(path), self.name, False, errors=[issue],
+        return SavedGraphArtifact(str(vi_path), self.name, False, errors=[issue],
                                   diagnostics={"worker": {"pending": self.resource_observation().pending}})
 
     def extract(self, request: ExtractionRequest) -> SavedGraphArtifact:
@@ -126,7 +126,8 @@ class _SavedGraphProvider(ResourceOwner):
                 raise ValueError("Worker envelope identity mismatch")
             if not reply["ok"]:
                 issue = reply["diagnostic"]
-                return self._failure(issue.get("path", path), issue["code"], issue["detail"], "graph", node=issue.get("node"))
+                return self._failure(path, issue["code"], issue["detail"], "graph",
+                                     path=str(issue.get("path") or path), node=issue.get("node"))
             module = module_from_dict(reply["ir"])
             if module.capability_strategy != PROFILE or Path(module.vi_path).resolve() != path:
                 raise ValueError("Worker IR profile or source mismatch")
@@ -141,7 +142,8 @@ class _SavedGraphProvider(ResourceOwner):
                 if not any(observed == p or p in observed.parents for p in self.allowed_roots + (self.workspace.path,)):
                     raise ValueError("Worker observed an out-of-scope source")
                 if hashlib.sha256(observed.read_bytes()).hexdigest() != expected:
-                    return self._failure(observed, "SOURCE_CHANGED", "Saved source changed before acceptance", "accept")
+                    return self._failure(path, "SOURCE_CHANGED", "Saved source changed before acceptance",
+                                         "accept", path=str(observed))
             derived = reply.get("derived_members", {})
             for member_path, origin in derived.items():
                 member = Path(member_path).resolve(strict=True)

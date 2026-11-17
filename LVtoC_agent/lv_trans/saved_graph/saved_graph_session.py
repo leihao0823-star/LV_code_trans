@@ -205,11 +205,14 @@ class SavedGraphSession(ResourceOwner):
                         node.resolved_children = list(module.callees)
                         node.interface = {"terminals": artifact.ir["terminals"],
                                           "connector_bindings": module.body[0].attrs["connector_bindings"]}
+                        saved_graph = module.body[0].attrs["saved_graph"]
+                        if saved_graph.get("runtime_requirements"):
+                            node.interface["runtime_requirements"] = saved_graph["runtime_requirements"]
                         stat = path.stat()
                         node.source_fingerprint = {"sha256": module.body[0].attrs["source_sha256"],
                                                    "mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
                         node.semantic_summary = "Saved graph IR; enabled diagrams only"
-                        external.extend(module.body[0].attrs["saved_graph"].get("external_calls", []))
+                        external.extend(saved_graph.get("external_calls", []))
                         pending.extend((Path(p).resolve(), depth + 1) for p in module.callees)
                     else:
                         codes = [e["code"] for e in artifact.errors]

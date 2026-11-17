@@ -27,6 +27,22 @@ from .graph_type_evidence import new_saved_graph
 _ConnectorTerminal = namedtuple("_ConnectorTerminal", "id name index direction is_error_cluster")
 _ConnectorInterface = namedtuple("_ConnectorInterface", "name inputs outputs off_pane_inputs off_pane_outputs")
 _BUILD_LOCK = RLock()
+_PREALLOCATED_STATE_SOURCES = frozenset({
+    "db885d8198ee30f57c7822fbcb42cb7ef9ec6b7d6de8c0bae6181f438759fdbe",  # ma_FFT with Hanning.vi
+    "97102f92f1adabb56578f17b98e5316322f2bd3a2db09e279adae0754a546a44",  # Gaussian White Noise Waveform.vi
+    "5ecc11947568c8d8cbce9141723dd4049fded2dea8c6ef4cfb54b9de7df89a0c",  # Sine Waveform.vi
+})
+_SYSTEM_MODEL_SOURCE = "d97ff413e41c9a258fa85c342a799fe006e5d1e047aba5f6548375f39c0a2153"
+
+
+def _entry_name(path, name):
+    from .._vendor.lvkit.codegen.ast_utils import to_function_name
+    from ..contracts.targets import TargetLanguage
+    from ..types.naming import vi_to_function_name
+
+    internal = to_function_name(name)
+    public = vi_to_function_name(Path(path), TargetLanguage.PYTHON)
+    return internal + "_panel" if internal == public else internal
 
 
 def _connector_projection(context):
@@ -47,7 +63,7 @@ class GraphFrontendError(ValueError):
 class DirectGraphFrontend:
     """One read over freshly loaded graphs and exact saved paths."""
 
-    def __init__(self, *, vilib_root=None, external_calls=None, connector_cache=None,
+    def __init__(self, *, vilib_root=None, library_roots=None, external_calls=None, connector_cache=None,
                  checkpoint=lambda: None):
         from .._vendor.lvkit import __version__
 
@@ -57,6 +73,7 @@ class DirectGraphFrontend:
         self.external_calls = external_calls or {}
         self.external_records = []
         self.vilib_root = Path(vilib_root).resolve() if vilib_root else None
+        self.library_roots = library_roots or {}
         self._built = False
         self.graph = new_saved_graph()
         self.connector_cache = connector_cache
@@ -68,12 +85,15 @@ class DirectGraphFrontend:
         self.derived_members = {}
         self.module_paths = {}
 
+    def source_path(self, path):
+        self.checkpoint()
+        return Path(path).resolve()
+
     def load(self, path, *, connector_only=False):
         from .._vendor.lvkit.graph import LoadMode
         from .._vendor.lvkit.extractor import extract_vi_xml
 
-        self.checkpoint()
-        path = Path(path).resolve(strict=True)
+        path = self.source_path(path)
         key = str(path)
         if key in self.contexts and (connector_only or key in self.xml):
             return key
@@ -123,41 +143,57 @@ class DirectGraphFrontend:
             raise GraphFrontendError("MODULE_NAME_COLLISION", key, None, module)
         self.module_paths[module] = key
 
-    def resolve_call(self, node):
+    def saved_reference_path(self, caller, tokens):
         from .._vendor.lvkit.parser.models import ParsedDependencyRef
 
+        if not tokens:
+            return None
+        if len(tokens[0]) == 1 and tokens[0].isalpha():
+            return Path(tokens[0] + ":/", *tokens[1:])
+        if tokens[0] in self.library_roots and len(tokens) > 1:
+            return self.library_roots[tokens[0]].joinpath(*tokens[1:])
+        return ParsedDependencyRef(name=tokens[-1], path_tokens=tokens).resolve_against(
+            Path(caller), vilib_root=self.vilib_root)
+
+    def read_evidence_source(self, path):
+        path = self.source_path(path)
+        source = path.read_bytes()
+        digest = hashlib.sha256(source).hexdigest()
+        if self.sources.setdefault(str(path), digest) != digest:
+            raise GraphFrontendError("SOURCE_CHANGED", path, None, "saved evidence changed during graph build")
+        return source
+
+    def resolve_call(self, node):
         if node.id in self.calls:
             return self.calls[node.id]
         if node.node_type not in ("iUse", "polyIUse"):
             raise GraphFrontendError("DYNAMIC_CALL_UNSUPPORTED", node.vi_path, node.id, node.node_type)
         if not node.qualified_path:
             raise GraphFrontendError("SAVED_PATH_MISSING", node.vi_path, node.id, node.name)
-        ref = ParsedDependencyRef(name=node.qualified_name or node.name,
-                                  path_tokens=node.qualified_path.split("/"))
-        tokens = ref.path_tokens
-        if len(tokens[0]) == 1 and tokens[0].isalpha():
-            path = Path(tokens[0] + ":/", *tokens[1:])
-        else:
-            path = ref.resolve_against(Path(node.vi_path),
-                vilib_root=self.vilib_root)
-        if path is not None and not path.is_file():
+        path = self.saved_reference_path(node.vi_path, node.qualified_path.split("/"))
+        if path is None:
+            raise GraphFrontendError("SAVED_CALLEE_UNAVAILABLE", node.vi_path, node.id, node.qualified_path)
+        path = self.source_path(path)
+        if not path.is_file():
             from .._vendor.lvkit.extractor import extract_llb
             archive = next((p for p in path.parents if p.suffix.lower() == ".llb" and p.is_file()), None)
             if archive is not None:
+                archive = self.source_path(archive)
                 self.containers[str(archive)] = hashlib.sha256(archive.read_bytes()).hexdigest()
                 member = path.relative_to(archive)
-                path = (extract_llb(archive) / member).resolve()
-                self.derived_members[str(path)] = {"archive": str(archive), "member": str(member),
-                    "archive_sha256": self.containers[str(archive)],
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-        if path is None or not path.is_file():
+                path = self.source_path(extract_llb(archive) / member)
+                if path.is_file():
+                    self.derived_members[str(path)] = {"archive": str(archive), "member": str(member),
+                        "archive_sha256": self.containers[str(archive)],
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        if not path.is_file():
             raise GraphFrontendError("SAVED_CALLEE_UNAVAILABLE", node.vi_path, node.id, str(path))
         key = self.load(path, connector_only=True)
         self.calls[node.id] = key
         return key
 
     def _call_fragment(self, node, ctx):
-        from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
+        from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names
         from .._vendor.lvkit.codegen.fragment import CodeFragment
 
         self.checkpoint()
@@ -175,7 +211,7 @@ class DirectGraphFrontend:
             return CodeFragment(statements=[statement], bindings={slots[i].id: variable + "[" + str(n) + "]" for n, i in enumerate(binding["outputs"])}, imports={"from .runtime_support import " + binding["function"]})
         key = self.resolve_call(node)
         callee = self.contexts[key]
-        function = to_function_name(callee.name)
+        function = _entry_name(key, callee.name)
         variable = ctx.make_output_var(function + "_result", node.id)
         alias = "call_" + function
         inputs = list(callee.inputs)
@@ -206,8 +242,10 @@ class DirectGraphFrontend:
             if ctx.graph.terminal_is_wired(terminal.id) and (terminal.index, terminal.direction) not in {
                     (t.index, t.direction) for t in inputs + outputs}:
                 raise GraphFrontendError("CALL_SLOT_UNBOUND", node.vi_path, node.id, str(terminal.index))
+        caller = node.id.rsplit("::", 1)[-1]
         statement = ast.Assign(targets=[ast.Name(id=variable, ctx=ast.Store())],
                                value=ast.Call(func=ast.Name(id=alias, ctx=ast.Load()), args=[], keywords=keywords))
+        statement.value._saved_call_uid = caller
         return CodeFragment(statements=[statement], bindings=bindings,
                             imports={"from .{} import {} as {}".format(function, function, alias)})
 
@@ -229,8 +267,11 @@ class DirectGraphFrontend:
                 return "[" + ", ".join(render(v) for v in value) + "]"
             return value if isinstance(value, str) else repr(value)
 
-        def decode(*args, **kwargs):
-            shown, size, structured = original_decode(*args, **kwargs)
+        def decode(data, elem_type):
+            if elem_type is not None and elem_type.measure_flavor == "TimeStamp" and len(data) >= 16:
+                stamp = (int.from_bytes(data[:8], "big", signed=True), int.from_bytes(data[8:16], "big"))
+                return repr(stamp), 16, stamp
+            shown, size, structured = original_decode(data, elem_type)
             if isinstance(structured, (dict, list)):
                 shown = render(structured)
             return shown, size, structured
@@ -273,9 +314,29 @@ class DirectGraphFrontend:
             raise GraphFrontendError("GRAPH_LOWERING_FAILED", path, None,
                                      type(error).__name__ + ": " + str(error)) from error
 
+    def _initial_indicator_reads(self, key, context):
+        if self.sources[key] != _SYSTEM_MODEL_SOURCE:
+            return {}
+        from .._vendor.lvkit.graph.models import LocalVariableNode
+        from .graph_rules import cluster_constant
+
+        # This VI reads the connector indicator before updating its model type,
+        # version and sample rate. The other fields come from its saved template.
+        reference = self.graph.get_graph_node(key + "::2403")
+        indicator = next((term for term in context.outputs if term.id == key + "::2395"), None)
+        if (not isinstance(reference, LocalVariableNode) or reference.is_write or indicator is None
+                or reference.control_terminal_id != indicator.id or len(reference.terminals) != 1
+                or indicator.default_value is None or indicator.unwritable or not indicator.lv_type
+                or indicator.lv_type.kind != "cluster"):
+            raise ValueError("Incomplete saved system model indicator template")
+        return {reference.terminals[0].id: cluster_constant(indicator.lv_type, indicator.default_value)}
+
     def _build_once(self, path):
         from .._vendor.lvkit.codegen import builder
         from .._vendor.lvkit.codegen.ast_utils import parameter_names, result_field_names, to_function_name
+        from .._vendor.lvkit.graph.models import Reentrancy
+        from .class_evidence import SavedClassValues
+        from .error_codegen import details_panel_module
 
         if self._built:
             raise GraphFrontendError("SESSION_ALREADY_USED", path, None, "create a fresh frontend per root VI")
@@ -284,6 +345,7 @@ class DirectGraphFrontend:
         context = self.contexts[key]
         bd, fp, main = self.xml[key]
         saved = SavedNumericTypes.read(main, bd, retain_wide_types=True)
+        class_values = SavedClassValues(key, main, self.saved_reference_path, self.read_evidence_source)
         captured = []
         original = builder.optimize_module
 
@@ -294,14 +356,22 @@ class DirectGraphFrontend:
 
         # The AST is freshly assembled from graph nodes in this call. It is
         # transient; no candidate archive or historical lowering is consulted.
-        builder.optimize_module = capture
-        try:
-            with numeric_generation(saved), graph_rules(saved):
-                builder.build_module(context, key, graph=self.graph)
-        finally:
-            builder.optimize_module = original
+        tree = details_panel_module(self.sources[key], context)
+        uses_host_panel = tree is not None
+        if tree is None:
+            builder.optimize_module = capture
+            try:
+                indicator_reads = self._initial_indicator_reads(key, context)
+                with numeric_generation(saved), graph_rules(saved, main, class_values, bd, indicator_reads):
+                    builder.build_module(context, key, graph=self.graph)
+            finally:
+                builder.optimize_module = original
+            tree = captured[-1]
         self.checkpoint()
-        tree = _FreshControlFlow().visit(captured[-1])
+        entry_name = _entry_name(key, context.name)
+        preallocated = self.graph.get_vi_properties(key).execution.reentrancy == Reentrancy.PREALLOCATED_CLONE
+        scope = _SavedExecutionScope(entry_name, preallocated, self.sources[key] in _PREALLOCATED_STATE_SOURCES)
+        tree = scope.visit(_FreshControlFlow().visit(tree))
         for item in ast.walk(tree):
             if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr in ("placeholder", "not_implemented"):
                 raise GraphFrontendError("UNIMPLEMENTED_PRIMITIVE", key, None, ast.dump(item))
@@ -316,18 +386,34 @@ class DirectGraphFrontend:
                 function.args.defaults.extend(function.args.kw_defaults)
                 function.args.kwonlyargs = []
                 function.args.kw_defaults = []
-        from .graph_rules import cluster_constant
+        from .aggregate_evidence import waveform_layout
+        from .graph_rules import cluster_constant, saved_literal
         input_names = parameter_names(context.inputs + context.off_pane_inputs)
         for function in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == to_function_name(context.name)):
+            function.name = entry_name
+            initialized = set()
             for term in context.inputs + context.off_pane_inputs:
-                if term.lv_type and term.lv_type.kind == "cluster":
-                    name = input_names[term.id]
+                typ = term.lv_type
+                if typ is None or term.id in initialized:
+                    continue
+                initialized.add(term.id)
+                name = input_names[term.id]
+                if typ.kind == "cluster" or waveform_layout(typ) is not None:
                     if term.unwritable:
                         raise GraphFrontendError("SAVED_DEFAULT_INCOMPLETE", key, term.id, term.name)
-                    value = cluster_constant(term.lv_type, term.default_value)
-                    function.body[0:0] = ast.parse(name + " = " + value + " if " + name + " is None else " + name).body
+                    value = cluster_constant(typ, term.default_value)
                     if not any(isinstance(n, ast.ImportFrom) and n.module is None and any(a.asname == "_front" for a in n.names) for n in tree.body):
                         tree.body.insert(0, ast.parse("from . import graph_runtime as _front").body[0])
+                elif typ.measure_flavor == "TimeStamp":
+                    value = repr(saved_literal(term.default_value) if term.default_value else (0, 0))
+                elif typ.underlying_type == "Path" and term.default_value:
+                    value = "Path({!r})".format(saved_literal(term.default_value))
+                    if not any(isinstance(n, ast.ImportFrom) and n.module == "pathlib" and
+                               any(a.name == "Path" and not a.asname for a in n.names) for n in tree.body):
+                        tree.body.insert(0, ast.parse("from pathlib import Path").body[0])
+                else:
+                    continue
+                function.body[0:0] = ast.parse(name + " = " + value + " if " + name + " is None else " + name).body
         pane = []
         for direction, terminals, names in (
                 ("input", context.inputs + context.off_pane_inputs,
@@ -344,11 +430,32 @@ class DirectGraphFrontend:
                              "type": asdict(term.lv_type) if term.lv_type else None})
         records = [{"call_uid": uid, "callee": target, "frame_scope": "enabled"}
                    for uid, target in self.calls.items() if uid.startswith(key + "::")]
-        record = {"sha256": self.sources[key], "module": to_function_name(context.name),
+        record = {"sha256": self.sources[key], "module": entry_name,
                   "archive_sources": self.containers,
                   "calls": records, "external_calls": self.external_records, "producer": "fresh lvkit graph traversal",
                   "diagram_sha256": hashlib.sha256(bd.read_bytes()).hexdigest(),
                   "wire_count": len(context.data_flow), "terminal_count": len(context.terminals)}
+        if scope.uses_runtime:
+            record["saved_execution_scope"] = True
+        error_services = {"error_description": "ni_error_catalog", "show_help": "labview_help_viewer",
+                          "show_saved_panel": "saved_error_dialog_host"}
+        services = {error_services[item.func.attr] for item in ast.walk(tree)
+                    if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+                    and isinstance(item.func.value, ast.Name) and item.func.value.id == "_errors"
+                    and item.func.attr in error_services}
+        for item in ast.walk(tree):
+            if not (isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+                    and isinstance(item.func.value, ast.Name)):
+                continue
+            if item.func.value.id == "_front" and item.func.attr == "open_saved_vi_reference":
+                services.add("saved_vi_reference_host")
+            if item.func.value.id == "_analysis" and item.func.attr == "gauss":
+                services.add("ni_gauss_provider")
+            if (item.func.value.id == "_shared_variable" and item.args
+                    and isinstance(item.args[0], ast.Constant) and item.args[0].value is not None):
+                services.add("network_shared_variable_host")
+        if services:
+            record["runtime_requirements"] = sorted(services)
         from .saved_graph_ir import saved_type
         from ..ir.type_codec import type_to_dict
         type_pool, terminal_types = {}, {}
@@ -379,8 +486,77 @@ class DirectGraphFrontend:
         if hashlib.sha256(Path(key).read_bytes()).hexdigest() != self.sources[key]:
             raise GraphFrontendError("SOURCE_CHANGED", key, None, "source changed during graph build")
         module = build_saved_graph_module(key, record, tree, pane, source_sha256=self.sources[key])
-        module.body[0].attrs["provenance_scope"] = "fresh saved graph traversal; no previous lowering program"
+        module.body[0].attrs["provenance_scope"] = (
+            "saved panel connector and hash-qualified host operation" if uses_host_panel
+            else "fresh saved graph traversal; no previous lowering program")
         return module
+
+
+class _SavedExecutionScope(ast.NodeTransformer):
+    """Represent the qualified preallocated VIs' saved clone state as IR calls."""
+
+    def __init__(self, module, preallocated, known_source):
+        self.module = module
+        self.preallocated = preallocated
+        self.known_source = known_source
+        self.cells = {}
+        self.uses_runtime = False
+
+    def visit_Module(self, node):
+        uses_clone_state = any(isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name)
+                               and item.value.id == "_analysis" and item.attr in
+                               ("gauss", "iir_filter", "fir_filter", "uniform_white_noise")
+                               for item in ast.walk(node))
+        if self.preallocated and (uses_clone_state or self.known_source):
+            kept = []
+            for item in node.body:
+                if (isinstance(item, ast.Assign) and len(item.targets) == 1
+                        and isinstance(item.targets[0], ast.Name)
+                        and item.targets[0].id.startswith(("_lv_state_", "_lv_first_call_"))
+                        and isinstance(item.value, ast.Constant)):
+                    name = item.targets[0].id
+                    uid = name.rsplit("_", 1)[-1]
+                    self.cells[name] = ("first_call_" if name.startswith("_lv_first_call_") else "shift_") + uid, item.value
+                else:
+                    kept.append(item)
+            node.body = kept
+        self.generic_visit(node)
+        if self.uses_runtime and not any(isinstance(item, ast.ImportFrom) and item.module is None
+                                         and any(alias.asname == "_front" for alias in item.names)
+                                         for item in node.body):
+            node.body.append(ast.parse("from . import graph_runtime as _front").body[0])
+        return node
+
+    def runtime_call(self, method, *args, keywords=None):
+        self.uses_runtime = True
+        return ast.Call(func=ast.Attribute(value=ast.Name(id="_front", ctx=ast.Load()),
+                                          attr=method, ctx=ast.Load()),
+                        args=list(args), keywords=keywords or [])
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        uid = getattr(node, "_saved_call_uid", None)
+        if uid is not None:
+            return self.runtime_call("call_saved_vi", node.func, ast.Constant(value=self.module + ":" + uid),
+                                     *node.args, keywords=node.keywords)
+        return node
+
+    def visit_Global(self, node):
+        node.names = [name for name in node.names if name not in self.cells]
+        return node if node.names else None
+
+    def visit_Name(self, node):
+        if node.id in self.cells and isinstance(node.ctx, ast.Load):
+            cell, default = self.cells[node.id]
+            return self.runtime_call("read_vi_state", ast.Constant(value=self.module + ":" + cell), copy.deepcopy(default))
+        return node
+
+    def visit_Assign(self, node):
+        self.generic_visit(node)
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in self.cells:
+            cell, _ = self.cells[node.targets[0].id]
+            return ast.Expr(value=self.runtime_call("write_vi_state", ast.Constant(value=self.module + ":" + cell), node.value))
+        return node
 
 
 class _FreshControlFlow(ast.NodeTransformer):
@@ -388,6 +564,13 @@ class _FreshControlFlow(ast.NodeTransformer):
 
     def __init__(self):
         self.serial = 0
+
+    def visit_Name(self, node):
+        # Some saved Boolean tunnel bindings reach the AST as Name nodes.
+        if node.id in ("True", "False", "None") and isinstance(node.ctx, ast.Load):
+            value = {"True": True, "False": False, "None": None}[node.id]
+            return ast.copy_location(ast.Constant(value=value), node)
+        return node
 
     def visit_Match(self, node):
         self.serial += 1

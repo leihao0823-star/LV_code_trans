@@ -43,13 +43,15 @@ def resolve_ref_input(node: AnyGraphNode, ctx: CodeGenContext) -> RefInput:
     )
     if ref_term is not None:
         resolved = ctx.resolve(ref_term.id)
+        if not resolved:
+            flow = ctx.get_source(ref_term.id)
+            if flow and flow.src_terminal:
+                resolved = ctx.resolve(flow.src_terminal)
         if resolved:
-            return RefInput(resolved)
-        flow = ctx.get_source(ref_term.id)
-        if flow and flow.src_terminal:
-            resolved = ctx.resolve(flow.src_terminal)
-            if resolved:
+            if resolved.isidentifier():
                 return RefInput(resolved)
+            var_name = ctx.make_output_var("reference", node.id)
+            return RefInput(var_name, [build_assign(var_name, parse_expr(resolved))])
         if ctx.is_wired(ref_term.id):
             raise CodeGenError("Wired object reference has no value", node)
 

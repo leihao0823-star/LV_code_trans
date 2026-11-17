@@ -22,6 +22,109 @@ static inline sg_value *sg_initialize(sg_ctx *c,sg_value *v,sg_value *dims,int64
     r=sg_seq(c,SG_ARRAY,(size_t)n,NULL,NULL);if(!r||c->status)return NULL;
     for(i=0;i<r->length&&sg_tick(c);i++)r->items[i]=sg_initialize(c,v,dims,level+1);return r;
 }
+static inline int sg_array_shape(sg_ctx *c, sg_value *array, size_t *sizes, size_t rank) {
+    size_t i;
+    if (!array || array->kind != SG_ARRAY) { sg_fail(c, SG_TYPE, "Build Array rank"); return 0; }
+    if (array->length > sizes[0]) sizes[0] = array->length;
+    if (rank > 1) for (i = 0; i < array->length; i++) {
+        if (!sg_tick(c) || !sg_array_shape(c, array->items[i], sizes + 1, rank - 1)) return 0;
+    }
+    return 1;
+}
+static inline sg_value *sg_pad_array(sg_ctx *c, sg_value *array, const size_t *sizes, size_t rank, sg_value *fill) {
+    sg_value *result = sg_seq(c, SG_ARRAY, sizes[0], NULL, NULL);
+    size_t i;
+    if (!result || c->status) return NULL;
+    for (i = 0; i < result->length && sg_tick(c); i++) {
+        sg_value *item = array && i < array->length ? array->items[i] : NULL;
+        result->items[i] = rank > 1 ? sg_pad_array(c, item, sizes + 1, rank - 1, fill)
+                                    : array && i < array->length ? item : sg_copy(c, fill);
+    }
+    return result;
+}
+static inline sg_value *sg_aggregate_logic(sg_ctx *c, const char *op, const sg_arg *values, size_t count, sg_value *schema) {
+    sg_value *kind = sg_at(c, schema, 0), *detail = sg_at(c, schema, 1), *result;
+    sg_arg child[2] = {{NULL, NULL}, {NULL, NULL}};
+    size_t i, j, length = SIZE_MAX;
+    int complement = !strcmp(op, "not") || !strcmp(op, "nand") || !strcmp(op, "nor") || !strcmp(op, "xnor");
+    if (!sg_tick(c)) return NULL;
+    if (sg_is(kind, "array")) {
+        for (j = 0; j < count; j++) {
+            sg_value *v = values[j].value;
+            if (v && v->kind == SG_ARRAY && v->length < length) length = v->length;
+        }
+        if (length == SIZE_MAX) return sg_fail(c, SG_TYPE, "Boolean array operand");
+        result = sg_seq(c, SG_ARRAY, length, NULL, NULL);
+        if (!result || c->status) return NULL;
+        for (i = 0; i < length && !c->status; i++) {
+            for (j = 0; j < count; j++) {
+                sg_value *v = values[j].value;
+                child[j].value = v && v->kind == SG_ARRAY ? v->items[i] : v;
+            }
+            result->items[i] = sg_aggregate_logic(c, op, child, count, detail);
+        }
+        return result;
+    }
+    if (sg_is(kind, "cluster")) {
+        if (!sg_sequence(detail)) return sg_fail(c, SG_TYPE, "Boolean cluster schema");
+        result = sg_seq(c, SG_CLUSTER, detail->length, NULL, NULL);
+        if (!result || c->status) return NULL;
+        result->names = (const char **)sg_alloc(c, result->length * sizeof(char *));
+        if (c->status) return NULL;
+        for (i = 0; i < result->length && !c->status; i++) {
+            sg_value *pair = detail->items[i];
+            const char *name = sg_text(sg_at(c, pair, 0));
+            result->names[i] = name;
+            for (j = 0; j < count; j++) {
+                sg_value *v = values[j].value;
+                child[j].value = sg_sequence(v) ? sg_pos_field(c, v, (int64_t)i, name) : v;
+            }
+            result->items[i] = sg_aggregate_logic(c, op, child, count, sg_at(c, pair, 1));
+        }
+        return result;
+    }
+    {
+        int boolean = sg_is(kind, "boolean");
+        int width = boolean ? 1 : (int)sg_i(sg_at(c, detail, 0));
+        int sign = !boolean && sg_truth(sg_at(c, detail, 1));
+        uint64_t a = boolean ? (uint64_t)sg_truth(values[0].value)
+                             : (uint64_t)sg_i(sg_narrow(c, values[0].value, width, sign));
+        if (count == 2) {
+            uint64_t b = boolean ? (uint64_t)sg_truth(values[1].value)
+                                 : (uint64_t)sg_i(sg_narrow(c, values[1].value, width, sign));
+            if (!strcmp(op, "and") || !strcmp(op, "nand")) a &= b;
+            else if (!strcmp(op, "or") || !strcmp(op, "nor")) a |= b;
+            else a ^= b;
+        }
+        if (complement) a = ~a;
+        return boolean ? sg_bool(c, a & 1) : sg_narrow(c, sg_int(c, (int64_t)a), width, sign);
+    }
+}
+static inline sg_value *sg_numeric_unary(sg_ctx *c, const char *op, sg_value *value, const char *encoding) {
+    sg_value *result;
+    double number;
+    size_t i;
+    if (!sg_tick(c)) return NULL;
+    if (value && value->kind == SG_ARRAY) {
+        result = sg_seq(c, SG_ARRAY, value->length, NULL, NULL);
+        if (!result || c->status) return NULL;
+        for (i = 0; i < value->length && !c->status; i++)
+            result->items[i] = sg_numeric_unary(c, op, value->items[i], encoding);
+        return result;
+    }
+    if (!strcmp(op, "square") && (!strncmp(encoding, "NumInt", 6) || !strncmp(encoding, "NumUInt", 7))) {
+        int sign = !strncmp(encoding, "NumInt", 6);
+        int width = atoi(encoding + (sign ? 6 : 7));
+        uint64_t bits = (uint64_t)sg_i(value);
+        return sg_narrow(c, sg_int(c, (int64_t)(bits * bits)), width, sign);
+    }
+    number = sg_d(value);
+    if (!strcmp(op, "square")) number *= number;
+    else if (!strcmp(op, "sqrt")) number = sqrt(number);
+    else number = number == 0.0 ? copysign(INFINITY, number) : 1.0 / number;
+    if (!strcmp(encoding, "NumFloat32")) number = (float)number;
+    return sg_real(c, number);
+}
 static inline sg_value *sg_repr(sg_ctx *c,sg_value *v) {
     char text[128];size_t i;sg_value *r;
     if(!v)return sg_string(c,"None",4);
@@ -57,11 +160,23 @@ static inline sg_value *sg_type_cast(sg_ctx *c,sg_value *v,sg_value *src,sg_valu
     out=da?size/nd:1;r=sg_seq(c,SG_ARRAY,out,NULL,NULL);if(!r||c->status)return NULL;
     for(i=0;i<out;i++){uint64_t x=0;for(j=0;j<(size_t)nd;j++)x=(x<<8)|bytes[i*nd+j];r->items[i]=sg_from_bits(c,x,d);}return da?r:r->items[0];
 }
-static inline sg_value *sg_elementwise(sg_ctx *c,sg_value *a,sg_value *b,int equality) {
-    int aa=a&&a->kind==SG_ARRAY,ba=b&&b->kind==SG_ARRAY;sg_value *r;size_t count,i;
-    if(aa||ba){count=aa&&ba?(a->length<b->length?a->length:b->length):aa?a->length:b->length;r=sg_seq(c,SG_ARRAY,count,NULL,NULL);if(c->status)return NULL;for(i=0;i<count;i++)r->items[i]=sg_elementwise(c,aa?a->items[i]:a,ba?b->items[i]:b,equality);return r;}
-    if(equality)return sg_bool(c,sg_equal(a,b));
-    {double x=sg_d(a),y=sg_d(b);return sg_real(c,y==0?(x==0?NAN:copysign(INFINITY,signbit(x)!=signbit(y)?-1.0:1.0)):x/y);}
+static inline sg_value *sg_elementwise(sg_ctx *c, sg_value *a, sg_value *b, const char *operation) {
+    int aa = a && a->kind == SG_ARRAY, ba = b && b->kind == SG_ARRAY;
+    if (aa || ba) {
+        size_t count = aa && ba ? (a->length < b->length ? a->length : b->length) : aa ? a->length : b->length;
+        sg_value *result = sg_seq(c, SG_ARRAY, count, NULL, NULL);
+        if (c->status) return NULL;
+        for (size_t i = 0; i < count; ++i) {
+            result->items[i] = sg_elementwise(c, aa ? a->items[i] : a, ba ? b->items[i] : b, operation);
+        }
+        return result;
+    }
+    if (!strcmp(operation, "eq")) return sg_bool(c, sg_equal(a, b));
+    if (!strcmp(operation, "float_divide")) {
+        double x = sg_d(a), y = sg_d(b);
+        return sg_real(c, y == 0 ? (x == 0 ? NAN : copysign(INFINITY, signbit(x) != signbit(y) ? -1.0 : 1.0)) : x / y);
+    }
+    return sg_binary(c, operation, a, b);
 }
 static inline sg_value *sg_method(sg_ctx *c,sg_value *v,const char *name,size_t n,const sg_arg *args) {
     sg_value *a=n?args[0].value:NULL,*b=n>1?args[1].value:NULL,*r;size_t i,j;int64_t width;
@@ -110,7 +225,7 @@ static inline sg_value *sg_match_pattern(sg_ctx *c,sg_value *text,sg_value *patt
         if(ch=='\\'){ch=sg_escape(p,pattern->length,&i);u->set[ch]=1;}
         else if(ch=='.'){memset(u->set,1,256);u->set['\n']=0;i++;}else {u->set[ch]=1;i++;}count++;
     }
-    start=requested<0?0:(uint64_t)requested>text->length?text->length:(size_t)requested;
+    start=requested<0?0:(uint64_t)requested>text->length?text->length+1:(size_t)requested;
     for(at=start;at<=text->length&&!c->status;at++) {if(sg_pattern_search(c,units,count,0,(unsigned char *)text->text,text->length,at,end_anchor,&end)){
             out[0]=sg_string(c,text->text,at);out[1]=sg_string(c,text->text+at,end-at);out[2]=sg_string(c,text->text+end,text->length-end);out[3]=sg_int(c,(int64_t)end);return sg_seq(c,SG_CLUSTER,4,out,NULL);}if(anchored)break;}
     out[0]=text;out[1]=sg_string(c,"",0);out[2]=sg_string(c,"",0);out[3]=sg_int(c,-1);return sg_seq(c,SG_CLUSTER,4,out,NULL);
@@ -128,6 +243,7 @@ static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_
     if(!strcmp(fn,"list")){if(!a)return sg_seq(c,SG_ARRAY,0,NULL,NULL);if(a->kind==SG_STRING){r=sg_seq(c,SG_ARRAY,a->length,NULL,NULL);if(!r||c->status)return NULL;for(i=0;i<a->length;i++)r->items[i]=sg_int(c,(unsigned char)a->text[i]);return r;}if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"sequence conversion");return sg_seq(c,SG_ARRAY,a->length,a->items,NULL);}
     if(!strcmp(fn,"len"))return sg_int(c,a?(int64_t)a->length:0);
     if(!strcmp(fn,"bool"))return sg_bool(c,sg_truth(a));
+    if(!strcmp(fn,"Path")&&n==1&&a&&a->kind==SG_STRING)return a;
     if(!strcmp(fn,"str")||!strcmp(fn,"format")){if(b&&b->length)return sg_fail(c,SG_UNSUPPORTED,"format specifier");return sg_repr(c,a);}
     if(!strcmp(fn,"float"))return sg_real(c,a&&a->kind==SG_STRING?strtod(a->text,NULL):sg_d(a));
     if(!strcmp(fn,"int"))return sg_int(c,a&&a->kind==SG_STRING?strtoll(a->text,NULL,10):sg_i(a));
@@ -151,10 +267,47 @@ static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_
     if(!strcmp(fn,"bools_to_number")){uint64_t bits=0;k=sg_i(b);if(k<1||k>64||!sg_sequence(a))return sg_fail(c,SG_TYPE,"boolean bit array");for(i=0;i<a->length&&i<(size_t)k;i++)if(sg_truth(a->items[i]))bits|=UINT64_C(1)<<i;return sg_narrow(c,sg_int(c,(int64_t)bits),(int)k,sg_truth(d));}
     if(!strcmp(fn,"range")){int64_t start=n>1?sg_i(a):0,stop=n>1?sg_i(b):sg_i(a),step=n>2?sg_i(d):1,count;if(!step)return sg_fail(c,SG_TYPE,"zero range step");count=(step>0?(stop<=start?0:(stop-start-1)/step+1):(stop>=start?0:(start-stop-1)/(-step)+1));r=sg_seq(c,SG_ARRAY,(size_t)count,NULL,NULL);if(!r||c->status)return NULL;for(i=0;i<r->length&&sg_tick(c);i++)r->items[i]=sg_int(c,start+(int64_t)i*step);return r;}
     if(!strcmp(fn,"enumerate")){if(!a)return sg_fail(c,SG_TYPE,"enumerate null");r=sg_seq(c,SG_ARRAY,a->length,NULL,NULL);if(!r||c->status)return NULL;for(i=0;i<a->length;i++)r->items[i]=sg_pair(c,sg_int(c,(int64_t)i+sg_i(b)),sg_at(c,a,(int64_t)i));return r;}
-    if(!strcmp(fn,"concatenate")){r=sg_seq(c,SG_ARRAY,0,NULL,NULL);if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"Build Array inputs");for(i=0;i<a->length&&!c->status;i++)r=sg_concat(c,r,a->items[i]);return r;}
+    if(!strcmp(fn,"concatenate")) {
+        r=sg_seq(c,SG_ARRAY,0,NULL,NULL);
+        if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"Build Array inputs");
+        for(i=0;i<a->length&&!c->status;i++)r=sg_concat(c,r,a->items[i]);
+        k=sg_i(b);
+        if(k>1&&!c->status) {
+            size_t *sizes;
+            if ((uint64_t)k > SIZE_MAX / sizeof(size_t)) return sg_fail(c, SG_BUDGET, "Build Array rank");
+            sizes=(size_t *)sg_alloc(c,(size_t)k*sizeof(size_t));
+            if(!sizes||!sg_array_shape(c,r,sizes,(size_t)k))return NULL;
+            return sg_pad_array(c,r,sizes,(size_t)k,d);
+        }
+        return r;
+    }
+    if(!strcmp(fn,"aggregate_logic")) {
+        sg_arg values[2] = {{NULL, NULL}, {NULL, NULL}};
+        if(!sg_sequence(b) || b->length < 1 || b->length > 2) return sg_fail(c, SG_ARGUMENT, "Boolean operand count");
+        for(i=0;i<b->length;i++)values[i].value=b->items[i];
+        return sg_aggregate_logic(c,sg_text(a),values,b->length,d);
+    }
+    if(!strcmp(fn,"numeric_unary"))return sg_numeric_unary(c,sg_text(a),b,sg_text(d));
     if(!strcmp(fn,"initialize_array")){if(!sg_sequence(b))return sg_fail(c,SG_TYPE,"array dimensions");return sg_initialize(c,a,b,0);}
     if(!strcmp(fn,"index_array")){k=sg_i(b);return a&&k>=0&&(uint64_t)k<a->length?sg_at(c,a,k):sg_copy(c,d);}
     if(!strcmp(fn,"index_row")){k=sg_i(b);return a&&k>=0&&(uint64_t)k<a->length?sg_copy(c,sg_at(c,a,k)):sg_seq(c,SG_ARRAY,0,NULL,NULL);}
+    if(!strcmp(fn,"index_cell")) {
+        k=sg_i(b);offset=sg_i(d);
+        r=a&&k>=0&&(uint64_t)k<a->length?sg_at(c,a,k):NULL;
+        return r&&offset>=0&&(uint64_t)offset<r->length?sg_at(c,r,offset):sg_copy(c,e);
+    }
+    if(!strcmp(fn,"index_column")) {
+        k=sg_i(b);
+        if(k<0||!a)return sg_seq(c,SG_ARRAY,0,NULL,NULL);
+        for(i=0;i<a->length;i++) {
+            sg_value *row=a->items[i];
+            if(!row||(uint64_t)k>=row->length)return sg_seq(c,SG_ARRAY,0,NULL,NULL);
+        }
+        r=sg_seq(c,SG_ARRAY,a->length,NULL,NULL);
+        if(!r||c->status)return NULL;
+        for(i=0;i<a->length&&sg_tick(c);i++)r->items[i]=sg_at(c,a->items[i],k);
+        return r;
+    }
     if(!strcmp(fn,"array_subset")){k=sg_i(b);if(k<0)k=0;offset=d?sg_i(d):a?(int64_t)a->length:0;if(offset<0)offset=0;return sg_slice(c,a,sg_int(c,k),sg_int(c,k+offset),NULL);}
     if(!strcmp(fn,"search_array")){k=sg_i(d);if(k<0)k=0;if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"search array");for(i=(size_t)k;i<a->length;i++)if(sg_equal(a->items[i],b))return sg_int(c,(int64_t)i);return sg_int(c,-1);}
     if(!strcmp(fn,"replace_fields")){r=sg_copy(c,a);if(!sg_sequence(b))return sg_fail(c,SG_TYPE,"cluster updates");for(i=0;i<b->length&&!c->status;i++){sg_value *update=b->items[i],*path=sg_at(c,update,0),*v=r,*replacement=sg_at(c,update,1);if(!path||!path->length)return sg_fail(c,SG_TYPE,"empty field path");for(j=0;j<path->length&&!c->status;j++){sg_value *part=path->items[j];k=sg_i(sg_at(c,part,0));if(!sg_sequence(v)||k<0||(uint64_t)k>=v->length)return sg_fail(c,SG_BOUNDS,"cluster update path");if(j+1==path->length)v->items[k]=replacement;else v=v->items[k];}}return r;}
@@ -163,8 +316,12 @@ static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_
     if(!strcmp(fn,"min")||!strcmp(fn,"max")){size_t count=n;sg_value **items=NULL;int maximum=!strcmp(fn,"max");if(n==1&&sg_sequence(a)){count=a->length;items=a->items;}if(!count)return sg_fail(c,SG_ARGUMENT,"empty min/max");r=items?items[0]:a;for(i=1;i<count;i++){sg_value *x=items?items[i]:args[i].value;int cmp=sg_compare(x,r);if(maximum?cmp>0:cmp<0)r=x;}return r;}
     if(!strcmp(fn,"all")){if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"all input");for(i=0;i<a->length;i++)if(!sg_truth(a->items[i]))return sg_bool(c,0);return sg_bool(c,1);}
     if(!strcmp(fn,"sorted")){r=sg_copy(c,a);if(!sg_sequence(r))return sg_fail(c,SG_TYPE,"sorted input");for(i=1;i<r->length;i++){sg_value *x=r->items[i];j=i;while(j&&sg_compare(x,r->items[j-1])<0){r->items[j]=r->items[j-1];j--;}r->items[j]=x;}return r;}
-    if(!strcmp(fn,"eq"))return sg_elementwise(c,a,b,1);
-    if(!strcmp(fn,"float_divide"))return sg_elementwise(c,a,b,0);
+    if(!strcmp(fn,"eq"))return sg_elementwise(c,a,b,"eq");
+    if(!strcmp(fn,"float_divide"))return sg_elementwise(c,a,b,"float_divide");
+    if(!strcmp(fn,"add"))return sg_elementwise(c,a,b,"+");
+    if(!strcmp(fn,"sub"))return sg_elementwise(c,a,b,"-");
+    if(!strcmp(fn,"mul"))return sg_elementwise(c,a,b,"*");
+    if(!strcmp(fn,"neg"))return sg_elementwise(c,sg_real(c,-1.0),a,"*");
     if(!strcmp(fn,"bytes")){char *s;if(a&&a->kind==SG_STRING)return a;if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"bytes input");s=(char *)sg_alloc(c,a->length+1);if(!s)return NULL;for(i=0;i<a->length;i++){k=sg_i(a->items[i]);if(k<0||k>255)return sg_fail(c,SG_TYPE,"byte out of range");s[i]=(char)k;}return sg_string(c,s,a->length);}
     if(!strcmp(fn,"decimal_number")||!strcmp(fn,"fractional_number")){char *end;double value;int fraction=!strcmp(fn,"fractional_number");offset=sg_i(b);if(offset<0)offset=0;
         if(a&&a->kind==SG_ARRAY){sg_arg nested[5];sg_value *last=sg_int(c,offset);if(n>5)return sg_fail(c,SG_ARGUMENT,"number conversion arguments");memcpy(nested,args,n*sizeof(sg_arg));r=sg_seq(c,SG_ARRAY,a->length,NULL,NULL);if(c->status)return NULL;for(i=0;i<a->length&&!c->status;i++){sg_value *pair;nested[0].value=a->items[i];pair=sg_builtin(c,name,n,nested);r->items[i]=sg_at(c,pair,0);last=sg_at(c,pair,1);}return sg_pair(c,r,last);}
