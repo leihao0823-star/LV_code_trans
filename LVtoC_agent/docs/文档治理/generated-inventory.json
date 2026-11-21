@@ -787,7 +787,7 @@
         "main"
       ],
       "path": "scripts/run_architecture_benchmark.py",
-      "sha256": "3d4b96dae3b1b43f6c30896332f4c2df79df8a76443718f3c8a79eebe951e80f"
+      "sha256": "4f92e767f86cbaf263e300d0bce946046ac98e77da8c46766f86bf1019e2854b"
     },
     {
       "cli_flags": [
@@ -914,7 +914,7 @@
         "main"
       ],
       "path": "scripts/run_ni_lvkit_validation.py",
-      "sha256": "3edade92b5e3fca89f0c6e9c89a40dd5789788b765620f2742240f18ae63f691"
+      "sha256": "367d101461c8829dd6d71b5c5dc467513810e57ed33ea63f3318fa95b4ffcada"
     },
     {
       "cli_flags": [

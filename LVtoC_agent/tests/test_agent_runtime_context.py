@@ -155,6 +155,39 @@ def test_full_analysis_can_evict_old_page_pairs_but_not_pending_pages_or_notes()
         ContextEngine().prepare(source, [], PromptCompiler().compile(config), config)
 
 
+def test_runtime_nudge_keeps_question_and_unnoted_page_without_pinning_entire_turn():
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
+    suffix = "已保存的工具结果" * 3500
+    messages = [{"role": "user", "content": "检查 Mapping" + suffix, "_current_task": True,
+                 "_host_result_suffix": suffix},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "old"}]},
+                {"role": "tool", "tool_call_id": "old", "content": "x" * 14000},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "pending"}]},
+                {"role": "tool", "tool_call_id": "pending", "content": "真实原文", "coverage_note_pending": True},
+                {"role": "user", "content": "请先整理本页"}]
+    result = ContextEngine().prepare(messages, [], PromptCompiler().compile(config), config)
+    assert [item["content"] for item in result.messages if item["role"] == "user"] == ["检查 Mapping", "请先整理本页"]
+    assert [item["tool_call_id"] for item in result.messages if item["role"] == "tool"] == ["pending"]
+    assert all("_current_task" not in item and "_host_result_suffix" not in item for item in result.messages)
+    assert "refetchable_host_result" in result.omissions
+
+
+def test_oversized_batch_uses_receipt_and_preserves_unnoted_page():
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
+    receipt = '{"ok":false,"error_codes":["SAVED_CALLEE_UNAVAILABLE"]}'
+    messages = [{"role": "user", "content": "核对 2040 Mapping", "_current_task": True},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "batch"}, {"id": "page"}]},
+                {"role": "tool", "tool_call_id": "batch", "content": "large" * 4200,
+                 "_inspection_receipt": receipt},
+                {"role": "tool", "tool_call_id": "page", "content": "原文" * 1400, "coverage_note_pending": True}]
+    prepared = ContextEngine().prepare(messages, [], PromptCompiler().compile(config), config)
+    replies = [item for item in prepared.messages if item.get("role") == "tool"]
+    assert [(r["tool_call_id"], r["content"]) for r in replies] == [
+        ("batch", receipt), ("page", messages[-1]["content"])]
+    assert "inspection_preview" in prepared.omissions and prepared.estimated_chars <= 16000
+    assert "_inspection_receipt" not in replies[0] and messages[2]["content"].startswith("large")
+
+
 def test_context_counts_tools_and_refuses_to_truncate_minimum_safe_request():
     config = EffectiveRunConfig(agent_fields={"context_budget_chars": 16000})
     compiled = PromptCompiler().compile(config)

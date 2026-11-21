@@ -1536,6 +1536,9 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
             # 旧分析不为已变化或不可读的新源授予完成/覆盖资格。
             return
 
+    def _inspection_for_section(self, vi_path: Path, revision: tuple) -> Dict[str, Any]:
+        return self._inspect_vi(vi_path)
+
     def _read_vi_section(
         self,
         vi_path: Path,
@@ -1555,7 +1558,7 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         window = max(500, min(_MAX_SECTION_CHARS, window))
 
         revision = self._inspection_cache_key(vi_path)
-        payload = self._inspect_vi(vi_path)
+        payload = self._inspection_for_section(vi_path, revision)
         if not payload.get("ok"):
             return {**payload, "tool": "read_vi_section", "section_text": "",
                     "total_chars": 0, "offset": start, "next_offset": 0, "eof": True}

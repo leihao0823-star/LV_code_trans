@@ -146,7 +146,9 @@ def _complex_primitive(node, ctx, slots):
 def _array_arithmetic_encoding(output, inputs):
     rank, encoding = _numeric_shape(output)
     shapes = [_numeric_shape(term) for term in inputs]
-    if rank and (rank, encoding) in shapes and all(shape in ((0, encoding), (rank, encoding)) for shape in shapes):
+    allowed = (encoding, "NumInt32") if encoding == "NumFloat64" else (encoding,)
+    if (rank and any(dim == rank for dim, _ in shapes) and any(name == encoding for _, name in shapes)
+            and all(dim in (0, rank) and name in allowed for dim, name in shapes)):
         return encoding
     return None
 
@@ -320,7 +322,7 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     from .error_codegen import help_fragment, string_property_fragment
     from .queue_codegen import generate_queue
     original = primitive.generate
-    previous = {k:nodes._PRIM_CODEGEN.get(k) for k in ("nMux", "mux", "demux", "aBuild", "aIndx", "aReplace", "aInit", "cpdArith", "printf")}
+    previous = {k:nodes._PRIM_CODEGEN.get(k) for k in ("nMux", "mux", "demux", "aBuild", "aIndx", "aInsert", "aReplace", "aInit", "cpdArith", "printf")}
     old_default = index_array.default_value_expr
     old_loop = loop.generate
     old_error_case = case._generate_error_case
@@ -549,6 +551,33 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             values.append((output, call))
         return _fragment(node, ctx, values, [RUNTIME])
 
+    def array_insert(node, ctx):
+        from .._vendor.lvkit.codegen.nodes.terminal_roles import laid_out_roles
+        roles = laid_out_roles(node, "aInsert")
+        array = roles[0][0][1]
+        indices = {placed.dimension: term for placed, term in roles[2]}
+        if array.lv_type.dimensions != 2 or not ctx.is_wired(indices[1].id):
+            return previous["aInsert"](node, ctx)
+        if ctx.is_wired(indices[0].id):
+            raise ValueError("Insert Into Array allows only one wired index")
+        column = indices[1]
+        output = roles[1][0][1]
+        shape = _numeric_shape(array)
+        if (shape[1] not in _REAL_ENCODINGS | _INTEGER_ENCODINGS or _numeric_shape(output) != shape
+                or _numeric_shape(column) != (0, "NumInt32")):
+            raise ValueError("Unqualified saved column insertion types")
+        parts = []
+        for _, term in roles[3]:
+            rank, encoding = _numeric_shape(term)
+            if rank not in (1, 2) or encoding != shape[1]:
+                raise ValueError("Column insertion requires a matching saved vector or matrix")
+            value = _arithmetic_operand(term, ctx)
+            parts.append("({}, {})".format(value, rank))
+        zero = "0.0" if shape[1] in _REAL_ENCODINGS else "0"
+        call = "_front.insert_columns({}, {}, [{}], {})".format(
+            _arithmetic_operand(array, ctx), _arithmetic_operand(column, ctx), ", ".join(parts), zero)
+        return _fragment(node, ctx, [(output, call)], [RUNTIME])
+
     def array_replace(node, ctx):
         from .._vendor.lvkit.codegen.nodes.terminal_roles import laid_out_roles
         roles = laid_out_roles(node, "aReplace")
@@ -588,6 +617,24 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     def generate(node, ctx):
         if node.node_type == "extFunc":
             return library_calls.generate(node, ctx)
+        if node.node_type == "subset":
+            from .._vendor.lvkit.codegen.nodes.terminal_roles import laid_out_roles
+            roles = laid_out_roles(node, "subset")
+            array, output = roles[0][0][1], roles[1][0][1]
+            rank = array.lv_type.dimensions
+            if not rank or not output.lv_type or output.lv_type.dimensions != rank:
+                raise ValueError("Array Subset requires matching saved array ranks")
+            starts, lengths = [], []
+            for slot, values, default in ((2, starts, "0"), (3, lengths, "None")):
+                for _, term in roles[slot]:
+                    values.append(_arithmetic_operand(term, ctx) if ctx.is_wired(term.id) else default)
+            value = _arithmetic_operand(array, ctx)
+            if rank == 1:
+                call = "_lv.array_subset({}, {}, {})".format(value, starts[0], lengths[0])
+            else:
+                spans = ", ".join("({}, {})".format(i, n) for i, n in zip(starts, lengths))
+                call = "_lv.array_subset_nd({}, [{}])".format(value, spans)
+            return _fragment(node, ctx, [(output, call)], [ARRAY_RUNTIME])
         if node.prim_id == 1355:
             return help_fragment(node, ctx)
         by_index = {t.index:t for t in node.terminals}
@@ -595,6 +642,14 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
         def resolved(index, default="0"):
             term = by_index.get(index)
             return (ctx.resolve(term.id) if term else None) or default
+        if node.prim_id == 1902:
+            output, source = by_index.get(0), by_index.get(1)
+            if (set(by_index) != {0, 1} or outputs != [output] or source.direction != "input"
+                    or not all(term.lv_type and term.lv_type.kind == "array"
+                               and term.lv_type.dimensions == 2 for term in (source, output))):
+                raise ValueError("Transpose 2D Array requires saved matrix terminals")
+            call = "_front.transpose_matrix({})".format(_arithmetic_operand(source, ctx))
+            return _fragment(node, ctx, [(output, call)], [RUNTIME])
         if node.prim_id == 2401:
             values = (1, 3, 12, 14)
             if (set(by_index) != {*values, 13} or {terminal.index for terminal in outputs} != {1, 3}
@@ -699,6 +754,37 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             call = "_front.array_to_spreadsheet_string({}, {}, {}, {})".format(
                 resolved(2, "[]"), fmt, resolved(1, "'\\t'"), rank)
             return _fragment(node, ctx, [(by_index[0], call)], [RUNTIME])
+        if node.prim_id == 1056:
+            left, right = by_index[3], by_index[2]
+            if (all(_array_arithmetic_encoding(by_index[i], [left, right]) == "NumInt32" for i in (0, 1))
+                    and _numeric_shape(by_index[0]) == _numeric_shape(by_index[1])):
+                x, y = _arithmetic_operand(left, ctx), _arithmetic_operand(right, ctx)
+                return _fragment(node, ctx, [(by_index[i], "_lv.{}({}, {})".format(name, x, y))
+                                             for i, name in enumerate(("quotient_i32", "remainder_i32"))],
+                                 [ARRAY_RUNTIME])
+        if node.prim_id in (1054, 1147, 1225):
+            rank, source_encoding = _numeric_shape(by_index[1])
+            out_rank, encoding = _numeric_shape(by_index[0])
+            if rank == out_rank and source_encoding in _REAL_ENCODINGS | _INTEGER_ENCODINGS:
+                operation = {1054: "abs", 1147: "to_double", 1225: "log2"}[node.prim_id]
+                if ((operation == "abs" and encoding == source_encoding)
+                        or (operation != "abs" and encoding == "NumFloat64" and source_encoding != "NumUInt64")):
+                    value = _arithmetic_operand(by_index[1], ctx)
+                    call = "_front.numeric_unary({!r}, {}, {!r})".format(operation, value, encoding)
+                    return _fragment(node, ctx, [(by_index[0], call)], [RUNTIME])
+        if node.prim_id in (1057, 1058, 1076):
+            rank, encoding = _numeric_shape(by_index[0])
+            if rank and _numeric_shape(by_index[1]) == (rank, encoding):
+                value = _arithmetic_operand(by_index[1], ctx)
+                if node.prim_id == 1076 and encoding in _REAL_ENCODINGS:
+                    call = "_front.numeric_unary('ceil', {}, {!r})".format(value, encoding)
+                    return _fragment(node, ctx, [(by_index[0], call)], [RUNTIME])
+                if node.prim_id in (1057, 1058) and encoding in _INTEGER_ENCODINGS:
+                    signed = encoding.startswith("NumInt")
+                    width = int(encoding[6 if signed else 7:])
+                    op = "add" if node.prim_id == 1057 else "sub"
+                    call = "_front.integer_coerce(_lv.{}({}, 1), {}, {})".format(op, value, width, signed)
+                    return _fragment(node, ctx, [(by_index[0], call)], [ARRAY_RUNTIME, RUNTIME])
         if node.prim_id in _NUMERIC_UNARY:
             operation = _NUMERIC_UNARY[node.prim_id]
             source, output = by_index[1], by_index[0]
@@ -809,6 +895,7 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     nodes._PRIM_CODEGEN["aBuild"] = array_build
     nodes._PRIM_CODEGEN["aInit"] = array_init
     nodes._PRIM_CODEGEN["aIndx"] = array_index
+    nodes._PRIM_CODEGEN["aInsert"] = array_insert
     nodes._PRIM_CODEGEN["aReplace"] = array_replace
     nodes._PRIM_CODEGEN["cpdArith"] = compound_arithmetic
     nodes._PRIM_CODEGEN["printf"] = _format_into_string

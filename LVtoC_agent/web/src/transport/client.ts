@@ -47,6 +47,7 @@ import type {
   PickerResult,
   WorkspaceProjectDto,
   ProjectFolderDto,
+  ProjectDetailDto,
   ProjectConversationDto,
   PolicyUpdateRequest,
   PolicyUpdateResponse,
@@ -112,6 +113,12 @@ export const api = {
   },
   createProject(payload: { name: string; selection_id: string }): Promise<WorkspaceProjectDto> {
     return request("/projects", responses.project, { method: "POST", body: payload });
+  },
+  projectDetail(id: string): Promise<ProjectDetailDto> {
+    return request(`/projects/${enc(id)}`, responses.projectDetail);
+  },
+  editProject(id: string, payload: { name: string; selection_id?: string; expected_revision: number }): Promise<ProjectDetailDto> {
+    return request(`/projects/${enc(id)}`, responses.projectDetail, { method: "PATCH", body: payload });
   },
   createProjectConversation(id: string): Promise<ProjectConversationDto> {
     return request(`/projects/${enc(id)}/conversations`, responses.projectConversation, { method: "POST" });

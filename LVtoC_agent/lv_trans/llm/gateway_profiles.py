@@ -16,7 +16,7 @@ from lv_trans.llm.contracts import EffortLevel, ProviderType, TokenUsage, resolv
 from lv_trans.llm.providers import get_provider_adapter
 from lv_trans.llm.message_context import (_MAX_TOOL_ARGUMENT_CHARS, _trim_middle,
     _output_truncated_notice, compact_messages)
-from lv_trans.llm.protocol import (_RequestCanceled, ProviderRequestError,
+from lv_trans.llm.protocol import (_RequestCanceled, MissingModelCredential, ProviderRequestError,
     normalize_chat_endpoint, normalize_anthropic_endpoint, _anthropic_messages,
     _anthropic_tool_schemas, assistant_message_from_payload, AssistantTurn)
 from lv_trans.llm.gateway import ModelEvent
@@ -217,7 +217,7 @@ class ChatWireProfile:
 
     def _request(self, payload: Dict[str, object], accept: str) -> urllib.request.Request:
         if not self.settings.api_key:
-            raise RuntimeError("请先在模型设置中填写 API Key")
+            raise MissingModelCredential("请先在模型设置中填写 API Key")
         headers = {
             "Content-Type": "application/json",
             "Accept": accept,

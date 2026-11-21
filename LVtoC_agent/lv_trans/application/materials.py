@@ -331,7 +331,7 @@ class RequestFactsPool:
             session.hits += 1
             return value
         session.computed += 1
-        if shared:
+        if shared and self._max_entries > 0 and self._max_bytes > 0:
             value = self._shared_rules.get(key, callback,
                 encode=encode, decode=decode, current=lambda: session.matches(context),
                 permitted=native, accept=accept)

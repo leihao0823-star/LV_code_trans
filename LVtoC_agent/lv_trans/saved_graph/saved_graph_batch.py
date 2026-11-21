@@ -31,10 +31,11 @@ from ..workbench.errors import WorkbenchError
 class SavedGraphBatchConverter(BatchConverter):
     def __init__(self, *, session, authorize=lambda p: p, resume=False, resume_from=None,
                  persistent_sdk=False, export_ir=True, convert_workers=1, persistent_emission=False,
-                 name_advisor=None, progress=None):
+                 name_advisor=None, progress=None, verify_c=False):
         self.session = session
         self.workspace = session.workspace
         self.authorize = authorize
+        self.verify_c = verify_c
         self.results = {}
         self.tree = None
         self.sdk = SDKLibrary()
@@ -327,7 +328,7 @@ class SavedGraphBatchConverter(BatchConverter):
         provider = self.session if self.convert_workers == 1 else AcceptedSavedArtifact(self.session, artifact)
         pipeline = SavedGraphSinglePipeline(provider=provider, workspace=self.workspace, runtime_delivery=runtime,
                                             emission=self.emission_cache if emission_key else None,
-                                            emission_key=emission_key,
+                                            emission_key=emission_key, verify_c=self.verify_c,
                                             name_advice=self._names.get(str(Path(artifact.vi_path).resolve()).lower()))
         pipeline.sdk = self._dependency_sdk(artifact)
         pipeline._application.bind_context(self._application.context.child())

@@ -193,6 +193,117 @@ def test_analyze_one_single_shot_uses_grounded_then_polish_turn(tmp_path):
     assert outcome.coverage_complete is True
 
 
+def _restore_report_pages(pages):
+    """Independent reader for the structural page format, including split arrays."""
+    def place(existing, path, value, offset):
+        if path:
+            key, *rest = path
+            if isinstance(key, int):
+                existing = existing or []
+                existing.extend([None] * max(0, key + 1 - len(existing)))
+                existing[key] = place(existing[key], rest, value, offset)
+            else:
+                existing = existing or {}
+                existing[key] = place(existing.get(key), rest, value, offset)
+            return existing
+        if isinstance(value, list):
+            existing = existing or []
+            assert len(existing) == offset
+            existing.extend(value)
+            return existing
+        if isinstance(value, dict):
+            return dict(existing or {}, **value)
+        return value
+
+    tree = {}
+    templates = json.loads(pages[0].splitlines()[0])["templates"]
+    for page in pages:
+        header, *records = page.split("\n")
+        assert json.loads(header)["templates"] == templates
+        for record in map(json.loads, records):
+            tree = place(tree, record["path"], record["value"], record["offset"])
+
+    def expand(item):
+        if isinstance(item, list):
+            return [expand(v) for v in item]
+        if isinstance(item, dict):
+            if set(item) == {"$vi_ref"}:
+                return expand(tree["definitions"][str(item["$vi_ref"])])
+            if set(item) == {"$row"}:
+                number, *values = item["$row"]
+                shape = templates[number]
+                assert len(values) == len(shape["fields"])
+                return dict(shape["fixed"], **{k: expand(v) for k, v in zip(shape["fields"], values)})
+            return {k: expand(v) for k, v in item.items()}
+        return item
+    return expand(tree["root"])
+
+
+def test_structural_report_pages_roundtrip_with_independent_windows():
+    from lv_trans.agent.context import encoded_text_chars
+    from lv_trans.agent.report_pages import saved_graph_pages
+
+    repeated = {"type": "array", "label": "端子", "values": [1, True, "字段\n值"] * 20}
+    doc = {"representation": "saved-graph-ir-json", "ir": {"body": [
+        {"source": i, "default": None, "arg": repeated, "calls": [repeated] * (i % 4)}
+        for i in range(800)], "results": [repeated, None, -2.5]}}
+    text = json.dumps(doc, ensure_ascii=False, indent=2)
+    pages = saved_graph_pages(text, 3200)
+    assert len(pages) > 2 and max(map(encoded_text_chars, pages)) <= 3200
+    assert json.dumps(_restore_report_pages(pages), sort_keys=True) == json.dumps(doc, sort_keys=True)
+    assert saved_graph_pages('{"representation":"saved-graph-ir-json","ir":{"$vi_ref":1}}', 2000) is None
+
+
+def test_dependency_scheduling_prioritizes_distinct_callers(tmp_path):
+    paths = {name: str(_make_vi(tmp_path, name + ".vi")) for name in ("A", "Z", "P", "Q")}
+    jobs = [SubVIAnalysisJob(vi_path=paths[name], pseudo_code="logic_" + name,
+                             child_paths=[paths[child] for child in children])
+            for name, children in [("P", "AAAAZ"), ("Q", "Z"), ("A", ""), ("Z", "")]]
+    client = FakeClient([reply for name in ("Z", "A", "P", "Q")
+                         for reply in (_grounded(name), _polished(name, name))])
+    outcomes = SubVIAnalysisRunner(client, tmp_path / "out").analyze_many(jobs)
+    assert len(outcomes) == 4 and all(item.status == "succeeded" for item in outcomes)
+    assert "logic_Z" in client.calls[0]["messages"][-1]["content"]
+    assert "logic_A" in client.calls[2]["messages"][-1]["content"]
+    assert [child.vi_name for child in jobs[0].child_summaries] == ["A", "Z"]
+
+
+def test_parent_folds_wide_dependency_evidence_with_real_budget(tmp_path, monkeypatch):
+    import re
+    from lv_trans.agent.context import ContextEngine
+    from lv_trans.agent.runtime import AgentRuntime
+    from lv_trans.agent.subtask_contracts import ChildAnalysisSummary
+    from lv_trans.desktop_client import ModelSettings
+
+    client = AgentRuntime(ModelSettings(api_key="test-key", max_input_chars=20000))
+    groups, synthesis = [], []
+    def stream(messages, _stop, **kwargs):
+        prepared = ContextEngine().prepare(messages, [], client.compiled_prompt, client.run_configuration,
+                                           model_input_cap_chars=20000)
+        assert prepared.estimated_chars <= 20000
+        content = messages[-1]["content"]
+        if "请把以下材料压缩" in content:
+            markers = re.findall(r"VALUE_\d{3}", content)
+            groups.extend(markers)
+            return {"content": " ".join(markers)}
+        if "root_source" in content:
+            synthesis.append(content)
+            return _grounded("父 VI 汇总映射。")
+        return _polished("父 VI 汇总映射。", "映射输出")
+        yield
+
+    monkeypatch.setattr(client, "_stream_turn", stream)
+    markers = ["VALUE_{:03d}".format(i) for i in range(100)]
+    children = [ChildAnalysisSummary(vi_path=marker + ".vi", status="succeeded",
+                                     compact_summary="映射\n\t" * 150 + marker, fact_capture_complete=True)
+                for marker in markers]
+    outcome = SubVIAnalysisRunner(client, tmp_path / "out").analyze_one(SubVIAnalysisJob(
+        vi_path=str(_make_vi(tmp_path, "Root.vi")), pseudo_code="root_source", child_summaries=children))
+    assert outcome.status == "succeeded", outcome.error
+    assert set(groups) == set(markers)
+    assert len(synthesis) == 1 and all(marker in synthesis[0] for marker in markers)
+
+
 def test_cache_hit_makes_zero_model_calls_and_preserves_current_job(tmp_path):
     vi = _make_vi(tmp_path, "Child.vi")
     pseudo = "value = 1\n" * 200

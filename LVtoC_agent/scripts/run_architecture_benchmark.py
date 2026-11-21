@@ -644,9 +644,14 @@ def build_history_operation(spec: Dict[str, Any], output: Path):
         counters.rows, counters.pages, counters.snapshot_reads = 0, 0, 0
         counters.boundary_reads = 0
         result = application.submit(conversation.id, "fixture current user", idempotency_key="fixture-only")
-        if result["messages"] != expected or counters.rows != spec["messages"]:
+        messages = result["messages"]
+        if hasattr(messages, "bind_execution_context"):
+            from lv_trans.application.context import ExecutionContext
+            messages.bind_execution_context(ExecutionContext())
+        messages = list(messages)
+        if messages != expected or counters.rows != spec["messages"]:
             raise AssertionError("History projection oracle mismatch")
-        return {"rows": counters.rows, "pages": counters.pages, "model_messages": len(result["messages"]),
+        return {"rows": counters.rows, "pages": counters.pages, "model_messages": len(messages),
                 "snapshot_reads": counters.snapshot_reads,
                 "boundary_reads": counters.boundary_reads,
                 "history_reads": counters.pages + counters.snapshot_reads + counters.boundary_reads,

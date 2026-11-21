@@ -1,2 +1,8 @@
 # Bundled minified JavaScript contains intentional whitespace in string literals.
 lv_trans/workbench/webassets/assets/*.js whitespace=-blank-at-eol
+
+# Preserve the byte identities required by the frozen evidence manifests.
+docs/历史验收/2026-10/更新记录-01.md -text whitespace=cr-at-eol
+docs/文档治理/evidence/provenance.json text eol=lf
+docs/文档治理/evidence/run_architecture_benchmark-f1e68b6c12.py.txt text eol=lf
+web/scripts/browser-driver.mjs text eol=lf

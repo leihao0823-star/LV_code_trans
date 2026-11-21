@@ -94,7 +94,7 @@ class AcceptedSavedArtifact(ResourceOwner):
 
 
 class SavedGraphSinglePipeline(SingleVIPipeline):
-    def __init__(self, *, provider, workspace, runtime_delivery=None, emission=None, emission_key=None, name_advice=None):
+    def __init__(self, *, provider, workspace, runtime_delivery=None, emission=None, emission_key=None, name_advice=None, verify_c=False):
         from ..ai.client import AiClient, AiConfig
         self.provider = provider
         self.workspace = workspace
@@ -104,6 +104,7 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
         self.emission_value = None
         self.emission_hit = False
         self._name_advice = name_advice
+        self._verify_c = verify_c
         super().__init__(output_dir=workspace.path,
                          agent=SimpleNamespace(client=provider),
                          ai_client=AiClient(AiConfig(enabled=False)),
@@ -241,6 +242,10 @@ class SavedGraphSinglePipeline(SingleVIPipeline):
         self._application.context.scope.epoch()
         work.result.validation["lowering_status"] = (work.quality_report or {}).get("lowering_status", "UNKNOWN")
         for target, artifact in list(work.result.validation["artifacts"].items()):
+            if target == "c" and self._verify_c and not work.result.errors:
+                from .c_verification import verify_saved_c
+                verify_saved_c(work.module, artifact, self.workspace)
+                self._application.context.scope.epoch()
             work.result.validation["artifacts"][target] = reduce_artifact(target, artifact)
         if not work.result.source_file and "c" in work.result.validation["artifacts"]:
             work.result.source_file = work.result.validation["artifacts"]["c"].get("source_file", "")

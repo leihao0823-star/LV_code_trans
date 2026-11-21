@@ -430,6 +430,37 @@ def index_row(value, index):
     return list(value[index]) if 0 <= index < len(value) else []
 
 
+def insert_columns(matrix, index, parts, zero=0):
+    """Insert numeric vectors or matrix blocks along the saved column axis."""
+    width = len(matrix[0]) if matrix else 0
+    if any(len(row) != width for row in matrix):
+        raise ValueError("Column insertion requires a rectangular matrix")
+    rows = [list(row) for row in matrix]
+    if not 0 <= index <= width:
+        return rows
+    for value, rank in parts:
+        if rank == 1:
+            block = [[item] for item in value]
+            columns = 1
+        else:
+            block = value
+            columns = len(block[0]) if block else 0
+            if any(len(row) != columns for row in block):
+                raise ValueError("Column insertion requires a rectangular block")
+        if not rows and columns:
+            rows = [[zero] * index for _ in block]
+        for i, row in enumerate(rows):
+            row[index:index] = block[i] if i < len(block) else [zero] * columns
+        index += columns
+    return rows
+
+
+def transpose_matrix(matrix):
+    if matrix and any(len(row) != len(matrix[0]) for row in matrix):
+        raise ValueError("Transpose requires a rectangular matrix")
+    return [list(column) for column in zip(*matrix)]
+
+
 def index_column(value, index):
     return [row[index] for row in value] if value and 0 <= index < min(map(len, value)) else []
 
@@ -443,16 +474,27 @@ def index_cell(value, row, column, default):
 def numeric_unary(operation, value, encoding):
     if isinstance(value, (list, tuple)):
         return [numeric_unary(operation, item, encoding) for item in value]
-    if operation == "square" and encoding.startswith(("NumInt", "NumUInt")):
+    if operation in ("square", "abs") and encoding.startswith(("NumInt", "NumUInt")):
         signed = encoding.startswith("NumInt")
-        return integer_coerce(value * value, int(encoding[6 if signed else 7:]), signed)
+        result = value * value if operation == "square" else abs(value)
+        return integer_coerce(result, int(encoding[6 if signed else 7:]), signed)
     value = float(value)
     if operation == "square":
         result = value * value
     elif operation == "sqrt":
         result = math.sqrt(value) if value >= 0 else float("nan")
-    else:
+    elif operation == "ceil":
+        result = math.copysign(math.ceil(value), value) if math.isfinite(value) else value
+    elif operation == "abs":
+        result = abs(value)
+    elif operation == "log2":
+        result = math.log2(value) if value > 0 else -math.inf if value == 0 else math.nan
+    elif operation == "to_double":
+        return value
+    elif operation == "reciprocal":
         result = 1.0 / value if value else math.copysign(float("inf"), value)
+    else:
+        raise ValueError("Unknown saved unary operation: " + operation)
     if encoding == "NumFloat32":
         from .numeric_semantics import sgl
         return sgl(result)

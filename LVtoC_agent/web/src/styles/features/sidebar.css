@@ -255,7 +255,7 @@
 .wb-project-name input::placeholder { color: var(--text-disabled); }
 .wb-project-folder-label { display: block; margin: 14px 0 9px; font-weight: 500; }
 .wb-project-folder { min-height: 104px; display: grid; justify-items: center; align-content: center; gap: 9px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-panel); color: var(--text-secondary); }
-.wb-project-folder > span { display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-project-folder > span { min-width: 0; max-width: calc(100% - 24px); overflow-wrap: anywhere; text-align: center; }
 .wb-project-folder-action.wb-button { min-height: 26px; padding: 3px 10px; border-radius: 14px; background: var(--surface-inset); color: var(--text-primary); font-size: 12px; }
 .wb-project-folder-action.wb-button:disabled { color: var(--text-disabled); }
 .wb-project-folder-action svg { width: 14px; height: 14px; }

@@ -73,6 +73,150 @@ def test_worker_configuration_is_explicit_and_does_not_fallback(tmp_path, monkey
         worker_configuration(tmp_path / "missing.json")
 
 
+@pytest.mark.parametrize("bits", [32, 64])
+def test_registered_labview_library_uses_target_registry_view(tmp_path, monkeypatch, bits):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from lv_trans.composition import saved_graph
+
+    calls = []
+    def open_key(hive, subkey, reserved, access):
+        calls.append((hive, subkey, access))
+        return nullcontext("opened")
+
+    registry = SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", KEY_READ=1, KEY_WOW64_32KEY=2,
+                               KEY_WOW64_64KEY=4, REG_SZ=1, REG_EXPAND_SZ=2, OpenKey=open_key,
+                               QueryValueEx=lambda key, name: (str(tmp_path), 1) if name == "Path" else None)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LV_TRANS_LABVIEW_BITNESS", str(bits))
+    assert saved_graph._installed_vilib() is None
+    library = tmp_path / "vi.lib"
+    library.mkdir()
+    assert saved_graph._installed_vilib() == library
+    assert calls[-1] == ("HKLM", r"SOFTWARE\National Instruments\LabVIEW\CurrentVersion", 3 if bits == 32 else 5)
+
+
+@pytest.mark.parametrize("mode", ["auto", "explicit", "authorized", "ambiguous"])
+def test_vilib_discovery_respects_configured_source_roots(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+    from lv_trans.composition import saved_graph
+
+    installed = tmp_path / "installed" / "vi.lib"
+    other = tmp_path / "other" / "vi.lib"
+    installed.mkdir(parents=True)
+    other.mkdir(parents=True)
+    def discover():
+        assert mode == "auto"
+        return installed
+    monkeypatch.setattr(saved_graph, "_installed_vilib", discover)
+    configs = {"auto": {}, "explicit": {"vilib_root": str(other)}, "authorized": {"allowed_roots": [str(other)]},
+               "ambiguous": {"allowed_roots": [str(other), str(installed)]}}
+    provider = saved_graph.create_provider(SimpleNamespace(path=tmp_path), config=configs[mode])
+    expected = None if mode == "ambiguous" else str(installed if mode == "auto" else other)
+    assert provider.vilib_root == expected
+    assert (installed in provider.allowed_roots) == (mode in ("auto", "ambiguous"))
+
+
+@pytest.mark.parametrize("chosen", ["installation", "vi.lib", "invalid", "cancel"])
+def test_missing_vilib_asks_once_and_retries_original_roots(tmp_path, monkeypatch, chosen):
+    from types import SimpleNamespace
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    library = tmp_path / "installation" / "vi.lib"
+    library.mkdir(parents=True)
+    provider = SimpleNamespace(workspace=None, allowed_roots=(tmp_path,), vilib_root=None, cancelled=False)
+    session = SavedGraphSession(provider)
+    root = tmp_path / "Main.vi"
+    attempts, prompts = [], []
+    def walk(roots, authorize, on_read, on_node):
+        attempts.append(list(roots))
+        issues = [] if provider.vilib_root else [{"code": "VILIB_ROOT_UNCONFIGURED"}]
+        return {str(root): SimpleNamespace(errors=issues)}, None, []
+    def choose():
+        prompts.append(True)
+        return {"installation": library.parent, "vi.lib": library, "invalid": tmp_path, "cancel": None}[chosen]
+    monkeypatch.setattr(session, "_walk", walk)
+    session.select_library = choose
+    result, _, _ = session.walk(iter([root]))
+    valid = chosen in ("vi.lib", "installation")
+    assert prompts == [True] and attempts == [[root]] * (2 if valid else 1)
+    assert bool(result[str(root)].errors) != valid
+    assert (library in provider.allowed_roots) == valid
+    if chosen == "invalid":
+        assert str(tmp_path / "vi.lib") in result[str(root)].errors[0]["message"]
+    session.walk([root])
+    assert prompts == [True]
+
+
+@pytest.mark.parametrize("code, retries", [("VILIB_DEPENDENCY_MISSING", True),
+                                          ("PACKED_EXTERNAL_CONTRACT_REQUIRED", False)])
+def test_only_library_diagnostics_offer_an_alternate_installation(tmp_path, monkeypatch, code, retries):
+    from types import SimpleNamespace
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    old_library = tmp_path / "first" / "vi.lib"
+    new_library = tmp_path / "second" / "vi.lib"
+    old_library.mkdir(parents=True)
+    new_library.mkdir(parents=True)
+    session = SavedGraphSession(SimpleNamespace(workspace=None, allowed_roots=(old_library,),
+                                                vilib_root=str(old_library), cancelled=False))
+    def walk(*args):
+        issues = [] if session.provider.vilib_root == str(new_library) else [{"code": code}]
+        return {"root": SimpleNamespace(errors=issues)}, None, []
+    monkeypatch.setattr(session, "_walk", walk)
+    chosen = []
+    def select():
+        chosen.append(new_library)
+        return new_library
+    session.select_library = select
+    result, _, _ = session.walk([tmp_path / "Main.vi"])
+    assert chosen == ([new_library] if retries else [])
+    assert bool(result["root"].errors) != retries
+
+
+def test_portable_reader_loads_operator_sidecar_and_preserves_overrides(tmp_path, monkeypatch):
+    from lv_trans.composition.saved_graph import worker_configuration
+
+    portable = tmp_path / "LV Agent" / "LVAgentDesktop.exe"
+    portable.parent.mkdir()
+    portable.touch()
+    sidecar = portable.with_name("saved_graph.local.json")
+    token = "C/Example/Device.lvlibp/Member.vi"
+    config = {"vilib_root": "C:/LabVIEW/vi.lib", "external_calls": {
+        token: {"function": "example", "inputs": [11], "outputs": [1, 3]}}}
+    sidecar.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PORTABLE_EXECUTABLE_FILE", str(portable))
+    monkeypatch.delenv("LVKIT_WORKER_CONFIG", raising=False)
+    assert worker_configuration() == config
+    sidecar.write_text('{"unsupported":1}', encoding="utf-8")
+    with pytest.raises(ValueError, match="GRAPH_WORKER_CONFIG_INVALID"):
+        worker_configuration()
+    override = tmp_path / "override.json"
+    override.write_text('{"timeout_seconds":30}', encoding="utf-8")
+    monkeypatch.setenv("LVKIT_WORKER_CONFIG", str(override))
+    assert worker_configuration() == {"timeout_seconds": 30}
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text("{}", encoding="utf-8")
+    assert worker_configuration(explicit) == {}
+
+
+def test_reader_does_not_discover_configuration_in_the_vi_or_working_directory(tmp_path, monkeypatch):
+    from lv_trans.composition import saved_graph
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "saved_graph.local.json").write_text('{"timeout_seconds":17}', encoding="utf-8")
+    monkeypatch.setattr(saved_graph, "__file__", str(tmp_path / "bundle/lv_trans/composition/saved_graph.py"))
+    monkeypatch.delenv("LVKIT_WORKER_CONFIG", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PORTABLE_EXECUTABLE_FILE", "LVAgentDesktop.exe")
+    assert saved_graph.worker_configuration() == {}
+    monkeypatch.setenv("PORTABLE_EXECUTABLE_FILE", str(tmp_path / "LVAgentDesktop.exe"))
+    monkeypatch.setattr(sys, "frozen", False)
+    assert saved_graph.worker_configuration() == {}
+
+
 @pytest.mark.parametrize("authorized", [False, True])
 def test_saved_installation_aliases_require_an_explicit_source_root(tmp_path, monkeypatch, authorized):
     from types import SimpleNamespace
@@ -113,6 +257,74 @@ def test_saved_installation_aliases_require_an_explicit_source_root(tmp_path, mo
             read_saved_graph(payload)
         assert result.value.diagnostic["code"] == "SAVED_CALLEE_UNAVAILABLE"
         assert result.value.diagnostic["detail"] == "<resource>/Exact.vi"
+
+
+@pytest.mark.parametrize("reference, libraries, expected", [
+    ("<vilib>/Dep.vi", 1, "resolved"),
+    ("<vilib>/Absent.vi", 1, "VILIB_DEPENDENCY_MISSING"),
+    ("<vilib>/Dep.vi", 2, "VILIB_ROOT_UNCONFIGURED"),
+    ("<vilib>/Dep.vi", 0, "VILIB_ROOT_UNCONFIGURED"),
+    ("C/ThirdParty/Foo.lvlibp/Dep.vi", 0, "PACKED_EXTERNAL_CONTRACT_REQUIRED"),
+])
+def test_saved_callee_uses_unambiguous_library_or_reports_binding(tmp_path, monkeypatch, reference, libraries, expected):
+    from types import SimpleNamespace
+    from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
+
+    roots = [tmp_path / "scope"]
+    roots[0].mkdir()
+    for i in range(libraries):
+        library = tmp_path / str(i) / "vi.lib"
+        library.mkdir(parents=True)
+        (library / "Dep.vi").touch()
+        roots.append(library)
+
+    def build(frontend, path):
+        frontend.resolve_call(SimpleNamespace(vi_path=path, id="call", node_type="iUse", qualified_path=reference))
+        assert frontend.calls["call"] == roots[1] / "Dep.vi"
+        raise StopIteration("resolved")
+
+    monkeypatch.setattr(DirectGraphFrontend, "load", lambda self, path, **kwargs: path)
+    monkeypatch.setattr(DirectGraphFrontend, "build", build)
+    from lv_trans.saved_graph.inprocess_provider import InProcessSavedGraphProvider
+    provider = InProcessSavedGraphProvider(workspace=None, allowed_roots=roots)
+    payload = {"vi_path": str(roots[0] / "Main.vi"), "allowed_roots": list(map(str, roots)),
+               "cache": str(roots[0]), "vilib_root": provider.vilib_root}
+    if expected == "resolved":
+        with pytest.raises(StopIteration, match="resolved"):
+            read_saved_graph(payload)
+    else:
+        with pytest.raises(GraphFrontendError) as error:
+            read_saved_graph(payload, authorize_dependency=lambda path: pytest.fail(str(path)))
+        assert error.value.diagnostic["code"] == expected
+        assert reference in error.value.diagnostic["detail"]
+
+
+def test_saved_reader_requests_exact_vi_before_reading_its_connector(tmp_path, monkeypatch):
+    from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
+    base = tmp_path / "scope"
+    base.mkdir()
+    vi = tmp_path / "Dep.vi"
+    vi.touch()
+    archive = tmp_path / "Dep.llb"
+    archive.touch()
+    requested = []
+
+    def build(frontend, path):
+        assert frontend.source_path(vi) == vi
+        assert frontend.source_path(vi) == vi
+        frontend.source_path(archive)
+
+    def allow(path):
+        requested.append(path)
+        return path == vi
+
+    monkeypatch.setattr(DirectGraphFrontend, "build", build)
+    with pytest.raises(GraphFrontendError) as error:
+        read_saved_graph({"vi_path": str(base / "Main.vi"), "allowed_roots": [str(base)], "cache": str(base)},
+                         authorize_dependency=allow)
+    assert error.value.diagnostic["code"] == "SOURCE_OUT_OF_SCOPE" and requested == [vi]
 
 
 def test_saved_graph_checks_archive_scope_before_opening(tmp_path, monkeypatch):
@@ -164,6 +376,114 @@ def saved_workbench(provider, source, workspace):
     return registry, published
 
 
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("mode", ["auto", "ask", "full"])
+def test_attachment_mismatch_uses_original_with_captured_read_policy(owned, monkeypatch, mode, allow):
+    provider, unused, workspace = owned
+    selected = unused.parent / "desktop" / "Project"
+    original = unused.parent / "source" / "Project"
+    selected.mkdir(parents=True)
+    folder = original / "SubVI"
+    folder.mkdir(parents=True)
+    source = folder / "Main.vi"
+    source.write_bytes(b"original")
+    copy = selected / "SubVI" / "Main.vi"
+    copy.parent.mkdir()
+    copy.write_bytes(b"copy")
+    provider.allowed_roots = (workspace.path,)
+    registry, _ = saved_workbench(provider, source, workspace)
+    registry.set_permission_mode(mode)
+    registry.set_user_approved_paths([], [str(selected)])
+    registry.authorize_from_messages([{"role": "user", "content": str(source) +
+        '\n\n本轮选择的附件（路径数据）：\n本地 VI 文件夹："' + selected.as_posix() + '"'}])
+    approvals = []
+
+    def decide(kind, tool, summary):
+        assert original not in provider.allowed_roots
+        assert source not in provider.allowed_roots
+        approvals.append((kind, tool, summary))
+        return allow
+
+    registry._wb_execution.request_approval = decide
+    successful_worker(provider, source, monkeypatch)
+    if mode != "ask":
+        result = registry.execute("inspect_vi", {"vi_path": str(source)})
+        assert result["ok"] and result["vi_path"] == str(source)
+        assert not approvals and source in provider.allowed_roots and original not in provider.allowed_roots
+        return
+    if allow:
+        result = registry.execute("inspect_vi", {"vi_path": str(source)})
+        assert result["ok"] and result["vi_path"] == str(source)
+        assert original in provider.allowed_roots
+        assert registry._validated_vi_path(source) == source
+    else:
+        with pytest.raises(PermissionError, match="未批准"):
+            registry._validated_vi_path(source)
+        assert original not in provider.allowed_roots and source not in provider.allowed_roots
+        assert registry.session.worker_requests == 0
+    assert len(approvals) == 1
+    kind, tool, summary = approvals[0]
+    assert (kind, tool) == ("path", "inspect_vi_folder")
+    assert summary["目标 VI"] == str(source)
+    assert summary["所选文件夹"] == str(selected)
+    assert summary["申请范围"] == str(original)
+    assert summary["access"] == "read" and summary["scope"] == "本轮运行"
+
+
+@pytest.mark.parametrize("mode", ["ask", "auto", "full"])
+@pytest.mark.parametrize("project_marker", [False, True])
+@pytest.mark.parametrize("allow", [False, True])
+def test_root_connector_scope_prompts_and_retries_same_inspection(owned, monkeypatch, project_marker, allow, mode):
+    from lv_trans.agent.runtime import RuntimeCore
+    provider, unused, workspace = owned
+    project = unused.parent / "Original"
+    source = project / "Main" / "Root.vi"
+    dependency = project / "Shared" / "Generate.vi"
+    for path in (source, dependency):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"fixture")
+    if project_marker:
+        (project / "Original.lvproj").touch()
+    registry, _ = saved_workbench(provider, source, workspace)
+    registry.set_permission_mode(mode)
+    provider.allowed_roots = (source.parent,)
+    successful_worker(provider, source, monkeypatch)
+    extract = provider.extract
+    attempts = []
+
+    def read(request):
+        attempts.append(request.resolved_vi_path)
+        if not any(root == dependency or root in dependency.parents for root in provider.allowed_roots):
+            return provider._failure(dependency, "SOURCE_OUT_OF_SCOPE", "outside explicit source roots", "graph")
+        return extract(request)
+
+    monkeypatch.setattr(provider, "extract", read)
+    approvals = []
+
+    def decide(kind, tool, summary):
+        assert dependency not in provider.allowed_roots and project not in provider.allowed_roots
+        approvals.append(summary)
+        return allow
+
+    registry._wb_execution.request_approval = decide
+    report = registry.execute("inspect_vi", {"vi_path": str(source)})
+    if mode != "ask":
+        assert report["ok"] and attempts == [source, source]
+        assert not approvals and dependency in provider.allowed_roots and project not in provider.allowed_roots
+        assert any(str(dependency) in entry for entry in registry.auto_grants_since(0))
+        return
+    assert report["ok"] is allow
+    assert len(approvals) == 1 and approvals[0]["主 VI"] == str(source)
+    assert approvals[0]["所需依赖"] == str(dependency)
+    scope = project if project_marker else dependency
+    assert approvals[0]["申请范围"] == str(scope)
+    assert (scope in provider.allowed_roots) is allow
+    assert attempts == [source] * (2 if allow else 1)
+    if not allow:
+        assert str(dependency) in RuntimeCore._inspection_failure_notice([report])
+        assert "普通错误" in RuntimeCore._inspection_failure_notice([{"diagnostics": None, "error": "普通错误"}])
+
+
 def test_saved_graph_workbench_dispatch_tree_paging_and_batch(owned, monkeypatch):
     provider, source, workspace = owned
     successful_worker(provider, source, monkeypatch)
@@ -186,6 +506,8 @@ def test_saved_graph_workbench_dispatch_tree_paging_and_batch(owned, monkeypatch
     assert converted["ok"], converted
     assert converted["results"][0]["requested_artifact"]["behavior"] == "not_verified"
     assert [(name, payload["stage"]) for _, name, payload in progress] == [
+        ("inspect_vi", "node_ready"), ("inspect_vi", "tree_ready"),
+    ] + [
         ("convert_vi_batch", stage) for stage in
         ("graph_start", "graph_read", "graph_ready", "graph_emit", "graph_emit", "graph_register")]
     assert published and any(artifact.kind == "code" for artifact in published[-1].artifacts)
@@ -484,7 +806,7 @@ def test_saved_graph_deferred_factory_uses_real_workbench_run_owner(owned, monke
         events = service.get_run_events(conversation.id, run.request_id)
         assert any(event.type.value == "tool.completed" for event in events)
         notes = [event.payload["text"] for event in events if event.type.value == "assistant.progress"]
-        assert notes == ["正在读取 1 个根 VI 及其依赖。", "已处理 1 个 VI 的读取。",
+        assert notes == ["开始转换 · {} → Python".format(source.name), "正在读取 1 个根 VI 及其依赖。", "已处理 1 个 VI 的读取。",
                          "已整理调用树，1/1 个 VI 获得 IR。", "正在生成并检查代码，共 1 个 VI。",
                          "代码处理进度 1/1 个 VI。", "正在汇总转换结果并登记工件。", "转换处理已结束。"]
         assert service.list_messages(conversation.id)[-1].payload["progress"] == notes

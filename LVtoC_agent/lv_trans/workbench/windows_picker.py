@@ -10,7 +10,7 @@ import importlib
 import threading
 from typing import Any, Optional, Protocol
 
-from .picker import PickerRequest
+from .picker import LABVIEW_INSTALL_PURPOSE, PickerRequest
 
 
 class PickerBackend(Protocol):
@@ -22,7 +22,7 @@ class PickerBackend(Protocol):
 
     def choose_file(self) -> Optional[str]: ...
 
-    def choose_folder(self) -> Optional[str]: ...
+    def choose_folder(self, title: str = "选择 LabVIEW VI 文件夹") -> Optional[str]: ...
 
 
 def _unicode_path(value: Any) -> str:
@@ -101,12 +101,12 @@ class PyWin32PickerBackend:
             raise
         return _unicode_path(result[0])
 
-    def choose_folder(self) -> Optional[str]:
+    def choose_folder(self, title: str = "选择 LabVIEW VI 文件夹") -> Optional[str]:
         # BIF_NEWDIALOGSTYLE = 0x0040 from the Windows SDK; some pywin32
         # shellcon versions do not export this flag. It requires an STA.
         flags = self._shellcon.BIF_RETURNONLYFSDIRS | self._shellcon.BIF_EDITBOX | 0x0040
         pidl, _display_name, _image_index = self._shell.SHBrowseForFolder(
-            self._dialog_owner(), None, "选择 LabVIEW VI 文件夹", flags
+            self._dialog_owner(), None, title, flags
         )
         # pywin32 returns (None, None, None) for a null/canceled PIDL.
         if pidl is None:
@@ -140,6 +140,8 @@ class WindowsDialogRunner:
             raise RuntimeError("Windows picker is closed")
         if request.kind == "file":
             path = self._backend.choose_file()
+        elif request.kind == "folder" and request.purpose == LABVIEW_INSTALL_PURPOSE:
+            path = self._backend.choose_folder("未定位 <vilib>。请输入或选择 LabVIEW 安装目录或 vi.lib 文件夹")
         elif request.kind == "folder":
             path = self._backend.choose_folder()
         else:

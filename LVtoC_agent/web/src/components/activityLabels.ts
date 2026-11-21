@@ -11,6 +11,21 @@ const activities: Record<string, { label: string; active: string }> = {
   convert_vi_batch: { label: "批量 VI 转换", active: "正在批量转换 VI…" },
 };
 
+const inspectionNoteLabels = new Map([
+  ["开始解析", "待读取"],
+  ["开始批量解析", "待读取"],
+  ["开始解析目录", "待读取"],
+  ["已取得框图", "读取"],
+  ["未取得框图", "未正常读取"],
+]);
+
+export function progressNoteLabel(note: string): string {
+  const separator = note.indexOf(" · ");
+  if (separator < 0) return note;
+  const label = inspectionNoteLabels.get(note.slice(0, separator));
+  return label ? label + note.slice(separator) : note;
+}
+
 export function activityLabel(name: string, active = false): string {
   const activity = activities[name];
   return activity ? (active ? activity.active : activity.label) : (active ? "正在处理…" : "操作");

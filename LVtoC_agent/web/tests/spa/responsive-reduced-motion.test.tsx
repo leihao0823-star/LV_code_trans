@@ -10,7 +10,7 @@ import { useUiStore } from "../../src/stores/ui";
 
 const STYLES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "styles");
 const readStyle = (name: string): string => readFileSync(join(STYLES, name), "utf-8");
-const readFeatureStyles = (): string => [...readStyle("features.css").matchAll(/@import "\.\/(features\/[^\"]+\.css)";/g)]
+const readFeatureStyles = (): string => [...readStyle("features.css").matchAll(/@import "\.\/(features\/[^"]+\.css)";/g)]
   .map((match) => readStyle(match[1]!)).join("\n");
 
 describe("样式契约", () => {

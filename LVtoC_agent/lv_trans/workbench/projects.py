@@ -82,7 +82,7 @@ class WorkspaceProjects:
                  "fingerprint": check.fingerprint},
                 time.monotonic() + SELECTION_TTL_SECONDS,
             )
-        return {"selection_id": selection_id, "display_name": selected.display_name}
+        return {"selection_id": selection_id, "display_name": selected.display_name, "source_path": check.canonical}
 
     def discard_selection(self, selection_id: str) -> None:
         with self._lock:
@@ -144,6 +144,84 @@ class WorkspaceProjects:
         if not check.ok or check.fingerprint != source["fingerprint"]:
             raise WorkbenchError(WorkbenchErrorCode.grant_path_changed, "项目源文件夹已变化或不可用")
 
+    @staticmethod
+    def _read_project(connection, project_id):
+        if project_id.startswith("legacy:"):
+            row = connection.execute("SELECT c.title, c.revision, s.legacy_extras_json, s.vi_permission_mode FROM conversations c"
+                                     " JOIN conversation_state s ON s.conversation_id = c.id"
+                                     " WHERE c.id = ? AND c.deleted_at IS NULL", (project_id[7:],)).fetchone()
+            if row and row[0].startswith("项目 · ") and not json.loads(row[2]).get("workspace_project_id"):
+                return row[1], {"name": row[0][len("项目 · "):], "canonical_path": "", "vi_permission_mode": row[3]}
+            raise WorkbenchError(WorkbenchErrorCode.stale_revision, "原项目会话已变更，请刷新项目列表")
+        row = connection.execute("SELECT revision, metadata_json FROM settings_metadata WHERE scope = ?",
+                                 (PROJECT_SCOPE_PREFIX + project_id,)).fetchone()
+        if row is None:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "项目不存在")
+        return row[0], json.loads(row[1])
+
+    def detail(self, project_id: str) -> dict:
+        self._require_open()
+        revision, project = self._service._store.execute(lambda c: self._read_project(c, project_id))
+        return {"id": project_id, "name": project["name"], "source_path": project["canonical_path"],
+                "revision": revision}
+
+    def update(self, project_id, name, selection_id, expected_revision):
+        name = name.strip()
+        if not name or len(name) > 200:
+            raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "项目名称须为1至200字符")
+        with self._lock:
+            self._require_open()
+            self._purge()
+            selection = self._selections.get(selection_id)
+            if selection_id is not None and selection is None:
+                raise WorkbenchError(WorkbenchErrorCode.grant_expired, "文件夹选择已失效，请重新选择")
+
+            def persist(connection):
+                revision, project = self._read_project(connection, project_id)
+                if revision != expected_revision:
+                    raise WorkbenchError(WorkbenchErrorCode.stale_revision, "项目已变更，请重新打开编辑")
+                previous = project["canonical_path"]
+                if selection is not None:
+                    self._check_source(selection[0])
+                    project.update(selection[0])
+                project["name"] = name
+                if project_id.startswith("legacy:"):
+                    if selection is None:
+                        raise WorkbenchError(WorkbenchErrorCode.invalid_argument, "请选择项目源文件夹")
+                    identity = project_id[7:]
+                    new_project_id = new_id()
+                    connection.execute("INSERT INTO settings_metadata (scope, revision, metadata_json, updated_at)"
+                                       " VALUES (?, 1, ?, ?)", (PROJECT_SCOPE_PREFIX + new_project_id,
+                                       json.dumps(project, ensure_ascii=False), utc_now_iso()))
+                    extras = json.loads(connection.execute("SELECT legacy_extras_json FROM conversation_state"
+                                                           " WHERE conversation_id = ?", (identity,)).fetchone()[0])
+                    extras["workspace_project_id"] = new_project_id
+                    connection.execute("UPDATE conversation_state SET legacy_extras_json = ?, revision = revision + 1"
+                                       " WHERE conversation_id = ?", (json.dumps(extras, ensure_ascii=False), identity))
+                    connection.execute("UPDATE conversations SET revision = revision + 1 WHERE id = ?", (identity,))
+                    return {"id": new_project_id, "name": name, "source_path": project["canonical_path"], "revision": 1}
+                if project["canonical_path"].casefold() != previous.casefold():
+                    # Older drafts could persist the inherited directory in the conversation state.
+                    rows = connection.execute("SELECT conversation_id, legacy_extras_json, approved_vi_folders_json"
+                                              " FROM conversation_state").fetchall()
+                    for identity, extras, folders in rows:
+                        if json.loads(extras).get("workspace_project_id") != project_id:
+                            continue
+                        kept = [p for p in json.loads(folders) if p.casefold() != previous.casefold()]
+                        connection.execute("UPDATE conversations SET revision = revision + 1 WHERE id = ?", (identity,))
+                        connection.execute("UPDATE conversation_state SET revision = revision + 1,"
+                                           " approved_vi_folders_json = ? WHERE conversation_id = ?",
+                                           (json.dumps(kept, ensure_ascii=False), identity))
+                connection.execute("UPDATE settings_metadata SET revision = revision + 1, metadata_json = ?,"
+                                   " updated_at = ? WHERE scope = ?", (json.dumps(project, ensure_ascii=False),
+                                   utc_now_iso(), PROJECT_SCOPE_PREFIX + project_id))
+                return {"id": project_id, "name": name, "source_path": project["canonical_path"],
+                        "revision": revision + 1}
+            result = self._service._store.transaction(persist)
+            if selection is not None:
+                del self._selections[selection_id]
+            return result
+
     def create_conversation(self, project_id: str) -> dict:
         self._require_open()
         row = self._service._store.execute(lambda connection: connection.execute(
@@ -155,12 +233,7 @@ class WorkspaceProjects:
         source = json.loads(row[0])
         self._check_source(source)
         conversation = self._service.conversations.create(project_id=project_id)
-        grant = self._service.grants.issue(
-            conversation_id=conversation.id, purpose="composer-attachment", kind="folder",
-            path=source["canonical_path"], launch_session=self._service.launch_session,
-        )
-        return {"conversation": asdict(conversation), "attachment": {
-            "grant_id": grant.grant_id, "kind": grant.kind, "display_name": grant.display_name}}
+        return {"conversation": asdict(conversation)}
 
     def close(self) -> None:
         with self._lock:

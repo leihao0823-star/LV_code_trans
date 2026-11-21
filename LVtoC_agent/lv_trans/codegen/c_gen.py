@@ -1030,6 +1030,11 @@ class CGenerator(BaseGenerator):
                     return emitted
                 # 无C等价物的表达式保持可见，不生成必然编译失败的语句
                 return [f"{pad}/* UNLOWERED: {target} = {raw_value} */"]
+            output = re.fullmatch(r"(ctl_\w+)\.t", target)
+            if output:
+                parameter = self._match_out_param(output.group(1))
+                if parameter:
+                    return [f"{pad}*{parameter} = {value};"]
             if target == value and target in declared:
                 # ctl 映射后退化为自赋值（x = x）：无意义，跳过
                 return []

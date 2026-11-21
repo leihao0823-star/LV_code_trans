@@ -22,6 +22,7 @@ class SavedGraphSession(ResourceOwner):
         if max_cache_bytes <= 0 or max_nodes <= 0:
             raise ValueError("Positive cache and closure limits required")
         self.provider = provider
+        self.select_library = None
         self.workspace = provider.workspace
         self.max_cache_bytes = max_cache_bytes
         self.max_nodes = max_nodes
@@ -154,9 +155,37 @@ class SavedGraphSession(ResourceOwner):
             self._cache[key] = (deepcopy(result), size)
             self._cache_bytes += size
 
-    def walk(self, roots, *, authorize=lambda p: p, on_read=None):
+    def walk(self, roots, *, authorize=lambda p: p, on_read=None, on_node=None):
         """Return artifacts and a schema-v2 tree; never guess a callee by name."""
         roots = [Path(p).resolve() for p in roots]
+        result = self._walk(roots, authorize, on_read, on_node)
+        if self.select_library is None or self.cancelled:
+            return result
+        missing = [issue for artifact in result[0].values() for issue in artifact.errors
+                   if issue.get("code") in ("VILIB_ROOT_UNCONFIGURED", "VILIB_DEPENDENCY_MISSING")]
+        if not missing:
+            return result
+        select = self.select_library
+        self.select_library = None  # One prompt per request, including cancellation or invalid input.
+        selected = select()
+        if not selected or self.cancelled:
+            return result
+        folder = Path(selected)
+        library = folder if folder.name.casefold() == "vi.lib" else folder / "vi.lib"
+        if not library.is_absolute() or not library.is_dir():
+            for issue in missing:
+                issue["message"] = "所选目录未找到 vi.lib：" + str(library) + "。" + issue.get("message", "")
+            return result
+        library = library.resolve()
+        if self.provider.vilib_root and Path(self.provider.vilib_root) == library:
+            return result
+        self.provider.vilib_root = str(library)
+        if library not in self.provider.allowed_roots:
+            self.provider.allowed_roots += (library,)
+        self.refresh_sources()
+        return self._walk(roots, authorize, on_read, on_node)
+
+    def _walk(self, roots, authorize, on_read, on_node):
         tree = ViLogicTree(str(roots[0]) if roots else "", self.workspace.unit_id)
         pending = deque((p, 0) for p in roots)
         artifacts, names, external = {}, {}, []
@@ -167,7 +196,7 @@ class SavedGraphSession(ResourceOwner):
                 observed = {}
                 if self.parse_workers > 1 and callable(getattr(self.provider, "fork", None)):
                     from .parallel_walk import preload_closure
-                    observed = preload_closure(self, roots, authorize, cache, on_read)
+                    observed = preload_closure(self, roots, authorize, cache, on_read, on_node)
                 read_count = len(observed)
                 while pending:
                     path, depth = pending.popleft()
@@ -196,6 +225,8 @@ class SavedGraphSession(ResourceOwner):
                         else:
                             names[entry] = key
                     artifacts[key] = artifact
+                    if on_node is not None and key not in observed:
+                        on_node(path, artifact.ok, read_count)
                     node = ViCallNode(str(path), path.name, depth=depth)
                     node.extraction_diagnostics = artifact.errors
                     node.status = "succeeded" if artifact.ok else "failed"

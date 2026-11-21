@@ -36,6 +36,15 @@ def _state(value: Any) -> str:
     return str(value or "not_verified").strip().lower()
 
 
+def review_state(value: Any) -> str:
+    if isinstance(value, Mapping):
+        if value.get("blocked") is True:
+            return "failed"
+        if value.get("degraded") is True:
+            return "degraded"
+    return _state(value)
+
+
 @dataclass(frozen=True)
 class ArtifactProof:
     target: str
@@ -66,7 +75,7 @@ class ArtifactProof:
                 except (OSError, TypeError, ValueError):
                     failures.append("artifact_%s_missing" % role)
         for stage in ("contract", "code_review", "syntax", "lowering", "compile", "runtime", "behavior"):
-            state = _state(data.get(stage))
+            state = review_state(data.get(stage)) if stage == "code_review" else _state(data.get(stage))
             if state in ("failed", "error", "invalid", "failure"):
                 failures.append(stage + "_failed")
         if _state(data.get("lowering")) in ("degraded", "partial", "unsupported"):

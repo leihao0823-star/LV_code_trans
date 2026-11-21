@@ -738,6 +738,8 @@ def test_agent_stream_stops_new_com_calls_after_between_call_auth_dialog():
         "完整解析这个 VI 的代码逻辑",
         "解析 VI 及子 VI，梳理完整代码逻辑",
         "provide a complete analysis of the VI logic",
+        "按依赖顺序分析这个 VI，整理 Mapping 和 IP 生成逻辑",
+        "先分析依赖 VI，再整理主 VI 的逻辑",
     ],
 )
 def test_complete_vi_analysis_intent_is_explicit(text):

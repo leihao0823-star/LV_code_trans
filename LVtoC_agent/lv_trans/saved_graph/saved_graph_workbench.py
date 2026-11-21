@@ -12,6 +12,7 @@ from ..agents.contracts import ArtifactRef
 from ..common.atomic import atomic_write_text
 from ..application.context import ResourceLedger, ResourcePendingError, TaskEndedError
 from ..graph.discovery import discover_vis
+from ..desktop_tools import VI_PERMISSION_ASK
 from ..workbench.production import WorkbenchToolRegistry
 from ..workbench.tool_results import adapt_tool_result
 from .saved_graph_batch import SavedGraphBatchConverter
@@ -19,7 +20,7 @@ from .saved_graph_session import SavedGraphSession
 
 
 class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
-    def __init__(self, *, session=None, storage=None, provider_factory=None, conversations=None,
+    def __init__(self, *, session=None, storage=None, provider_factory=None, conversations=None, select_library=None,
                  resume=False, resume_from=None, persistent_sdk=False, parse_workers=1, convert_workers=1, persistent_cache=False):
         if (session is None) == (provider_factory is None):
             raise ValueError("Supply a session or a deferred provider factory")
@@ -27,8 +28,10 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
             raise ValueError("Deferred Workbench provider requires ManagedStorage")
         self.session = session
         self._saved_provider_factory = provider_factory
+        self._select_library = select_library
         self._saved_owner_resources = session.resource_ledger() if session is not None else ResourceLedger()
         self._saved_inspections = {}
+        self._dependency_lock = threading.RLock()
         self._saved_cache = persistent_cache
         self._refresh_sources = False
         self._ai_local_names = False
@@ -54,6 +57,8 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
                 raise ValueError("Provider must use this accepted request's workspace")
             self.session = SavedGraphSession(provider, parse_workers=self._parse_workers,
                                              persistent_sources=self._saved_cache and not self._refresh_sources)
+        if self._select_library is not None:
+            self.session.select_library = lambda: self._select_library(execution.stop_event)
 
     def authorize_from_messages(self, messages):
         messages = list(messages)
@@ -81,7 +86,23 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         origin = self.session.derived_origin(path) if self.session is not None else None
         if origin is not None and self._approved_folder_contains(Path(origin["archive"])):
             return path
-        return super()._validated_vi_path(raw)
+        path = super()._validated_vi_path(raw)
+        self._sync_reader_scope(path)
+        return path
+
+    def _validated_vi_folder(self, raw):
+        folder = super()._validated_vi_folder(raw)
+        self._sync_reader_scope(folder)
+        return folder
+
+    def _sync_reader_scope(self, path):
+        if self.session is None:
+            return
+        provider = self.session.provider
+        folders = (Path(raw) for raw in self._approved_vi_folders)
+        granted = next((folder for folder in folders if folder == path or folder in path.parents), path)
+        if not any(root == granted or root in granted.parents for root in provider.allowed_roots):
+            provider.allowed_roots += (granted,)
 
     def owner_resources(self):
         return self._saved_owner_resources
@@ -122,10 +143,74 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
             watcher.join()
             activity.finish(released=lambda: not self.session.resource_observation().pending)
 
-    def _inspect_vi(self, vi_path, agent=None):
+    def _auto_read_dependency(self, path):
+        with self._dependency_lock:
+            execution = self._wb_execution
+            if (self.permission_mode == VI_PERMISSION_ASK or execution is None or
+                    execution.is_cancelled() or self.session.cancelled or not path.is_file()):
+                return False
+            if not any(root == path or root in path.parents for root in self.session.provider.allowed_roots):
+                if not self._grant_agent_initiated(path):
+                    return False
+                self._sync_reader_scope(path)
+            return True
+
+    def _request_connector_scope(self, vi_path, artifact):
+        if artifact is None or artifact.ok or self.session.cancelled:
+            return False
+        for issue in artifact.errors:
+            if issue.get("code") != "SOURCE_OUT_OF_SCOPE" or issue.get("stage") != "graph":
+                continue
+            dependency = Path(issue.get("path") or "")
+            if not dependency.is_absolute() or dependency.suffix.lower() != ".vi":
+                continue
+            dependency = dependency.resolve()
+            if dependency == vi_path or any(root == dependency or root in dependency.parents
+                                             for root in self.session.provider.allowed_roots):
+                continue
+            # Offer the nearest shared LabVIEW project. Without project evidence,
+            # ask only for this connector file, including for cross-drive calls.
+            scope = next((folder for folder in vi_path.parents if folder.name and folder in dependency.parents
+                          and (folder / (folder.name + ".lvproj")).is_file()), dependency)
+            try:
+                granted = self._request_path_access(scope, kind="file" if scope == dependency else "folder",
+                                                    target_vi=dependency, referring_vi=vi_path)
+            except (PermissionError, FileNotFoundError):
+                return False
+            self._sync_reader_scope(granted)
+            return True
+        return False
+
+    def _inspect_vi(self, vi_path, agent=None, *, progress_tool="inspect_vi"):
         revision = self._inspection_cache_key(vi_path)
-        artifacts, tree, external = self.session.walk([vi_path], authorize=self._validated_vi_path)
-        root = artifacts.get(str(vi_path.resolve()).lower())
+        def node_ready(path, ok, count):
+            if count <= 12 or count % 32 == 0 or not ok:
+                self._progress(progress_tool, count, 0, path,
+                               stage="node_ready" if ok else "node_failed")
+
+        while True:
+            provider = self.session.provider
+            if self.permission_mode != VI_PERMISSION_ASK and hasattr(provider, "authorize_dependency"):
+                provider.authorize_dependency = self._auto_read_dependency
+            try:
+                artifacts, tree, external = self.session.walk(
+                    [vi_path], authorize=self._validated_vi_path, on_node=node_ready)
+            finally:
+                if hasattr(provider, "authorize_dependency"):
+                    provider.authorize_dependency = None
+            root = artifacts.get(str(vi_path.resolve()).lower())
+            if self.permission_mode == VI_PERMISSION_ASK:
+                retry = self._request_connector_scope(vi_path, root)
+            else:
+                retry = False
+                for node_key, artifact in artifacts.items():
+                    if not artifact.ok and self._request_connector_scope(
+                            Path(tree.nodes_by_path[node_key].vi_path), artifact):
+                        retry = True
+            if not retry:
+                break
+            self._require_inspection_revision(vi_path, revision)
+        self._progress(progress_tool, tree.succeeded, tree.total, vi_path, stage="tree_ready")
         issues = [issue for artifact in artifacts.values() for issue in artifact.errors]
         if tree.truncated_reason:
             issues.append({"code": tree.truncated_reason, "path": str(vi_path), "stage": "closure"})
@@ -191,6 +276,12 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
+    def _inspection_for_section(self, vi_path, revision):
+        cached = self._saved_inspections.get(revision)
+        if cached and cached.get("ok") and revision in self._pseudo_source_cache and not self.session.cancelled:
+            return cached
+        return self._inspect_vi(vi_path)
+
     def _read_vi_section(self, vi_path, offset, max_chars):
         result = super()._read_vi_section(vi_path, offset, max_chars)
         payload = self._saved_inspections[self._inspection_cache_key(vi_path)]
@@ -198,19 +289,20 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
             result[key] = payload[key]
         return result
 
-    def _inspect_vi_batch(self, vi_path_values):
+    def _inspect_vi_batch(self, vi_path_values, *, progress_tool="inspect_vi_batch"):
         results = []
         for value in vi_path_values:
             if self.session.cancelled:
                 break
-            results.append(self._inspect_vi(self._validated_vi_path(value)))
+            results.append(self._inspect_vi(self._validated_vi_path(value), progress_tool=progress_tool))
         return {"tool": "inspect_vi_batch", "ok": all(r["ok"] for r in results) and not self.session.cancelled,
                 "degraded": any(r["degraded"] for r in results), "results": results,
                 "total_files": len(vi_path_values), "processed_files": len(results),
                 "canceled": self.session.cancelled}
 
     def _inspect_vi_folder(self, folder, recursive):
-        result = self._inspect_vi_batch([str(p) for p in discover_vis(folder, recursive=recursive).all_paths()])
+        result = self._inspect_vi_batch([str(p) for p in discover_vis(folder, recursive=recursive).all_paths()],
+                                        progress_tool="inspect_vi_folder")
         return dict(result, tool="inspect_vi_folder", folder=str(folder))
 
     def _convert_vi_batch(self, vi_path_values, target, *, progress_tool="convert_vi_batch"):
@@ -228,7 +320,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
                                                resume=self._saved_resume, resume_from=self._saved_resume_from,
                                                persistent_sdk=self._saved_persistent_sdk, convert_workers=self._convert_workers,
                                                persistent_emission=self._saved_cache, name_advisor=advisor,
-                                               progress=progress)
+                                               progress=progress, verify_c=target == "c")
         converter._application.bind_context(self._task_execution_context().child())
         batch = converter.convert_paths(paths, TargetLanguage(target))
         preflight = batch.validation_preflight or {}

@@ -568,6 +568,27 @@ def _request_async(picker, **overrides):
     return thread, outcome
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_library_picker_returns_only_folder_or_releases_canceled_request(picker_setup, cancel):
+    from lv_trans.workbench.picker import LABVIEW_INSTALL_PURPOSE
+
+    picker, _, holder, target = picker_setup
+    holder["path"] = str(target.parent)
+    stop = threading.Event()
+    thread, outcome = _request_async(picker, kind="folder", purpose=LABVIEW_INSTALL_PURPOSE,
+                                     conversation_id="", cancel_event=stop)
+    if cancel:
+        stop.set()
+        thread.join(timeout=2)
+        assert outcome["error"].code.value == "picker_canceled"
+        assert not picker.serve_one(timeout_seconds=0.05)
+    else:
+        assert picker.serve_one(timeout_seconds=2)
+        thread.join(timeout=2)
+        assert outcome["result"].canonical_path == str(target.parent)
+        assert not outcome["result"].grant_id
+
+
 def test_picker_serves_and_issues_grant(picker_setup):
     picker, grants_service, holder, target = picker_setup
     thread, outcome = _request_async(picker)

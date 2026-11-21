@@ -112,16 +112,22 @@ static inline sg_value *sg_numeric_unary(sg_ctx *c, const char *op, sg_value *va
             result->items[i] = sg_numeric_unary(c, op, value->items[i], encoding);
         return result;
     }
-    if (!strcmp(op, "square") && (!strncmp(encoding, "NumInt", 6) || !strncmp(encoding, "NumUInt", 7))) {
+    if ((!strcmp(op, "square") || !strcmp(op, "abs")) &&
+        (!strncmp(encoding, "NumInt", 6) || !strncmp(encoding, "NumUInt", 7))) {
         int sign = !strncmp(encoding, "NumInt", 6);
         int width = atoi(encoding + (sign ? 6 : 7));
         uint64_t bits = (uint64_t)sg_i(value);
-        return sg_narrow(c, sg_int(c, (int64_t)(bits * bits)), width, sign);
+        uint64_t magnitude = sign && sg_i(value) < 0 ? 0 - bits : bits;
+        return sg_narrow(c, sg_int(c, (int64_t)(!strcmp(op, "square") ? bits * bits : magnitude)), width, sign);
     }
     number = sg_d(value);
     if (!strcmp(op, "square")) number *= number;
     else if (!strcmp(op, "sqrt")) number = sqrt(number);
-    else number = number == 0.0 ? copysign(INFINITY, number) : 1.0 / number;
+    else if (!strcmp(op, "ceil")) number = ceil(number);
+    else if (!strcmp(op, "abs")) number = fabs(number);
+    else if (!strcmp(op, "log2")) number = log2(number);
+    else if (!strcmp(op, "reciprocal")) number = number == 0.0 ? copysign(INFINITY, number) : 1.0 / number;
+    else if (strcmp(op, "to_double")) return sg_fail(c, SG_UNSUPPORTED, "unknown unary operation");
     if (!strcmp(encoding, "NumFloat32")) number = (float)number;
     return sg_real(c, number);
 }
@@ -166,12 +172,17 @@ static inline sg_value *sg_elementwise(sg_ctx *c, sg_value *a, sg_value *b, cons
         size_t count = aa && ba ? (a->length < b->length ? a->length : b->length) : aa ? a->length : b->length;
         sg_value *result = sg_seq(c, SG_ARRAY, count, NULL, NULL);
         if (c->status) return NULL;
-        for (size_t i = 0; i < count; ++i) {
+        for (size_t i = 0; i < count && sg_tick(c); ++i) {
             result->items[i] = sg_elementwise(c, aa ? a->items[i] : a, ba ? b->items[i] : b, operation);
         }
         return result;
     }
     if (!strcmp(operation, "eq")) return sg_bool(c, sg_equal(a, b));
+    if (!strcmp(operation, "quotient_i32") || !strcmp(operation, "remainder_i32")) {
+        int quotient = !strcmp(operation, "quotient_i32");
+        if (!sg_i(b)) return quotient ? sg_int(c, 0) : a;
+        return sg_narrow(c, sg_binary(c, quotient ? "//" : "%", a, b), 32, 1);
+    }
     if (!strcmp(operation, "float_divide")) {
         double x = sg_d(a), y = sg_d(b);
         return sg_real(c, y == 0 ? (x == 0 ? NAN : copysign(INFINITY, signbit(x) != signbit(y) ? -1.0 : 1.0)) : x / y);
@@ -180,6 +191,10 @@ static inline sg_value *sg_elementwise(sg_ctx *c, sg_value *a, sg_value *b, cons
 }
 static inline sg_value *sg_method(sg_ctx *c,sg_value *v,const char *name,size_t n,const sg_arg *args) {
     sg_value *a=n?args[0].value:NULL,*b=n>1?args[1].value:NULL,*r;size_t i,j;int64_t width;
+    if(!strcmp(name,"index") && v && v->kind==SG_ARRAY && n==1) {
+        for(i=0;i<v->length && sg_tick(c);i++) if(sg_equal(v->items[i],a)) return sg_int(c,(int64_t)i);
+        return sg_fail(c,SG_BOUNDS,"array index value absent");
+    }
     if(!strcmp(name,"append")||!strcmp(name,"extend")) {
         sg_value *tail=!strcmp(name,"append")?sg_seq(c,SG_ARRAY,1,&a,NULL):a;
         r=sg_concat(c,v,tail);if(r&&!c->status){v->length=r->length;v->items=r->items;}return NULL;
@@ -230,10 +245,84 @@ static inline sg_value *sg_match_pattern(sg_ctx *c,sg_value *text,sg_value *patt
             out[0]=sg_string(c,text->text,at);out[1]=sg_string(c,text->text+at,end-at);out[2]=sg_string(c,text->text+end,text->length-end);out[3]=sg_int(c,(int64_t)end);return sg_seq(c,SG_CLUSTER,4,out,NULL);}if(anchored)break;}
     out[0]=text;out[1]=sg_string(c,"",0);out[2]=sg_string(c,"",0);out[3]=sg_int(c,-1);return sg_seq(c,SG_CLUSTER,4,out,NULL);
 }
+static inline sg_value *sg_empty_analysis(sg_ctx *c, int code) {
+    return sg_pair(c, sg_seq(c, SG_ARRAY, 0, NULL, NULL), sg_int(c, code));
+}
+
+static inline sg_value *sg_ramp_pattern(sg_ctx *c, int64_t count, double start, double end,
+                                        int exclude_end, int64_t mode) {
+    if (count <= (exclude_end ? 0 : 1)) return sg_empty_analysis(c, exclude_end ? -20005 : -20006);
+    if (mode != 0 && mode != 1) return sg_empty_analysis(c, -20061);
+    if (mode == 1 && (start <= 0 || end <= 0)) return sg_empty_analysis(c, -20140);
+    double first = mode == 1 ? log10(start) : start;
+    double step = ((mode == 1 ? log10(end) : end) - first) / (count - !exclude_end);
+    sg_value *result = sg_seq(c, SG_ARRAY, (size_t)count, NULL, NULL);
+    if (c->status) return NULL;
+    for (size_t i = 0; i < result->length && sg_tick(c); i++) {
+        double value = mode == 1 ? (i ? pow(10.0, first + i * step) : start) : start + i * step;
+        result->items[i] = sg_real(c, !exclude_end && i + 1 == result->length ? end : value);
+    }
+    return sg_pair(c, result, sg_int(c, 0));
+}
+
+/* Direct SpecialMatrix_head modes of Create Special Real Matrix.vi. Its other
+   saved cases call separate VIs; an unqualified direct mode remains explicit. */
+static inline sg_value *sg_special_matrix(sg_ctx *c, int64_t mode, int64_t n, sg_value *x, sg_value *y) {
+    if (!x || x->kind != SG_ARRAY || !y || y->kind != SG_ARRAY)
+        return sg_fail(c, SG_TYPE, "special matrix vectors");
+    if (mode < 0 || mode > 11) return sg_empty_analysis(c, -20061);
+    if (mode > 4) return sg_fail(c, SG_UNSUPPORTED, "direct special matrix mode");
+    if ((mode == 0 && n <= 0) || (mode >= 1 && mode <= 3 && !x->length) || (mode == 2 && !y->length))
+        return sg_empty_analysis(c, -20003);
+    if (mode == 4 && x->length < 2) return sg_empty_analysis(c, -20006);
+    size_t rows = mode == 0 ? (size_t)n : x->length - (mode == 4);
+    size_t columns = mode == 2 ? y->length : rows;
+    sg_value *matrix = sg_seq(c, SG_ARRAY, rows, NULL, NULL);
+    if (c->status) return NULL;
+    for (size_t i = 0; i < rows && sg_tick(c); i++) {
+        sg_value *row = sg_seq(c, SG_ARRAY, columns, NULL, NULL);
+        if (c->status) return NULL;
+        matrix->items[i] = row;
+        for (size_t j = 0; j < columns && sg_tick(c); j++) {
+            double value;
+            switch (mode) {
+            case 0: value = i == j; break;
+            case 1: value = i == j ? sg_d(x->items[i]) : 0.0; break;
+            case 2: value = i >= j ? sg_d(x->items[i - j]) : sg_d(y->items[j - i]); break;
+            case 3: value = pow(sg_d(x->items[i]), (double)(columns - 1 - j)); break;
+            default: value = i == 0 ? -sg_d(x->items[j + 1]) / sg_d(x->items[0]) : i == j + 1; break;
+            }
+            row->items[j] = sg_real(c, value);
+        }
+    }
+    return sg_pair(c, matrix, sg_int(c, 0));
+}
+
 static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_arg *args) {
     sg_value *a=n?args[0].value:NULL,*b=n>1?args[1].value:NULL,*d=n>2?args[2].value:NULL,*e=n>3?args[3].value:NULL,*r;
     size_t i,j;int64_t k,offset;const char *fn=name;
     if(!strncmp(fn,"_front.",7))fn+=7;else if(!strncmp(fn,"_num.",5))fn+=5;else if(!strncmp(fn,"_lv.",4))fn+=4;
+    if(!strcmp(fn,"_analysis.special_matrix") && n==4) return sg_special_matrix(c,sg_i(a),sg_i(b),d,e);
+    if(!strcmp(fn,"_analysis.ramp_pattern") && n==5) return sg_ramp_pattern(c,sg_i(a),sg_d(b),sg_d(d),sg_truth(e),sg_i(args[4].value));
+    if(!strcmp(fn,"transpose_matrix")) return sg_transpose_matrix(c,a);
+    if(!strcmp(fn,"quotient_i32") || !strcmp(fn,"remainder_i32")) return sg_elementwise(c,a,b,fn);
+    if(!strcmp(fn,"insert_columns")) return sg_insert_columns(c,a,sg_i(b),d,e ? e : sg_int(c,0));
+    if(!strcmp(fn,"array_subset_nd")) return sg_subset_axes(c,a,b,0);
+    if(!strcmp(fn,"array_size")) return sg_array_sizes(c,a,sg_i(b));
+    if(!strcmp(fn,"replace_array_subset")) {
+        int64_t rank=sg_i(e);
+        if(!sg_sequence(d) || !d->length || rank<0 || (uint64_t)rank>d->length)
+            return sg_fail(c, SG_TYPE, "array replacement dimensions");
+        r=sg_copy(c,a);
+        sg_replace_axes(c,r,b,d,0,d->length-(size_t)rank);
+        return r;
+    }
+    if(!strcmp(fn,"sum")) {
+        if(!sg_sequence(a)) return sg_fail(c,SG_TYPE,"sum requires a sequence");
+        r=b ? b : sg_int(c,0);
+        for(i=0;i<a->length && sg_tick(c);i++) r=sg_binary(c,"+",r,a->items[i]);
+        return r;
+    }
     if(!strcmp(fn,"SimpleNamespace")){r=sg_seq(c,SG_CLUSTER,n,NULL,NULL);if(!r||c->status)return NULL;r->names=(const char **)sg_alloc(c,n*sizeof(char *));if(c->status)return NULL;for(i=0;i<n;i++){if(!args[i].name)return sg_fail(c,SG_ARGUMENT,"namespace requires names");r->items[i]=args[i].value;r->names[i]=args[i].name;}return r;}
     if(!strcmp(fn,"match_pattern"))return sg_match_pattern(c,a,b,d);
     if(!strcmp(fn,"unflatten"))return sg_unflatten(c,n,args);

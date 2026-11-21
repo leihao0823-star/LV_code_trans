@@ -106,10 +106,8 @@ export interface PickerResult {
 
 export type WorkspaceProjectDto = components["schemas"]["ProjectResponse"];
 export type ProjectFolderDto = components["schemas"]["ProjectFolderResponse"];
-export interface ProjectConversationDto {
-  conversation: ConversationSummaryDto;
-  attachment: PickerResult;
-}
+export type ProjectConversationDto = components["schemas"]["ProjectConversationResponse"];
+export type ProjectDetailDto = components["schemas"]["ProjectDetailResponse"];
 
 export interface GrantRedeemRequest {
   conversation_id: string;

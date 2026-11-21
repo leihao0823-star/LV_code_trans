@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence
 
+from ..agent.context import ContextBudgetExceeded, ContextEngine, encoded_text_chars, evidence_windows
+from ..agent.report_pages import REPORT_PAGE_GUIDE, saved_graph_pages
 from ..agent.subtask_contracts import (
     MAX_CRITICAL_FACTS, FACT_FIELD_CHARS, _INTERNAL_ID_RE, _FACT_EVIDENCE,
     _FACT_PRIORITY, _sanitize_fact_text, _normalize_critical_facts,
@@ -35,7 +37,6 @@ PAGE_CHARS = 9000
 PAGE_OVERLAP_CHARS = 400
 NOTE_CHARS = 1200
 COMPACT_CHARS = 2000
-FACT_RENDER_CHARS = 5000
 MAX_RAW_FALLBACK_PAGES = 2
 SINGLE_SHOT_CHARS = 24000
 MAX_CONTINUATIONS = 3
@@ -43,7 +44,7 @@ DEFAULT_MAX_VIS = 32
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
 ARTIFACT_SCHEMA_VERSION = 4
-PROMPT_CONTRACT_VERSION = "logic-flow-v4"
+PROMPT_CONTRACT_VERSION = "logic-flow-v5"
 
 _ENV_TIMEOUT = "LV_TRANS_SUBVI_ANALYSIS_TIMEOUT"
 _ENV_MAX_VIS = "LV_TRANS_SUBVI_ANALYSIS_MAX"
@@ -68,6 +69,9 @@ _SUBVI_SYSTEM_PROMPT = (
 _PAGE_NOTE_PROMPT = (
     "以下是该 VI 伪代码的第 {index}/{total} 段（宿主按 {page_chars} 字符窗口顺序切分；"
     "第 2 段起会附带上一段末尾的少量重叠文本，仅用于恢复跨段表达式，不得重复计数）。"
+)
+
+_PAGE_NOTE_RULES = (
     "请写不超过 {limit} 字的【分段事实笔记】：记录会影响顶层输出、外部副作用、持久状态、"
     "分支选择或循环结果的事实，以及对子 VI 的调用。关键数值必须同时记录真实来源和作用；"
     "循环需记录 N/自动索引/停止条件的来源、有效迭代次数和索引；分支、Select 和移位寄存器"
@@ -207,10 +211,9 @@ def _split_fact_ledger(
 
 
 def _render_critical_facts(facts: Sequence[Dict[str, str]]) -> str:
-    """Render complete bounded facts without cutting through one entry."""
+    """Send every stored ledger entry into the budgeted evidence pipeline."""
 
     lines: List[str] = []
-    used = 0
     for fact in facts:
         evidence = "框图数据流" if fact.get("evidence") == "dataflow" else "配置声明"
         line = "- [{evidence}] {statement}；来源：{source}；作用：{effect}".format(
@@ -219,11 +222,7 @@ def _render_critical_facts(facts: Sequence[Dict[str, str]]) -> str:
             source=fact.get("source", "") or "未单独命名",
             effect=fact.get("effect", "") or "见事实描述",
         )
-        addition = len(line) + (1 if lines else 0)
-        if used + addition > FACT_RENDER_CHARS:
-            break
         lines.append(line)
-        used += addition
     return "\n".join(lines)
 
 
@@ -283,12 +282,12 @@ class SubVIAnalysisRunner:
         """Schedule exact dependency layers; a failed sibling never drops the batch."""
 
         by_path = {_path_key(job.vi_path): job for job in jobs}
-        edges = {str(Path(job.vi_path)).lower(): list(job.child_paths) for job in by_path.values()}
+        edges = {str(Path(job.vi_path)).lower(): [str(Path(child)) for child in job.child_paths]
+                 for job in by_path.values()}
         layers = dependency_layers([Path(job.vi_path) for job in by_path.values()], edges)
         fan_in: Dict[str, int] = {}
         for job in by_path.values():
-            for child in job.child_paths:
-                key = _path_key(child)
+            for key in {_path_key(child) for child in job.child_paths}:
                 fan_in[key] = fan_in.get(key, 0) + 1
         priority = sorted(by_path.values(), key=lambda job: (
             0 if job.depth == 0 else 1 if job.depth == 1 else 2,
@@ -301,7 +300,7 @@ class SubVIAnalysisRunner:
             for layer in layers:
                 layer_keys = {_path_key(path) for path in layer}
                 futures = {}
-                for path in layer:
+                for path in sorted(layer, key=lambda path: (-fan_in.get(_path_key(path), 0), _path_key(path))):
                     key = _path_key(path)
                     job = by_path[key]
                     if job.child_paths:
@@ -427,11 +426,11 @@ class SubVIAnalysisRunner:
                 pages,
                 reasons,
             ) = self._analyze(job, stop_event, deadline)
-        except _Interrupted as interrupted:
+        except (ContextBudgetExceeded, _Interrupted) as interrupted:
             return SubVIAnalysisOutcome(
                 job=job,
-                status=interrupted.status,
-                error=interrupted.message,
+                status=getattr(interrupted, "status", "failed"),
+                error=str(interrupted),
                 total_chars=total,
                 pages=_page_count(total),
                 elapsed_seconds=round(time.monotonic() - started, 3),
@@ -594,7 +593,13 @@ class SubVIAnalysisRunner:
 
         pseudo = job.pseudo_code
         total = len(pseudo)
-        single_shot = total <= SINGLE_SHOT_CHARS
+        short_header = _SINGLE_SHOT_PROMPT_HEADER.format(total_chars=total)
+        short_rules = short_header + _GROUNDED_SYNTHESIS_RULES + "\n\n```python\n\n```\n\n" + _SYNTHESIS_PROMPT_TAIL
+        short_room = self._evidence_room("synthesis", short_rules)
+        has_context = bool(job.child_summaries or job.outline or job.subvi_info)
+        single_shot = total <= SINGLE_SHOT_CHARS and encoded_text_chars(pseudo) <= (
+            short_room // 2 if has_context else short_room
+        )
         messages: List[Dict[str, object]] = [
             {"role": "system", "content": _SUBVI_SYSTEM_PROMPT}
         ]
@@ -603,8 +608,18 @@ class SubVIAnalysisRunner:
         raw_fallback_pages: List[tuple[int, str]] = []
         fact_capture_complete = True
 
+        structured = False
         if not single_shot:
-            pages = [pseudo[i:i + PAGE_CHARS] for i in range(0, total, PAGE_CHARS)]
+            # Budget the widest possible page label, overlap and note correction.
+            envelope = (_PAGE_NOTE_PROMPT + _PAGE_NOTE_RULES).format(index=total, total=total, page_chars=PAGE_CHARS,
+                                                limit=NOTE_CHARS) + "\n\n```python\n\n```"
+            envelope += "\n# 上一段末尾重叠（仅作上下文）\n\n# 本段新内容\n"
+            room = self._evidence_room("analysis", envelope + "\n" + _NOTE_CORRECTION_PROMPT.format(limit=NOTE_CHARS))
+            overlap_chars = min(PAGE_OVERLAP_CHARS, room // 24)
+            pages = saved_graph_pages(pseudo, room - encoded_text_chars(REPORT_PAGE_GUIDE))
+            structured = pages is not None
+            if not structured:
+                pages = list(evidence_windows(pseudo, room - 6 * overlap_chars, PAGE_CHARS))
             for index, page in enumerate(pages, start=1):
                 self._check(stop_event, deadline)
                 self._emit(
@@ -618,8 +633,8 @@ class SubVIAnalysisRunner:
                     },
                 )
                 overlap = ""
-                if index > 1:
-                    overlap = pages[index - 2][-PAGE_OVERLAP_CHARS:]
+                if index > 1 and overlap_chars and not structured:
+                    overlap = pages[index - 2][-overlap_chars:]
                 page_body = page
                 if overlap:
                     page_body = (
@@ -628,9 +643,11 @@ class SubVIAnalysisRunner:
                         + "\n# 本段新内容\n"
                         + page
                     )
+                page_header = ("第 {index}/{total} 个结构页。\n" + REPORT_PAGE_GUIDE
+                               if structured else _PAGE_NOTE_PROMPT)
                 page_message: Dict[str, object] = {
                     "role": "user",
-                    "content": _PAGE_NOTE_PROMPT.format(
+                    "content": (page_header + _PAGE_NOTE_RULES).format(
                         index=index,
                         total=len(pages),
                         page_chars=PAGE_CHARS,
@@ -640,8 +657,7 @@ class SubVIAnalysisRunner:
                     + page_body
                     + "\n```",
                 }
-                messages.append(page_message)
-                note = self._note_round(messages, stop_event, deadline)
+                note = self._note_round([messages[0], page_message], stop_event, deadline)
                 if note is None:
                     reasons.append(
                         "存在无效分段事实笔记；已尝试把该段原文交给事实综合"
@@ -655,11 +671,6 @@ class SubVIAnalysisRunner:
                             "无效分段超过原文回退上限，部分关键事实可能缺失"
                         )
                 notes.append(note)
-                messages.append({"role": "assistant", "content": note or "（空笔记）"})
-                page_message["content"] = "〔第 {}/{} 段已读取并记笔记〕".format(
-                    index,
-                    len(pages),
-                )
         else:
             pages = [pseudo]
 
@@ -669,6 +680,8 @@ class SubVIAnalysisRunner:
             messages,
             len(pages),
             single_shot,
+            structured,
+            notes,
             raw_fallback_pages,
             stop_event,
             deadline,
@@ -709,14 +722,9 @@ class SubVIAnalysisRunner:
         content = str(assistant.get("content") or "")
         if self._valid_note(assistant, content):
             return content.strip()
-        messages.append({"role": "assistant", "content": content or "（空）"})
-        messages.append(
-            {
-                "role": "user",
-                "content": _NOTE_CORRECTION_PROMPT.format(limit=NOTE_CHARS),
-            }
-        )
-        corrected = self._ask_with_retry(messages, stop_event, deadline)
+        retry = dict(messages[-1])
+        retry["content"] = str(retry["content"]) + "\n" + _NOTE_CORRECTION_PROMPT.format(limit=NOTE_CHARS)
+        corrected = self._ask_with_retry([messages[0], retry], stop_event, deadline)
         corrected_content = str(corrected.get("content") or "")
         if self._valid_note(corrected, corrected_content):
             return corrected_content.strip()
@@ -735,28 +743,28 @@ class SubVIAnalysisRunner:
         messages: List[Dict[str, object]],
         pages: int,
         single_shot: bool,
+        structured: bool,
+        notes: Sequence[str],
         raw_fallback_pages: Sequence[tuple[int, str]],
         stop_event: Any,
         deadline: float,
     ) -> str:
-        context = self._job_context(job)
+        records = list(self._job_evidence(job))
         if single_shot:
             header = _SINGLE_SHOT_PROMPT_HEADER.format(total_chars=len(job.pseudo_code))
-            body = header + _GROUNDED_SYNTHESIS_RULES + context
-            body += "\n\n```python\n" + job.pseudo_code + "\n```"
+            source = "\n\n```python\n" + job.pseudo_code + "\n```"
         else:
-            header = _SYNTHESIS_PROMPT_HEADER.format(pages=pages)
-            body = header + _GROUNDED_SYNTHESIS_RULES + context
-            if raw_fallback_pages:
-                body += "\n\n以下分段的事实笔记无效，附原文作为有界回退证据："
-                for page_index, page_text in raw_fallback_pages:
-                    body += (
-                        "\n\n【第 {} 段回退原文】\n```python\n{}\n```".format(
-                            page_index,
-                            page_text,
-                        )
-                    )
-        body += "\n\n" + _SYNTHESIS_PROMPT_TAIL
+            header = ("保存图全部结构已分成 {} 页。综合各页笔记，关联定义编号与主 VI 的调用。\n".format(pages)
+                      if structured else _SYNTHESIS_PROMPT_HEADER.format(pages=pages))
+            source = ""
+            records.extend(("〔第 {}/{} 段已读取并记笔记〕".format(i, pages), note)
+                           for i, note in enumerate(notes, 1) if note)
+            records.extend(("【第 {} 段回退原文】".format(i), page) for i, page in raw_fallback_pages)
+        prefix = header + _GROUNDED_SYNTHESIS_RULES
+        suffix = source + "\n\n" + _SYNTHESIS_PROMPT_TAIL
+        room = self._evidence_room("synthesis", prefix + suffix)
+        evidence = self._reduce_evidence(records, room, job, stop_event, deadline)
+        body = prefix + evidence + suffix
         messages.append({"role": "user", "content": body})
         self._set_client_phase('synthesis')
         return self._ask_with_continuation(messages, stop_event, deadline)
@@ -798,27 +806,84 @@ class SubVIAnalysisRunner:
             raise _PolishFailure("缺少有效正文或精简摘要")
         return final_summary, compact, compact_truncated
 
+    def _evidence_room(self, phase: str, instruction: str) -> int:
+        self._set_client_phase(phase)
+        client = getattr(self._thread_client, "value", None) or self.client
+        messages = [{"role": "system", "content": _SUBVI_SYSTEM_PROMPT},
+                    {"role": "user", "content": instruction}]
+        profile_cap = getattr(getattr(client, "profile", None), "max_input_chars", None)
+        if getattr(client, "compiled_prompt", None) is None:
+            return max(0, (profile_cap or 48000) - 6000 - encoded_text_chars(instruction)
+                       - encoded_text_chars(_SUBVI_SYSTEM_PROMPT) - 128)
+        try:
+            return ContextEngine().prepare(messages, [], client.compiled_prompt, client.run_configuration,
+                                           model_input_cap_chars=profile_cap).available_for_tool_results
+        except ContextBudgetExceeded as exc:
+            raise _Interrupted("failed", "当前输入预算无法容纳 VI 分析规则及输出预留") from exc
+
     @staticmethod
-    def _job_context(job: SubVIAnalysisJob) -> str:
-        context = ""
-        if job.child_summaries:
-            lines = []
-            for child in job.child_summaries:
-                if child.status in {"succeeded", "degraded"} and child.compact_summary.strip():
-                    lines.append("- {}：{}".format(child.vi_name, child.compact_summary.strip()))
-                    rendered_facts = _render_critical_facts(child.critical_facts)
-                    if rendered_facts:
-                        lines.append("  关键事实：\n" + rendered_facts)
-                    if not child.fact_capture_complete:
-                        lines.append("  关键事实捕获不完整，不得补全或推断缺失内容。")
-                else:
-                    lines.append("- {}：未完成独立分析，仅确认调用依赖".format(child.vi_name))
-            context += "\n\n直接子 VI 精简逻辑与关键事实：\n" + "\n".join(lines)
+    def _job_evidence(job: SubVIAnalysisJob):
+        for child in job.child_summaries:
+            label = "直接子 VI 精简逻辑与关键事实：{}（{}）".format(child.vi_name, child.vi_path)
+            if child.status in {"succeeded", "degraded"} and child.compact_summary.strip():
+                detail = child.compact_summary.strip()
+                facts = _render_critical_facts(child.critical_facts)
+                if facts:
+                    detail += "\n关键事实：\n" + facts
+                if not child.fact_capture_complete:
+                    detail += "\n关键事实捕获不完整，不得补全或推断缺失内容。"
+                if child.status == "degraded":
+                    detail += "\n该子 VI 的分析已降级。"
+            else:
+                detail = "未完成独立分析，仅确认调用依赖"
+            yield label, detail
         if job.outline:
-            context += "\n\n伪代码语义大纲：\n" + "\n".join(job.outline[:40])
+            yield "伪代码语义大纲：", "\n".join(job.outline)
         if job.subvi_info:
-            context += "\n\n顶层端子/接口材料：\n" + job.subvi_info
-        return context
+            yield "顶层端子/接口材料：", job.subvi_info
+
+    def _reduce_evidence(self, records, room, job, stop_event, deadline):
+        """Fold labelled evidence in isolated rounds until the final prompt fits."""
+        instruction = ("请把以下材料压缩成可供父 VI 使用的分段事实笔记，限 {} 字。"
+                       "保留 VI 名或页号、精确数值的来源和作用、分支条件、调用关系、"
+                       "副作用与未核实项。区分声明与框图实证。\n").format(NOTE_CHARS)
+        while records:
+            text = "".join("\n\n" + label + "\n" + detail for label, detail in records)
+            size = encoded_text_chars(text)
+            if size <= room:
+                return text
+            capacity = self._evidence_room("analysis", instruction + "\n" + _NOTE_CORRECTION_PROMPT.format(limit=NOTE_CHARS))
+            groups = []
+            group = []
+            used = 0
+            for label, detail in records:
+                prefix = "\n\n" + label + "\n"
+                prefix_size = encoded_text_chars(prefix)
+                if capacity <= prefix_size:
+                    raise _Interrupted("failed", "模型输入预算无法容纳分片来源标识")
+                for part in evidence_windows(detail, capacity - prefix_size, capacity):
+                    part_size = prefix_size + encoded_text_chars(part)
+                    if group and used + part_size > capacity:
+                        groups.append("".join(group))
+                        group, used = [], 0
+                    group.append(prefix + part)
+                    used += part_size
+            if group:
+                groups.append("".join(group))
+            records = []
+            for i, group_text in enumerate(groups, 1):
+                self._check(stop_event, deadline)
+                self._emit("page", {"vi_path": job.vi_path, "vi_name": job.vi_name,
+                                    "current": i, "total": len(groups), "stage": "compress"})
+                messages = [{"role": "system", "content": _SUBVI_SYSTEM_PROMPT},
+                            {"role": "user", "content": instruction + group_text}]
+                note = self._note_round(messages, stop_event, deadline)
+                if note is None:
+                    raise _Interrupted("failed", "VI 材料分片未形成有效事实笔记（{}/{}）".format(i, len(groups)))
+                records.append(("分组事实笔记 {}/{}".format(i, len(groups)), note))
+            if sum(encoded_text_chars("\n\n" + label + "\n" + note) for label, note in records) >= size:
+                raise _Interrupted("failed", "VI 材料压缩未缩短，无法在预算内完成综合")
+        return ""
 
     def _ask_with_continuation(
         self,
@@ -910,8 +975,13 @@ class SubVIAnalysisRunner:
             if item.vi_path
         }
         summaries: List[ChildAnalysisSummary] = []
+        seen = set()
         for raw_path in job.child_paths:
-            outcome = outcomes.get(_path_key(raw_path))
+            key = _path_key(raw_path)
+            if key in seen:
+                continue
+            seen.add(key)
+            outcome = outcomes.get(key)
             if outcome is not None:
                 summaries.append(
                     ChildAnalysisSummary(

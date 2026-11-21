@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from lv_trans.workbench.picker import PickerRequest
+from lv_trans.workbench.picker import LABVIEW_INSTALL_PURPOSE, PickerRequest
 from lv_trans.workbench.windows_picker import PyWin32PickerBackend, WindowsDialogRunner
 
 
@@ -77,6 +77,18 @@ def test_runner_cancel_and_errors_do_not_close_sta(kind):
             runner(request(kind))
         assert raised.value is backend.dialog_error
         assert [name for name, _ in backend.calls] == ["init", kind, kind]
+    finally:
+        runner.close()
+
+
+def test_library_dialog_explains_which_folder_to_enter():
+    backend = FakeBackend()
+    backend.choose_folder = Mock(return_value=FOLDER)
+    runner = WindowsDialogRunner(backend)
+    try:
+        assert runner(PickerRequest("p1", "folder", LABVIEW_INSTALL_PURPOSE, "", "s1")) == FOLDER
+        title = backend.choose_folder.call_args.args[0]
+        assert "请输入或选择 LabVIEW 安装目录" in title and "vi.lib" in title
     finally:
         runner.close()
 

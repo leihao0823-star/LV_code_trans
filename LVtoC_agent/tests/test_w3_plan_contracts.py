@@ -3880,11 +3880,10 @@ def test_native_rule_material_store_rechecks_input_after_payload_encode(monkeypa
     original_get = application.facts_pool._get
     def get(context, profile, materials, callback, **kwargs):
         encode, decode = kwargs["codec"]
-        calls = []
+        from lv_trans.semantic.rule_frontend import RuleSemanticResult
         def changed_encode(value):
             payload = encode(value)
-            calls.append(True)
-            if len(calls) == 2:
+            if isinstance(value, RuleSemanticResult):
                 internal.vi_name = "changed while freezing output"
             return payload
         kwargs["codec"] = (changed_encode, decode)

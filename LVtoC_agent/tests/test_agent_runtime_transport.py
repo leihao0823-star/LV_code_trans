@@ -333,6 +333,53 @@ def replay(monkeypatch, responses, captured=None):
     monkeypatch.setattr('urllib.request.urlopen', open_response)
 
 
+@pytest.mark.parametrize("count, lines, limit, prior_http", [(6, 1, 5, 0), (12, 1000, 5, 0), (8, 120, 1, 0), (12, 1000, 5, 3)])
+def test_joint_saved_graph_analysis_keeps_a_final_shared_call(monkeypatch, count, lines, limit, prior_http):
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.saved_graph.saved_graph_budget import saved_graph_budget_profile
+
+    jobs = []
+    for i in range(count):
+        path = "D:/Motor{:02d}.vi".format(i)
+        raw = {"representation": "saved-graph-ir-json",
+               "ir": {"vi_path": path, "lines": ["MAPPING_{} = {}".format(i, n) for n in range(lines)]}}
+        jobs.append(SubVIAnalysisJob(vi_path=path, pseudo_code=json.dumps(raw, indent=2), depth=int(i != 0)))
+    jobs[0].child_paths = [job.vi_path for job in jobs[1:]]
+    config = EffectiveRunConfig(agent_fields={"max_agent_rounds": limit}, api_key="test-key")
+    client = AgentRuntime(ModelSettings(api_key="test-key", max_input_chars=24000), run_configuration=config)
+    ledger = TaskLedger("joint-vi", finite_profile=saved_graph_budget_profile())
+    context = ExecutionContext(ledger)
+    for _ in range(prior_http):
+        reservation = ledger.reserve("http_attempt", context.scope)
+        ledger.begin(reservation)
+        ledger.finish(reservation)
+    client.bind_execution_context(context)
+    registry = Registry()
+    registry.permission_mode = "auto"
+    registry._validated_vi_path = lambda path: path if any(j.vi_path == str(path) for j in jobs) else None
+    monkeypatch.setattr(client, "_collect_subvi_analysis_jobs", lambda *args, **kwargs: jobs)
+    sent = []
+    def reply(request, **kwargs):
+        content = json.loads(request.data)["messages"][-1]["content"]
+        sent.append(content)
+        return Response({"role": "assistant", "content": "已综合材料" if "现在回答用户问题" in content else "分组事实"})
+    monkeypatch.setattr("urllib.request.urlopen", reply)
+    output = "".join(client.agent_stream([{"role": "user", "content": "按依赖顺序分析，整理 Mapping 逻辑"}],
+                                         threading.Event(), registry))
+    assert client.termination.reason == TerminationReason.COMPLETED, (output, client.termination)
+    assert "已综合材料" in output and "材料范围" in output
+    assert len(sent) == ledger.observation()["model_call"]
+    assert len(sent) + prior_http == ledger.observation()["http_attempt"] <= 5
+    assert len(sent) <= limit and "现在回答用户问题" in sent[-1]
+    assert len(sent) == 1 if lines == 1 or limit == 1 else len(sent) > 1
+    if lines == 1:
+        assert sent[0].index(jobs[0].vi_path) > sent[0].index(jobs[-1].vi_path)
+    else:
+        assert "逻辑文本或原文，0 个仅提交节选" not in output
+    assert all(any(job.vi_path in content for content in sent) for job in jobs)
+
+
 def test_real_runtime_loop_facade_and_same_key_memory_versions(monkeypatch):
     assert CompatibleChatClient.agent_stream is AgentRuntime.agent_stream
     assert '_run_turns' not in CompatibleChatClient.__dict__
@@ -714,6 +761,26 @@ def batch_report(count=1):
             'succeeded': count, 'failed': 0, 'results': [
                 {'vi_path': 'D:/approved{}.vi'.format(index), 'ok': True,
                  'pseudo_chars': 10, 'pseudo_preview': 'value = 1'} for index in range(count)]}
+
+
+@pytest.mark.parametrize("tool", ["inspect_vi_batch", "inspect_vi_folder"])
+def test_saved_graph_batch_uses_representation_on_each_result(monkeypatch, tool):
+    config = EffectiveRunConfig(agent_fields={"max_agent_rounds": 1}, api_key="test-key")
+    client = AgentRuntime(ModelSettings(api_key="test-key"), run_configuration=config)
+    report = batch_report(7)
+    report["tool"] = tool
+    sources = {}
+    for item in report["results"]:
+        path = item["vi_path"]
+        item["representation"] = "saved-graph-ir-json"
+        sources[path] = json.dumps({"representation": "saved-graph-ir-json", "ir": {"vi_path": path}})
+    client.host = SimpleNamespace(materials=SimpleNamespace(read=lambda p: SimpleNamespace(pseudo=sources[p])),
+                                  analysis_state=SimpleNamespace(begin=lambda paths: None, accepts=sources.__contains__))
+    sent = []
+    replay(monkeypatch, [Response({"role": "assistant", "content": "Combined"})], sent)
+    result = "".join(client._stream_batch_reports([report], "整理调用关系", threading.Event(), None))
+    assert "7 个提交了完整逻辑文本或原文" in result and len(sent) == 1
+    assert all(path in sent[0]["messages"][-1]["content"] for path in sources)
 
 
 def test_batch_transport_keeps_entire_latest_request_including_middle_and_tail(monkeypatch):

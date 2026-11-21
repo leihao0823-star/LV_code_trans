@@ -165,11 +165,25 @@ class GrantRedeemRequest(_Strict):
 class ProjectFolderResponse(_Strict):
     selection_id: str
     display_name: str
+    source_path: str
 
 
 class ProjectCreateRequest(_Strict):
     name: str = Field(min_length=1, max_length=200)
     selection_id: str = Field(min_length=1, max_length=128)
+
+
+class ProjectUpdateRequest(_Strict):
+    name: str = Field(min_length=1, max_length=200)
+    selection_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    expected_revision: int = Field(ge=1)
+
+
+class ProjectDetailResponse(_Strict):
+    id: str
+    name: str
+    source_path: str
+    revision: int
 
 
 class ProjectResponse(_Strict):
@@ -185,7 +199,6 @@ class ProjectListResponse(_Strict):
 
 class ProjectConversationResponse(_Strict):
     conversation: ConversationSummaryResponse
-    attachment: Dict[str, str]
 
 
 # -- runs ---------------------------------------------------------------------------

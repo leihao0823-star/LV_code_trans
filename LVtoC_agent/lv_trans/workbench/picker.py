@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePath
@@ -22,6 +23,7 @@ from .models import new_id
 
 PICKER_KINDS = frozenset({"file", "folder"})
 PROJECT_FOLDER_PURPOSE = "workspace-project-folder"
+LABVIEW_INSTALL_PURPOSE = "labview-install-folder"
 
 
 class PickerKind(str, Enum):
@@ -85,6 +87,7 @@ class NativePickerService:
         conversation_id: str,
         launch_session: str,
         timeout_seconds: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> PickerResult:
         if kind not in PICKER_KINDS:
             raise WorkbenchError(
@@ -92,10 +95,10 @@ class NativePickerService:
                 "picker kind 必须是 file/folder",
                 details={"kind": str(kind)},
             )
-        project_selection = purpose == PROJECT_FOLDER_PURPOSE
+        folder_selection = purpose in (PROJECT_FOLDER_PURPOSE, LABVIEW_INSTALL_PURPOSE)
         if (launch_session != self._launch_session or
-                (project_selection and (kind != "folder" or conversation_id)) or
-                (not project_selection and not conversation_id)):
+                (folder_selection and (kind != "folder" or conversation_id)) or
+                (not folder_selection and not conversation_id)):
             raise WorkbenchError(
                 WorkbenchErrorCode.invalid_argument, "picker 请求身份不合法"
             )
@@ -114,7 +117,15 @@ class NativePickerService:
                 )
             self._outcomes[request.request_id] = outcome
             self._queue.put(request)
-        if not outcome.event.wait(timeout_seconds):
+        if cancel_event is not None:
+            deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+            while not outcome.event.wait(0.1):
+                if cancel_event.is_set() or (deadline is not None and time.monotonic() >= deadline):
+                    with self._lock:
+                        outcome.abandoned = True
+                        self._outcomes.pop(request.request_id, None)
+                    raise WorkbenchError(WorkbenchErrorCode.picker_canceled, "目录选择已取消或超时")
+        elif not outcome.event.wait(timeout_seconds):
             with self._lock:
                 outcome.abandoned = True
             outcome.event.wait()  # serve/close 必然置位，不长期挂住调用方
@@ -170,8 +181,8 @@ class NativePickerService:
             )
             outcome.event.set()
             return
-        if request.purpose == PROJECT_FOLDER_PURPOSE:
-            # Project selection is metadata, never a conversation grant.
+        if request.purpose in (PROJECT_FOLDER_PURPOSE, LABVIEW_INSTALL_PURPOSE):
+            # These folder selections return metadata, never a conversation grant.
             outcome.result = PickerResult(
                 request_id=request.request_id, grant_id="", kind="folder",
                 display_name=PurePath(check.canonical).name or check.canonical,

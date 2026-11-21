@@ -240,6 +240,21 @@ class WorkbenchLauncher:
             def settings_reader() -> Any:
                 return cell["service"].settings
 
+            def select_library(stop_event):
+                from .picker import LABVIEW_INSTALL_PURPOSE
+                from .errors import WorkbenchError, WorkbenchErrorCode
+                if stop_event.is_set():
+                    return None
+                try:
+                    result = cell["service"].picker.request(
+                        kind="folder", purpose=LABVIEW_INSTALL_PURPOSE, conversation_id="",
+                        launch_session=launch_session, cancel_event=stop_event)
+                except WorkbenchError as error:
+                    if error.code in (WorkbenchErrorCode.picker_canceled, WorkbenchErrorCode.picker_closed):
+                        return None
+                    raise
+                return None if stop_event.is_set() else result.canonical_path
+
             from ..saved_graph.saved_graph_budget import saved_graph_budget_profile
             self.service = (self._service_factory or WorkbenchService.open)(
                 db_path,
@@ -253,6 +268,7 @@ class WorkbenchLauncher:
                     conversations_reader=conversations_reader,
                     output_root=self.data_dir / "artifacts",
                     storage=self.storage,
+                    select_library=select_library,
                 ),
                 scheduler_factory=lambda: self.scheduler,
                 hooks_factory=make_hooks_factory(None),

@@ -46,6 +46,10 @@ class _SavedGraphProvider(ResourceOwner):
         self.allowed_roots = tuple(Path(p).resolve(strict=True) for p in allowed_roots)
         if not self.allowed_roots:
             raise ValueError("Explicit saved-source roots are required")
+        if not vilib_root:
+            libraries = {p for p in self.allowed_roots if p.name.casefold() == "vi.lib" and p.is_dir()}
+            if len(libraries) == 1:
+                vilib_root = libraries.pop()
         self.vilib_root = str(Path(vilib_root).resolve(strict=True)) if vilib_root else None
         self.external_calls = json.loads(json.dumps(external_calls or {}))
         self.timeout_seconds = float(timeout_seconds)

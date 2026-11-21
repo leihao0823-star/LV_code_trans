@@ -101,9 +101,9 @@ def ramp_pattern(samples, start, end, exclude_end, mode):
     elif mode == 1:
         if start <= 0 or end <= 0:
             return [], -20140
-        log_start = math.log(start)
-        log_step = (math.log(end) - log_start) / steps
-        values = [start] + [math.exp(log_start + index * log_step) for index in range(1, samples)]
+        log_start = math.log10(start)
+        log_step = (math.log10(end) - log_start) / steps
+        values = [start] + [10.0 ** (log_start + index * log_step) for index in range(1, samples)]
     else:
         return [], -20061
     if not exclude_end:

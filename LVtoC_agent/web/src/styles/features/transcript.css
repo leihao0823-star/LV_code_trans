@@ -149,6 +149,9 @@
   list-style: none;
 }
 
+.wb-progress-notes li { display: flex; align-items: baseline; gap: var(--space-2); }
+.wb-progress-notes li svg { flex: none; align-self: flex-start; margin-top: 2px; }
+.wb-progress-notes details ol { padding-inline-start: var(--space-3); border-inline-start: 1px solid var(--border-subtle); }
 .wb-progress-notes summary { cursor: pointer; }
 .wb-progress-notes details ol { margin-block-start: var(--space-1); }
 

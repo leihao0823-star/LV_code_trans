@@ -21,13 +21,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from ..agent.intent import extract_vi_folder_paths, extract_vi_paths
 from ..desktop.action_policy import DesktopActionPolicy
 from ..desktop_client import (
     CompatibleChatClient,
     ModelSettings,
 )
 from ..desktop_secrets import protect_secret, unprotect_secret
-from ..desktop_tools import DesktopToolRegistry, _path_key
+from ..desktop_tools import DesktopToolRegistry, VI_PERMISSION_ASK, _path_key
 from .execution import CancelHooks, ToolExecutionContext
 from .authorization import PathValidator
 from .errors import WorkbenchError, WorkbenchErrorCode
@@ -174,6 +175,8 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         self._storage_finished = False
         self._storage_retained = False
         self._storage_output_lock = threading.RLock()
+        self._attached_folders = ()
+        self._message_vi_paths = set()
         if storage is not None and publication_service is not None:
             raise ValueError("Publication storage requires its own authority-bound lifecycle")
         super().__init__(
@@ -215,7 +218,16 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
                     raise OSError("Request output root changed")
             return self.output_root
 
-    def _request_path_access(self, raw: object, *, kind: str) -> Path:
+    def authorize_from_messages(self, messages):
+        messages = list(messages)
+        current = next((row.get("content") for row in reversed(messages) if row.get("role") == "user"), "")
+        body, _, attachments = (current if isinstance(current, str) else "").partition("\n\n本轮选择的附件（路径数据）：")
+        self._message_vi_paths = {_path_key(Path(raw)) for raw in extract_vi_paths(body)}
+        self._attached_folders = tuple(Path(raw).resolve() for raw in extract_vi_folder_paths(attachments)
+                                       if _path_key(Path(raw)) in self._approved_vi_folders)
+        return super().authorize_from_messages(messages)
+
+    def _request_path_access(self, raw: object, *, kind: str, target_vi=None, referring_vi=None) -> Path:
         validator = PathValidator()
         check = validator.check(str(raw or "").strip(), kind=kind)
         if not check.ok:
@@ -227,12 +239,37 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         approver = getattr(execution, "request_approval", None)
         key = "vi_path" if kind == "file" else "folder_path"
         tool = "inspect_vi" if kind == "file" else "inspect_vi_folder"
+        summary = {key: check.canonical, "access": "read", "scope": "本轮运行"}
+        if target_vi is not None:
+            target_check = validator.check(str(target_vi), kind="file")
+            if not target_check.ok or Path(target_check.canonical).suffix.lower() != ".vi":
+                raise FileNotFoundError("目标 VI 不存在或类型不匹配")
+            target_path = Path(target_check.canonical)
+            if target_path != path and (kind == "file" or path not in target_path.parents):
+                raise PermissionError("申请范围与目标 VI 不匹配，请重新选择")
+            if self.permission_mode != VI_PERMISSION_ASK:
+                if execution is None or execution.is_cancelled():
+                    raise PermissionError("请求已取消")
+                if self._grant_agent_initiated(target_path):
+                    return target_path
+            if referring_vi is not None:
+                summary.update({"提示": "解析主 VI 的调用接口需要读取范围外的依赖。是否允许本轮只读访问以下范围？",
+                                "主 VI": str(referring_vi), "所需依赖": target_check.canonical,
+                                "申请范围": check.canonical})
+            else:
+                summary.update({"提示": "正文指定的 VI 位于所选文件夹之外。是否允许本轮只读访问以下范围？",
+                                "所选文件夹": "\n".join(map(str, self._attached_folders)),
+                                "目标 VI": target_check.canonical, "申请范围": check.canonical})
         if (not callable(approver) or execution.is_cancelled()
-                or not approver("path", tool, {key: check.canonical, "access": "read", "scope": "本轮运行"})):
+                or not approver("path", tool, summary)):
             raise PermissionError("用户未批准目标路径访问：{}".format(path))
         current = validator.check(str(raw or "").strip(), kind=kind)
         if execution.is_cancelled() or not current.ok or current.fingerprint != check.fingerprint:
             raise PermissionError("审批后目标路径已变化或请求已取消")
+        if target_vi is not None:
+            verified = validator.check(str(target_vi), kind="file")
+            if not verified.ok or verified.fingerprint != target_check.fingerprint:
+                raise PermissionError("审批期间目标 VI 已变化")
         if kind == "file":
             self._allowed_vi_paths.add(_path_key(path))
             self._approved_vi_paths.add(_path_key(path))
@@ -246,6 +283,21 @@ class WorkbenchToolRegistry(DesktopToolRegistry):
         return path
 
     def _validated_vi_path(self, raw: object) -> Path:
+        path = Path(str(raw)).resolve()
+        key = _path_key(path)
+        if (self._attached_folders and key in self._message_vi_paths and
+                key not in self._approved_vi_paths and not self._approved_folder_contains(path)):
+            # Offer the matching project directory for a relocated project, otherwise the VI's directory.
+            folder = path.parent
+            for parent in path.parents:
+                if parent.name and any(selected.name.casefold() == parent.name.casefold() and
+                                       (selected / path.relative_to(parent)).is_file()
+                                       for selected in self._attached_folders):
+                    folder = parent
+                    break
+            if folder == folder.parent:
+                return self._request_path_access(raw, kind="file", target_vi=raw)
+            self._request_path_access(folder, kind="folder", target_vi=raw)
         try:
             return super()._validated_vi_path(raw)
         except PermissionError:
@@ -408,6 +460,7 @@ def make_registry_factory(
     conversations_reader: Callable[[], Any],
     output_root: Path,
     storage=None,
+    select_library=None,
 ) -> Callable[[], WorkbenchToolRegistry]:
     """registry 工厂；conversations_reader 延迟取用（service 装配晚于工厂）。"""
 
@@ -416,7 +469,7 @@ def make_registry_factory(
         from ..saved_graph.saved_graph_workbench import SavedGraphWorkbenchRegistry
         return SavedGraphWorkbenchRegistry(
             provider_factory=lambda workspace: create_provider(workspace),
-            conversations=conversations_reader(), storage=storage,
+            conversations=conversations_reader(), storage=storage, select_library=select_library,
             resume=True, persistent_sdk=True, parse_workers=4, convert_workers=4, persistent_cache=True)
 
     return factory

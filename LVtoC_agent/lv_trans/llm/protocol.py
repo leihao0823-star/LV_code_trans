@@ -19,6 +19,10 @@ class _RequestCanceled(RuntimeError):
     pass
 
 
+class MissingModelCredential(RuntimeError):
+    """The selected provider requires a credential before opening a connection."""
+
+
 class ProviderRequestError(RuntimeError):
     """Keep provider HTTP failures distinct from local tool/runtime errors."""
 

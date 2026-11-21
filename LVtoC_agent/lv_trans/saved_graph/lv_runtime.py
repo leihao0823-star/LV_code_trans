@@ -105,6 +105,18 @@ def floordiv(a, b):
     return _binop(a, b, _op.floordiv)
 
 
+def quotient_i32(a, b):
+    def divide(x, y):
+        if not y:
+            return 0
+        return -2147483648 if x == -2147483648 and y == -1 else x // y
+    return _binop(a, b, divide)
+
+
+def remainder_i32(a, b):
+    return _binop(a, b, lambda x, y: x % y if y else x)
+
+
 def mod(a, b):
     return _binop(a, b, _op.mod)
 
@@ -365,11 +377,22 @@ def array_subset(arr, index, length):
     """Array Subset (node class ``subset``): the contiguous run of ``length``
     elements starting at ``index``. An UNWIRED length is ``None`` -- LabVIEW then
     returns the rest of the array from ``index`` to the end (not an empty run).
-    Python slicing clips both ends to the array bounds, matching LabVIEW."""
-    i = int(index)
+    Negative indices and lengths are clamped to zero."""
+    i = max(0, int(index))
     if length is None:
         return arr[i:]
-    return arr[i:i + int(length)]
+    return arr[i:i + max(0, int(length))]
+
+
+def array_subset_nd(arr, spans):
+    """Apply the saved (index, length) pair for each dimension."""
+    def select(values, depth):
+        selected = array_subset(values, *spans[depth])
+        if depth + 1 == len(spans):
+            return selected
+        return [select(row, depth + 1) for row in selected]
+
+    return select(arr, 0)
 
 
 def replace_array_subset(arr, new, offsets, new_rank: int):

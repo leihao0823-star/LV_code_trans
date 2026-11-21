@@ -256,7 +256,9 @@ def test_page_preserves_known_save_blocker_and_stops_followup_batch():
         text = "".join(client.agent_stream([{"role": "user", "content": "继续解析"}],
                                            threading.Event(), registry))
     assert "保存提示" in text and child in text and "保留已读主 VI" in text
-    assert registry.executed == [("read_vi_section", {"vi_path": main})]
+    [(name, arguments)] = registry.executed
+    assert name == "read_vi_section" and arguments["vi_path"] == main
+    assert 500 <= arguments["max_chars"] <= 6000
     assert client.termination.reason == TerminationReason.FAILED
 
 
@@ -317,7 +319,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     ):
         chunks = list(
             client.agent_stream(
-                [{"role": "user", "content": "转换为 Python"}],
+                [{"role": "user", "content": r"将 D:\demo.vi 转换为 Python"}],
                 threading.Event(),
                 registry,
                 on_tool=lambda phase, name, value: events.append((phase, name, value)),
@@ -404,6 +406,62 @@ def test_agent_stream_silently_executes_plaintext_section_calls(scenario_executi
             {"vi_path": vi_path, "offset": 45017, "max_chars": 3600},
         ),
     ]
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_parallel_vi_pages_fit_each_provider_request_without_false_coverage(scenario_execution_context, mixed):
+    vi_path = r"D:\demo\Large.vi"
+    page_text = '{"node":"2040 Mapping"}\n' * 500
+    class LargeRegistry(_FakeToolRegistry):
+        def schemas(self):
+            return [{"type": "function", "function": {"name": name}}
+                    for name in ("inspect_vi", "read_vi_section", "inspect_vi_batch")]
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            if name == "inspect_vi_batch":
+                return {"tool": name, "ok": False, "error_codes": ["SAVED_CALLEE_UNAVAILABLE"],
+                        "results": [{"pseudo_code": page_text} for _ in range(12)]}
+            if name == "inspect_vi":
+                return {"tool": name, "ok": True, "vi_path": vi_path, "pseudo_code": page_text}
+            start, length = arguments["offset"], arguments.get("max_chars", 6000)
+            return {"tool": name, "ok": True, "vi_path": vi_path, "offset": start,
+                    "next_offset": start + length, "total_chars": 90000,
+                    "section_text": page_text[:length], "diagnostics": ["warning" * 2500]}
+
+    client = CompatibleChatClient(ModelSettings(api_key="fixture", max_input_chars=32000),
+                                  execution_context=scenario_execution_context(10))
+    registry = LargeRegistry()
+    calls = [{"id": str(n), "type": "function", "function": {"name": "read_vi_section",
+              "arguments": json.dumps({"vi_path": vi_path, "offset": n * 9000, "max_chars": 9000})}}
+             for n in range(5)]
+    if mixed:
+        calls.insert(1, {"id": "batch", "type": "function", "function": {"name": "inspect_vi_batch",
+                        "arguments": json.dumps({"vi_paths": [vi_path]})}})
+    responses = [{"role": "assistant", "content": "", "tool_calls": calls},
+                 {"role": "assistant", "content": "已整理返回的 Mapping 片段"}]
+    observed = []
+    scripted = _fake_stream_turn(responses)
+
+    def provider(work, stop, **kwargs):
+        wire, _ = client._prepare_context(work, kwargs.get("tools") or [])
+        observed.append(wire)
+        return scripted(work, stop, **kwargs)
+
+    with patch.object(client, "_stream_turn", side_effect=provider):
+        reply = "".join(client.agent_stream([{"role": "user", "content": vi_path + " 整理 Mapping"}],
+                                             threading.Event(), registry))
+    assert "Mapping" in reply
+    results = [json.loads(item["content"]) for item in observed[-1] if item.get("role") == "tool"]
+    assert len(results) == len(calls)
+    if mixed:
+        assert results[1]["ok"] is False and results[1]["error_codes"] == ["SAVED_CALLEE_UNAVAILABLE"]
+        assert [item["tool_call_id"] for item in observed[-1] if item.get("role") == "tool"] == [
+            call["id"] for call in calls]
+    returned = [result for result in results if "section_text" in result]
+    assert returned and any(result.get("deferred") for result in results)
+    assert len(returned) == sum(name == "read_vi_section" for name, _ in registry.executed)
+    assert all(result["section_text"] == page_text[:result["next_offset"] - result["offset"]] for result in returned)
+
 
 def test_agent_stream_forces_summary_after_tool_round_budget():
     class BudgetRegistry(_FakeToolRegistry):
@@ -679,7 +737,7 @@ def test_stream_batch_reports_continues_vi_explanation_until_complete(tmp_path):
     assert "剩余代码逻辑" in second_messages[-1]["content"]
 
 def test_stream_batch_reports_inlines_full_pseudo_from_record_file(tmp_path):
-    client = CompatibleChatClient(ModelSettings(api_key="session-only"))
+    client = CompatibleChatClient(ModelSettings(api_key="session-only", max_input_chars=96000))
     record_file = tmp_path / "extract" / "00001_demo.vi.json"
     record_file.parent.mkdir(parents=True)
     pseudo = "HEAD_MARKER 框图开始\n" + "伪代码行；\n" * 9000 + "TAIL_MARKER 框图结束"
@@ -748,6 +806,40 @@ def test_stream_batch_reports_inlines_full_pseudo_from_record_file(tmp_path):
     assert "语义阶段" in prompt
     assert "不得把每条伪代码或每个节点翻译成独立步骤" in prompt
     assert "按顺序的执行流程" not in prompt
+
+def test_batch_reads_escaped_source_through_middle_before_synthesis(tmp_path, monkeypatch):
+    import re
+    from lv_trans.agent.context import ContextEngine
+
+    client = CompatibleChatClient(ModelSettings(api_key="test-key", max_input_chars=20000))
+    pseudo = "HEAD\n" + "\t\n\x01映射" * 3500 + "MIDDLE" + "\\\n" * 4500 + "TAIL"
+    path = tmp_path / "record.json"
+    path.write_text(json.dumps({"pseudo_code": pseudo}), encoding="utf-8")
+    intervals, final = [], []
+    def stream(messages, _stop, **kwargs):
+        prepared = ContextEngine().prepare(messages, [], client.compiled_prompt, client.run_configuration,
+                                           model_input_cap_chars=20000)
+        assert prepared.estimated_chars <= 20000
+        body = messages[-1]["content"]
+        if kwargs.get("emit_content") is False:
+            match = re.search(r"伪代码字符区间 \[(\d+):(\d+)\)\n", body)
+            start, end = map(int, match.groups())
+            assert body[match.end():] == pseudo[start:end]
+            intervals.append((start, end))
+            return {"content": "已读 " + " ".join(tag for tag in ("HEAD", "MIDDLE", "TAIL")
+                                                 if tag in pseudo[start:end])}
+        final.append(body)
+        yield "汇总"
+        return {"content": "汇总"}
+    monkeypatch.setattr(client, "_stream_turn", stream)
+    report = {"tool": "inspect_vi_batch", "ok": True, "results": [
+        {"ok": True, "vi_path": "demo.vi", "pseudo_chars": len(pseudo), "record_file": str(path)}]}
+    result = "".join(client._stream_batch_reports([report], "整理映射", threading.Event(), None))
+    assert "汇总" in result
+    assert len(intervals) > 2 and intervals[0][0] == 0 and intervals[-1][1] == len(pseudo)
+    assert all(end == start for (_, end), (start, _) in zip(intervals, intervals[1:]))
+    assert len(final) == 1 and all(tag in final[0] for tag in ("HEAD", "MIDDLE", "TAIL"))
+
 
 def test_stream_batch_reports_prompt_survives_compaction(tmp_path):
     # 回归“提示词构建 → _chat_payload 前置 system → compact_messages”整条链：

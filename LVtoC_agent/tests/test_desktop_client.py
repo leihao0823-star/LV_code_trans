@@ -904,7 +904,7 @@ def test_agent_stream_executes_native_tool_call_and_returns_final_text():
     ):
         chunks = list(
             client.agent_stream(
-                [{"role": "user", "content": "转换为 Python"}],
+                [{"role": "user", "content": r"将 D:\demo.vi 转换为 Python"}],
                 threading.Event(),
                 registry,
                 on_tool=lambda phase, name, value: events.append((phase, name, value)),

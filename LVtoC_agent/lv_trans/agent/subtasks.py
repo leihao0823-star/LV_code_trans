@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 
 from lv_trans.agent.subtask_contracts import ChildAnalysisSummary, SubVIAnalysisJob
 from lv_trans.agent.host_ports import AgentHostPorts
+from lv_trans.agent.joint_analysis import JointVIAnalysis, needs_joint_analysis
 from lv_trans.agent.contracts import freeze, thaw
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
@@ -442,14 +443,14 @@ class SubtaskCoordinator:
         *,
         complete_analysis_requested: bool,
         execute_turn_tool: Callable[[str, Dict[str, Any]], Dict[str, Any]],
-    ) -> str:
+    ) -> str | JointVIAnalysis:
         """Fan-out：每个 VI（主 VI + 子 VI）一个隔离子 Agent 完整读取并摘要。
 
         主 agent 只消费 fan-in 摘要做总体分析——主上下文不再分页长伪代码
         （分页笔记会被会话压缩丢弃）。门控：auto/full + 完整解析请求 +
         有可分析对象；ask 模式直接返回，维持现有「提示用户」行为。
         失败/取消 VI 不标记已读，留给 nudge 兜底。
-        返回有界 digest（空串表示本阶段未产出）。
+        逐 VI 调用超出共享额度时返回联合分析计划，其他情况返回有界摘要。
         """
 
         from lv_trans.agent.runtime import _core_agent_may_analyze_discovered_subvis as agent_may_analyze_discovered_subvis, TOOL_SYSTEM_INSTRUCTION
@@ -484,6 +485,17 @@ class SubtaskCoordinator:
 
             self._publish_event(AgentEvent('phase', data={'phase': 'analyze_subvi'}))
             tool_registry.analysis_state.begin(tuple(job.vi_path for job in jobs))
+            if needs_joint_analysis(self, jobs):
+                tree = tool_registry.materials.read_tree(tree_file) if tree_file else {}
+                nodes = tree.get("nodes_by_path") or {}
+                statuses = {job.vi_path: "（解析降级）" for job in jobs
+                            if (nodes.get(os.path.normcase(job.vi_path)) or nodes.get(job.vi_path) or {}).get("status") == "degraded"}
+                scope = ""
+                if tree.get("total") is not None:
+                    scope = "调用树发现 {} 个 VI，解析失败 {} 个，跳过 {} 个。{}\n".format(
+                        tree["total"], tree.get("failed", 0), tree.get("skipped", 0),
+                        "调用树已截断。" if tree.get("truncated_reason") else "")
+                return JointVIAnalysis(jobs, statuses, tool_registry.analysis_state.accepts, scope)
             def on_progress(stage: str, payload: Dict[str, Any]) -> None:
                 if stage == "page":
                     self._notify_tool(
@@ -495,6 +507,7 @@ class SubtaskCoordinator:
                             "vi_name": payload.get("vi_name", ""),
                             "current": payload.get("current", 1),
                             "total": payload.get("total", 1),
+                            "stage": payload.get("stage", "note"),
                         },
                     )
 

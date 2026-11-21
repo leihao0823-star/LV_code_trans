@@ -611,6 +611,16 @@ def test_addtwo_offline_no_hard_errors(tmp_path: Path):
     assert not r.errors
     assert r.validation.get("syntax_ok")
 
+def _require_c_reviews(monkeypatch, single):
+    review = single.run_code_quality_gate
+
+    def checked(**kwargs):
+        assert kwargs["target"] == "c"
+        return review(**kwargs)
+
+    monkeypatch.setattr(single, "run_code_quality_gate", checked)
+
+
 @pytest.mark.parametrize("target", [TargetLanguage.PYTHON, TargetLanguage.C])
 def test_single_explicit_target_generates_only_requested_artifact(tmp_path, monkeypatch, target):
     import importlib
@@ -625,9 +635,10 @@ def test_single_explicit_target_generates_only_requested_artifact(tmp_path, monk
         return original(module, subvis, requested, **kwargs)
     monkeypatch.setattr(single, "generate_from_ir", generate)
     if target is TargetLanguage.C:
+        _require_c_reviews(monkeypatch, single)
         def forbidden(*args, **kwargs):
             pytest.fail("C-only must not enter Python generation review or validation")
-        for name in ("run_code_quality_gate", "validate_conversion_result", "validate_python_file",
+        for name in ("validate_conversion_result", "validate_python_file",
                      "exec_python_file", "try_auto_fix", "ai_validate_conversion"):
             monkeypatch.setattr(single, name, forbidden)
     sdk = SDKLibrary()
@@ -647,9 +658,9 @@ def test_single_explicit_target_generates_only_requested_artifact(tmp_path, monk
     assert artifact["compile"] == artifact["runtime"] == "not_run"
     assert artifact["behavior"] == "not_verified"
     assert pipe._application.context.ledger.observation()["stage_attempt"] == (
-        3 if target is TargetLanguage.PYTHON else 2)
+        3 if target is TargetLanguage.PYTHON else 4)
     assert [stage.stage for stage in pipe._application.stage_results] == (
-        ["semantic", "codegen", "review"] if target is TargetLanguage.PYTHON else ["semantic", "codegen"])
+        ["semantic", "codegen", "review"] if target is TargetLanguage.PYTHON else ["semantic", "codegen", "review", "review"])
     key = str(path.resolve()).lower()
     assert sdk.get_subvi_signature(str(path)) is not None
     if target is TargetLanguage.C:
@@ -690,8 +701,8 @@ def test_single_explicit_target_bytes_match_legacy_target_slot(tmp_path, target)
         key = str(path.resolve()).lower()
         assert old_sdk.converted_python[key] == Path(old.source_file).read_text(encoding="utf-8")
         assert key not in new_sdk.converted_functions and key not in new_sdk.converted_python
-        assert legacy._application.context.ledger.observation()["stage_attempt"] == 4
-        assert explicit._application.context.ledger.observation()["stage_attempt"] == 2
+        assert legacy._application.context.ledger.observation()["stage_attempt"] == 6
+        assert explicit._application.context.ledger.observation()["stage_attempt"] == 4
 
 @pytest.mark.parametrize("target", ["c", None, 1, True, ("c",), ["c"]])
 def test_single_explicit_target_rejects_nonnominal_before_work(tmp_path, target):
@@ -819,6 +830,7 @@ def test_single_explicit_c_with_synthetic_enabled_ai_keeps_semantic_not_python_w
     client = AiClient(AiConfig(enabled=True, api_key="synthetic-offline-target-test"))
     calls, generated = [], []
     monkeypatch.setattr(client, "chat_json", lambda *a, **k: calls.append("synthetic_semantic") or {})
+    _require_c_reviews(monkeypatch, single)
     original_prepare, original_generate = single.prepare_vi, single.generate_from_ir
     def prepare(*args, **kwargs):
         assert callable(kwargs["ai_fn"])
@@ -833,7 +845,7 @@ def test_single_explicit_c_with_synthetic_enabled_ai_keeps_semantic_not_python_w
         pytest.fail("C-only cannot enter Python gate, execution or AI result review")
     monkeypatch.setattr(single, "prepare_vi", prepare)
     monkeypatch.setattr(single, "generate_from_ir", generate)
-    for name in ("run_code_quality_gate", "validate_conversion_result", "validate_python_file",
+    for name in ("validate_conversion_result", "validate_python_file",
                  "exec_python_file", "try_auto_fix", "ai_validate_conversion"):
         monkeypatch.setattr(single, name, forbidden)
     pipe = SingleVIPipeline(output_dir=tmp_path / "out", use_ai=True, ai_client=client)
@@ -842,7 +854,7 @@ def test_single_explicit_c_with_synthetic_enabled_ai_keeps_semantic_not_python_w
     assert calls.count("prepare") == 1 and generated == [TargetLanguage.C]
     assert not result.errors and not result.registration_facts["ai_identity"]["llm_codegen"]
     assert pipe._application.model_runtime.effective
-    assert [stage.stage for stage in pipe._application.stage_results] == ["semantic", "codegen"]
-    assert pipe._application.context.ledger.observation()["stage_attempt"] == 2
+    assert [stage.stage for stage in pipe._application.stage_results] == ["semantic", "codegen", "review", "review"]
+    assert pipe._application.context.ledger.observation()["stage_attempt"] == 4
 
 pytestmark = pytest.mark.integration

@@ -616,7 +616,7 @@ class SingleVIPipeline(ConversionApplicationConsumer, ExecutionContextConsumer):
         source = quality_report = lowering = quality_gate = out_path = None
         result.validation["artifacts"] = {}
         from .code_quality_gate import CodeQualityGateConfig
-        delivery_review = replace(CodeQualityGateConfig.from_env(), strict_review=True)
+        delivery_review = CodeQualityGateConfig.from_env(strict_default=True)
         interface_summary = {
             "terminals": [
                 {"name": terminal.name, "direction": terminal.direction.value,

@@ -65,7 +65,7 @@ def _admit(session, provider, artifact):
         return session._failure(artifact.vi_path, "GRAPH_INVALID_REPLY", str(error), "accept")
 
 
-def preload_closure(session, roots, authorize, cache, on_read=None):
+def preload_closure(session, roots, authorize, cache, on_read=None, on_node=None):
     """Observe and authorize paths once before dispatch; coordinator alone admits IR."""
     owners = []
     storage = session.workspace.storage
@@ -92,6 +92,8 @@ def preload_closure(session, roots, authorize, cache, on_read=None):
 
         def accept(path, artifact):
             observed[_key(path)] = artifact
+            if on_node is not None:
+                on_node(path, artifact.ok, len(observed))
             if artifact.ok:
                 pending.extend(Path(p).resolve() for p in artifact.ir["callees"])
             if on_read is not None:
@@ -118,6 +120,7 @@ def preload_closure(session, roots, authorize, cache, on_read=None):
                             accept(path, session.extract(ExtractionRequest(path)))
                             continue
                         owner = available.popleft()
+                        owner.allowed_roots = tuple(dict.fromkeys(owner.allowed_roots + session.provider.allowed_roots))
                         session.worker_requests += 1
                         active[pool.submit(owner.extract, ExtractionRequest(path))] = (path, owner)
                     if not active:

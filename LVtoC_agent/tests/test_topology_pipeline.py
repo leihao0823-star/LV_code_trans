@@ -1466,7 +1466,7 @@ def test_topology_shared_executor_native_scanner_runs_actual_single_once(tmp_pat
     assert [Path(row.members[0].locator).name for row in observed] == expected
     assert all(row.status == "returned" and row.callback_exited for row in observed)
     assert all(row.request_id == converter._application.context.ledger.request_id for row in observed)
-    assert converter._application.context.ledger.observation()["stage_attempt"] == 4 * (4 if target == TargetLanguage.C else 3)
+    assert converter._application.context.ledger.observation()["stage_attempt"] == 4 * (6 if target == TargetLanguage.C else 3)
     assert result.target == target.value and not result.reused and not result.registered_keys
     assert all(not item.registration_facts.get("graph_qualified", False) for item in result.converted)
     # Existing output and progress contracts remain in force for honest degraded results.
@@ -1564,7 +1564,7 @@ def test_real_explicit_c_chain_uses_actual_layout_without_promoting_proof(tmp_pa
             assert path.parent.resolve() == (tmp_path / "generated/c").resolve()
             files[path.name] = path.read_text(encoding="utf-8")
     assert set(files) == {name + suffix for name in ("leaf", "middle", "root") for suffix in (".c", ".h")}
-    assert data.converter._application.context.ledger.observation()["stage_attempt"] == 6
+    assert data.converter._application.context.ledger.observation()["stage_attempt"] == 12
     assert all(not session.active and not session.entries and not session.reverse
                for session in data.sessions)
     compile_and_run("""#include "root.h"

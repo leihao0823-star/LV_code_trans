@@ -235,6 +235,12 @@ class TaskLedger:
                     self._reserved[entry[1]] -= entry[2]
                     entry[4] = 'ended'
 
+    def remaining(self, kind):
+        """Available admissions after outstanding reservations across all scopes."""
+        with self._lock:
+            limit = self.policy.limit(kind)
+            return None if limit is None else limit - self._counts[kind] - self._reserved[kind]
+
     def observation(self):
         with self._lock:
             return dict(self._counts)

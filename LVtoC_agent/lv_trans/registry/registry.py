@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..artifacts import review_state
 from ..contracts.targets import TargetLanguage
 from ..output_layout import ensure_reports_dir, report_path, resolve_report_file
 from .hashing import (
@@ -495,7 +496,7 @@ class ConversionRegistry:
         records = [staged.register(**values) for values in registrations]
         if any(record.candidate_only for record in records):
             raise ValueError("component_proof_incomplete")
-        if any(record.artifact.get("code_review", {}).get("blocked") is True for record in records):
+        if any(review_state(record.artifact.get("code_review")) == "failed" for record in records):
             raise ValueError("component_quality_blocked")
         if component_effects is not None:
             from ..sdk.component import ComponentEffects
@@ -575,7 +576,7 @@ class ConversionRegistry:
         members = {canonical_path_key(path) for path in component_members}
         records = [self.get_by_path(Path(path)) for path in sorted(members)]
         if (not members or any(record is None or record.candidate_only
-                or record.artifact.get("code_review", {}).get("blocked") is True for record in records)):
+                or review_state(record.artifact.get("code_review")) == "failed" for record in records)):
             raise ValueError("component_proof_incomplete")
         snapshots = [asdict(record) for record in records]
         epoch = context.scope.epoch()

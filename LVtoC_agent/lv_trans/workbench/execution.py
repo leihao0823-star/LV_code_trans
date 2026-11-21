@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import inspect
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -86,6 +86,56 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     return value
+
+
+def _activity_target(value: Any, key: str) -> str:
+    raw = value.get(key)
+    if not isinstance(raw, str) or len(raw) > 2048 or not raw.isprintable():
+        return ""
+    path = PureWindowsPath(raw)
+    if key == "vi_path" and path.suffix.lower() != ".vi":
+        return ""
+    return path.name[:240]
+
+
+def _tool_start_note(name: str, value: Any) -> Optional[str]:
+    if not isinstance(value, dict):
+        return None
+    labels = {"inspect_vi": "解析", "inspect_vi_folder": "解析目录", "inspect_vi_batch": "批量解析",
+              "read_vi_section": "读取片段", "convert_vi": "转换", "convert_vi_folder": "转换目录",
+              "convert_vi_batch": "批量转换"}
+    if name not in labels:
+        return None
+    if name.endswith("_batch"):
+        paths = value.get("vi_paths")
+        target = "{} 个 VI".format(len(paths)) if isinstance(paths, list) else ""
+    else:
+        target = _activity_target(value, "folder_path" if name.endswith("_folder") else "vi_path")
+    if not target:
+        return None
+    if name == "read_vi_section":
+        offset = value.get("offset", 0)
+        if type(offset) is int and 0 <= offset < 2 ** 63:
+            target += "（从字符位置 {:,} 开始）".format(offset)
+    elif name in _CONVERSION_TOOLS and value.get("target") in ("python", "c"):
+        target += " → " + ("Python" if value["target"] == "python" else "C")
+    return "开始{} · {}".format(labels[name], target)
+
+
+def _section_result_note(value: Any, status: str) -> Optional[str]:
+    if not isinstance(value, dict):
+        return None
+    target = _activity_target(value, "vi_path")
+    if not target:
+        return None
+    start, end, total = (value.get(key) for key in ("offset", "next_offset", "total_chars"))
+    if status in ("succeeded", "degraded") and all(type(n) is int and 0 <= n < 2 ** 63 for n in (start, end, total)):
+        if start < end <= total:
+            return "已读取 {} 第 {:,}–{:,} 个字符，共 {:,} 个字符{}".format(
+                target, start + 1, end, total, "（解析结果有降级）" if status == "degraded" else "")
+        if start >= total and end == total:
+            return "{} 已到末尾，共 {:,} 个字符".format(target, total)
+    return "读取失败 · " + target if status == "failed" else None
 
 
 def _graph_progress_note(stage: str, current: Any, total: Any) -> Optional[str]:
@@ -615,7 +665,7 @@ class ExecutionEngine:
             "deadline": "请求达到执行时限",
             "round_budget": "请求达到 Agent 轮次预算",
             "tool_budget": "请求达到工具调用预算",
-            "context_budget": "请求超过必要上下文预算",
+            "context_budget": "当前问题、必需规则或待核对材料超过模型上下文。请缩小本轮分析范围，或在新对话中引用目标 VI 和具体问题。",
         }
         reason = cls._termination_reason(handle)
         return "[{}] {}".format(reason, messages[reason]) if reason in messages else ""
@@ -726,6 +776,9 @@ class ExecutionEngine:
                 handle,
                 [(EventType.tool_started, {"tool_call_id": tool_call_id, "tool_name": name})],
             )
+            note = _tool_start_note(name, value)
+            if note:
+                self._publish_progress_note(handle, note)
             return
         tool_call_id = handle.tool_call_ids.get(name)
         if not tool_call_id:
@@ -739,7 +792,15 @@ class ExecutionEngine:
                 phase_text = _GRAPH_PROGRESS_PHASES[phase_text]
             else:
                 note = None
-            if name == "inspect_vi" and phase_text in ("extract", "root_read", "tree_ready", "tree_blocked"):
+            if name in ("inspect_vi", "inspect_vi_batch", "inspect_vi_folder") and phase_text in (
+                    "node_ready", "node_failed"):
+                target = _activity_target(value, "vi_path")
+                if target:
+                    label = "已取得框图" if phase_text == "node_ready" else "未取得框图"
+                    self._publish_progress_note(handle, "{} · {}".format(label, target))
+                return
+            if name in ("inspect_vi", "inspect_vi_batch", "inspect_vi_folder") and phase_text in (
+                    "extract", "root_read", "tree_ready", "tree_blocked"):
                 path = value.get("vi_path")
                 current, total = value.get("current"), value.get("total")
                 if isinstance(path, str) and type(current) is int and type(total) is int:
@@ -781,6 +842,10 @@ class ExecutionEngine:
             notes = {"succeeded": "转换处理已结束。", "degraded": "转换处理已结束，结果或验证待确认。",
                      "failed": "转换失败，请查看本轮诊断。", "canceled": "转换已取消。"}
             self._publish_progress_note(handle, notes[status])
+        if name == "read_vi_section":
+            note = _section_result_note(value, status)
+            if note:
+                self._publish_progress_note(handle, note)
         if status == "failed":
             self._append(handle, [(EventType.tool_failed, {
                 "tool_call_id": tool_call_id, "error": "工具执行失败，请查看产物报告",
@@ -800,11 +865,13 @@ class ExecutionEngine:
         with self._lock:
             if (self._handles.get(handle.request_id) is not handle
                     or handle.execution.stop_event.is_set()
-                    or len(handle.progress_notes) >= 32):
+                    or len(handle.progress_notes) >= 128):
                 return
             note = note[:2048]
-            if note in handle.progress_notes:
+            if handle.progress_notes and handle.progress_notes[-1] == note:
                 return
+            if len(handle.progress_notes) == 127:
+                note = "执行明细已达显示上限，后续结果可在本轮报告中查看。"
             self._append(handle, [(EventType.assistant_progress, {"text": note})])
             handle.progress_notes.append(note)
 

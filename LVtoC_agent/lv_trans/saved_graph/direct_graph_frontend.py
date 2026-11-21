@@ -170,7 +170,14 @@ class DirectGraphFrontend:
             raise GraphFrontendError("DYNAMIC_CALL_UNSUPPORTED", node.vi_path, node.id, node.node_type)
         if not node.qualified_path:
             raise GraphFrontendError("SAVED_PATH_MISSING", node.vi_path, node.id, node.name)
-        path = self.saved_reference_path(node.vi_path, node.qualified_path.split("/"))
+        tokens = node.qualified_path.split("/")
+        if any(part.casefold().endswith(".lvlibp") for part in tokens[:-1]):
+            raise GraphFrontendError("PACKED_EXTERNAL_CONTRACT_REQUIRED", node.vi_path, node.id,
+                                     "请在 external_calls 中配置打包库成员的连接板合同：" + node.qualified_path)
+        if tokens[0] == "<vilib>" and self.vilib_root is None:
+            raise GraphFrontendError("VILIB_ROOT_UNCONFIGURED", node.vi_path, node.id,
+                                     "请在解析配置中指定对应 LabVIEW 安装的 vilib_root：" + node.qualified_path)
+        path = self.saved_reference_path(node.vi_path, tokens)
         if path is None:
             raise GraphFrontendError("SAVED_CALLEE_UNAVAILABLE", node.vi_path, node.id, node.qualified_path)
         path = self.source_path(path)
@@ -187,6 +194,9 @@ class DirectGraphFrontend:
                         "archive_sha256": self.containers[str(archive)],
                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
         if not path.is_file():
+            if tokens[0] == "<vilib>":
+                raise GraphFrontendError("VILIB_DEPENDENCY_MISSING", node.vi_path, node.id,
+                                         "当前 LabVIEW 库中找不到依赖 {}（{}）".format(node.qualified_path, path))
             raise GraphFrontendError("SAVED_CALLEE_UNAVAILABLE", node.vi_path, node.id, str(path))
         key = self.load(path, connector_only=True)
         self.calls[node.id] = key

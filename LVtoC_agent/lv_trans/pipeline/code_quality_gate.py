@@ -33,11 +33,11 @@ class CodeQualityGateConfig:
     max_changed_lines: int = 120
 
     @classmethod
-    def from_env(cls) -> "CodeQualityGateConfig":
+    def from_env(cls, *, strict_default=False) -> "CodeQualityGateConfig":
         return cls(
             optimize_with_ai=_env_flag("LV_AGENT_CODE_OPTIMIZER", False),
             review_with_ai=_env_flag("LV_AGENT_CODE_REVIEWER", True),
-            strict_review=_env_flag("LV_AGENT_STRICT_REVIEW", False),
+            strict_review=_env_flag("LV_AGENT_STRICT_REVIEW", strict_default),
             max_changed_lines=max(1, int(os.environ.get("LV_AGENT_MAX_PATCH_LINES", "120"))),
         )
 

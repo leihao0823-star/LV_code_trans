@@ -2970,7 +2970,7 @@ def test_single_actual_workflow_owns_fresh_work_and_keeps_original_stage_budget(
         assert works[-1].result is result and not result.errors
         assert result.registration_facts["graph_qualified"] is False
         assert [row.stage for row in pipeline._application.last_stage_attempts] == (
-            ["semantic", "codegen", "review", "codegen"] if emit_c else ["semantic", "codegen", "review"])
+            ["semantic", "codegen", "review", "codegen", "review", "review"] if emit_c else ["semantic", "codegen", "review"])
         assert result.source_file.endswith(".py")
         if emit_c:
             assert result.validation["artifacts"]["c"]["compile"] != "passed"

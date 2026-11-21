@@ -28,7 +28,7 @@ def c_string(value, encoding="utf-8"):
 def runtime_header():
     root = Path(__file__).parent
     return "\n".join((root / name).read_text(encoding="utf-8") for name in (
-        "saved_graph_runtime.h", "saved_graph_variant.h", "saved_graph_builtins.h"))
+        "saved_graph_runtime.h", "saved_graph_variant.h", "saved_graph_arrays.h", "saved_graph_builtins.h"))
 
 
 class StructuredCEmitter:
@@ -199,6 +199,8 @@ class StructuredCEmitter:
                 if base["op"] == "read" and base["name"] == "_dialog":
                     raise ValueError("Saved modal dialogs are not qualified for native C")
                 if base["op"] == "read" and base["name"] == "_analysis":
+                    if func["name"] in ("ramp_pattern", "special_matrix"):
+                        return self.temp("sg_builtin(c, {}, {})".format(c_string("_analysis." + func["name"]), suffix))
                     raise ValueError("Saved NI analysis calls require the Python runtime")
                 if base["op"] == "read" and base["name"] == "_errors":
                     raise ValueError("Saved error handling services require the Python runtime")

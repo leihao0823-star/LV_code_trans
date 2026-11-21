@@ -22,7 +22,8 @@ def _select(harness, folder):
     assert not thread.is_alive()
     response = outcome["response"]
     assert response.status_code == 200, response.text
-    assert set(response.json()) == {"selection_id", "display_name"}
+    assert set(response.json()) == {"selection_id", "display_name", "source_path"}
+    assert response.json()["source_path"] == str(folder.resolve())
     return response.json()
 
 
@@ -60,10 +61,8 @@ def test_project_creation_never_creates_conversation_and_survives_restart(tmp_pa
             assert response.status_code == 201, response.text
             body = response.json()
             assert body["conversation"]["title"] == "新对话"
-            grant = harness.service.grants.get(body["attachment"]["grant_id"])
-            assert grant.conversation_id == body["conversation"]["id"]
-            assert grant.purpose == "composer-attachment" and grant.canonical_path == str(folder.resolve())
-            state = harness.service.get_conversation_state(grant.conversation_id)
+            assert "attachment" not in body and not harness.service.grants._grants
+            state = harness.service.get_conversation_state(body["conversation"]["id"])
             assert state.approved_vi_folders == (str(folder.resolve()),)
             assert state.vi_permission_mode == "auto"
         listed = harness.client.get("/api/v1/projects", headers=harness.headers()).json()["items"][0]
@@ -72,7 +71,7 @@ def test_project_creation_never_creates_conversation_and_survives_restart(tmp_pa
         harness.close()
 
 
-def test_project_attachment_can_be_sent_after_editing_delay(tmp_path):
+def test_project_folder_is_only_inherited_after_editing_delay(tmp_path):
     from datetime import datetime, timedelta, timezone
 
     harness = ApiHarness(tmp_path / "app.db")
@@ -83,19 +82,65 @@ def test_project_attachment_can_be_sent_after_editing_delay(tmp_path):
         assert created.status_code == 201
         body = created.json()
         conversation_id = body["conversation"]["id"]
-        grant_id = body["attachment"]["grant_id"]
+        assert "attachment" not in body
         later = datetime.now(timezone.utc) + timedelta(minutes=10)
         harness.service.grants._now = lambda: later
         assert harness.service.grants.purge_expired() == 0
         assert harness.service.get_conversation_state(conversation_id).approved_vi_folders == (str(tmp_path.resolve()),)
         response = harness.client.post(
             "/api/v1/conversations/{}/runs".format(conversation_id), headers=harness.headers(),
-            json={"message": "解析项目中的 VI", "attachment_grant_ids": [grant_id],
+            json={"message": "解析项目中的 VI", "attachment_grant_ids": [],
                   "idempotency_key": "delayed-project"})
         assert response.status_code == 201, response.text
         assert str(tmp_path.resolve()) in harness.service.get_conversation_state(conversation_id).approved_vi_folders
-        assert "本地 VI 文件夹：" in response.json()["user_message"]["payload"]["content"]
-        assert harness.service.grants.get(grant_id).consumed_at is not None
+        assert response.json()["user_message"]["payload"]["content"] == "解析项目中的 VI"
+        assert not harness.service.grants._grants
+    finally:
+        harness.close()
+
+
+def test_project_edit_rebinds_existing_chat_and_preserves_frozen_run(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        project, _ = _create(harness, old)
+        url = "/api/v1/projects/" + project["id"]
+        chat = harness.client.post(url + "/conversations", headers=harness.headers()).json()["conversation"]["id"]
+        frozen = harness.service.settings.capture_run(chat, [])
+        detail = harness.client.get(url, headers=harness.headers()).json()
+        assert detail["source_path"] == str(old)
+        ticket = _select(harness, new)["selection_id"]
+        patch = {"name": "Renamed", "expected_revision": detail["revision"], "selection_id": ticket}
+        assert harness.client.patch(url, headers=harness.headers(), json=dict(patch, expected_revision=99)).status_code == 409
+        changed = harness.client.patch(url, headers=harness.headers(), json=patch)
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["source_path"] == str(new)
+        assert frozen.approved_folders == (str(old),)
+        assert harness.service.settings.capture_run(chat, []).approved_folders == (str(new),)
+        assert harness.service.projects.list() == [dict(project, name="Renamed", folder="new", conversation_ids=[chat])]
+        assert harness.client.patch(url, headers=harness.headers(), json=patch).status_code == 410
+    finally:
+        harness.close()
+
+
+def test_edit_legacy_project_keeps_chat_and_its_permission_mode(tmp_path):
+    harness = ApiHarness(tmp_path / "app.db")
+    try:
+        chat = harness.service.create_conversation("项目 · Legacy")
+        mode = harness.service.get_conversation_state(chat.id).vi_permission_mode
+        url = "/api/v1/projects/legacy:" + chat.id
+        detail = harness.client.get(url, headers=harness.headers()).json()
+        assert detail["name"] == "Legacy" and detail["source_path"] == ""
+        change = {"name": "Restored", "expected_revision": detail["revision"]}
+        assert harness.client.patch(url, headers=harness.headers(), json=change).status_code == 400
+        change["selection_id"] = _select(harness, tmp_path)["selection_id"]
+        response = harness.client.patch(url, headers=harness.headers(), json=change)
+        assert response.status_code == 200, response.text
+        project = harness.service.projects.list()[0]
+        assert project["id"] == response.json()["id"] and project["conversation_ids"] == [chat.id]
+        assert harness.service.settings.capture_run(chat.id, []).vi_permission_mode == mode
     finally:
         harness.close()
 

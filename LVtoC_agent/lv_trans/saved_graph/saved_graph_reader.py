@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 
 
-def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None):
+def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None, authorize_dependency=None):
     from .direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
     from .._vendor.lvkit.cache_paths import request_cache
     from ..ir.serialize import module_to_dict
@@ -20,7 +20,11 @@ def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None):
         def source_path(self, path):
             resolved = super().source_path(path)
             if not (allowed(resolved) or resolved == cache or cache in resolved.parents):
-                raise GraphFrontendError("SOURCE_OUT_OF_SCOPE", resolved, None, "outside explicit source roots")
+                checkpoint()
+                if (authorize_dependency is None or resolved.suffix.lower() != ".vi" or
+                        not authorize_dependency(resolved)):
+                    raise GraphFrontendError("SOURCE_OUT_OF_SCOPE", resolved, None, "outside explicit source roots")
+                roots.append(resolved)
             return resolved
 
     library = request.get("vilib_root")

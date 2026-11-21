@@ -20,7 +20,7 @@ import { composerController, useComposerStore } from "../composer/ComposerContro
 import { MessageActions } from "./MessageActions";
 import { MessageQuote, messageText, quoteFromMessage, readMessageQuote } from "./MessageQuote";
 import { Button } from "../../components/Button";
-import { activityLabel, activityPhase } from "../../components/activityLabels";
+import { activityLabel, activityPhase, progressNoteLabel } from "../../components/activityLabels";
 import { api } from "../../transport/client";
 import type { ApprovalSnapshotDto, MessageRecordDto } from "../../contracts/api";
 import { useRunsStore, type RunTail, type ToolEntry } from "../../stores/runs";
@@ -226,11 +226,11 @@ function ProgressNotes({ notes }: { notes: string[] }): JSX.Element | null {
   if (notes.length === 0) return null;
   return (
     <div className="wb-progress-notes">
-      <ol aria-label="阶段性结果"><li>{notes[notes.length - 1]}</li></ol>
+      <ol aria-label="阶段性结果"><li><FileText size={14} aria-hidden />{progressNoteLabel(notes[notes.length - 1]!)}</li></ol>
       {notes.length > 1 && <details>
-        <summary>此前进度 · {notes.length - 1}</summary>
-        <ol aria-label="此前进度">
-          {notes.slice(0, -1).map((note, index) => <li key={index}>{note}</li>)}
+        <summary>此前操作 · {notes.length - 1}</summary>
+        <ol aria-label="此前操作">
+          {notes.slice(0, -1).map((note, index) => <li key={index}><FileText size={14} aria-hidden />{progressNoteLabel(note)}</li>)}
         </ol>
       </details>}
     </div>
@@ -262,7 +262,7 @@ export function ActiveTail({
         </details>
       )}
       <ProgressNotes notes={projection.progress ?? []} />
-      {projection.tools.filter((tool) => tool.status !== "completed" || tool.ok !== true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
+      {projection.tools.filter((tool) => tool.status !== "completed" || tool.ok !== true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} ended={projection.terminal} />)}
       {projection.tools.some((tool) => tool.status === "completed" && tool.ok === true) && <details className="wb-completed-activity">
         <summary>已完成活动 · {projection.tools.filter((tool) => tool.status === "completed" && tool.ok === true).length}</summary>
         {projection.tools.filter((tool) => tool.status === "completed" && tool.ok === true).map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
@@ -288,10 +288,11 @@ export function ActiveTail({
   );
 }
 
-export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
-  const activity = currentToolActivity(tool);
+export function ToolRow({ tool, ended = false }: { tool: ToolEntry; ended?: boolean }): JSX.Element {
+  const unfinished = ended && (tool.status === "started" || tool.status === "progress");
+  const activity = unfinished ? undefined : currentToolActivity(tool);
   const incomplete = tool.status === "completed" && tool.ok !== true;
-  const icon = incomplete ? <AlertTriangle size={14} aria-hidden /> :
+  const icon = incomplete || unfinished ? <AlertTriangle size={14} aria-hidden /> :
     tool.status === "completed" ? (
       <CheckCircle2 size={14} aria-hidden />
     ) : tool.status === "failed" ? (
@@ -300,11 +301,11 @@ export function ToolRow({ tool }: { tool: ToolEntry }): JSX.Element {
       <Loader2 size={14} aria-hidden className="wb-spin" />
     );
   return (
-    <div className="wb-tool-row" data-status={incomplete ? "degraded" : tool.status}>
+    <div className="wb-tool-row" data-status={incomplete || unfinished ? "degraded" : tool.status}>
       {icon}
       <span>{activity ?? activityLabel(tool.tool_name)}</span>
       {activity === undefined && <span className="wb-hint">
-        {incomplete ? activityPhase(tool.phase === "canceled" ? "canceled" : "degraded") : statusLabel(tool.status)}
+        {unfinished ? "本轮已结束，未收到操作结果" : incomplete ? activityPhase(tool.phase === "canceled" ? "canceled" : "degraded") : statusLabel(tool.status)}
       </span>}
       {tool.status === "failed" && tool.error !== undefined && (
         <span className="wb-error-text">{tool.error}</span>

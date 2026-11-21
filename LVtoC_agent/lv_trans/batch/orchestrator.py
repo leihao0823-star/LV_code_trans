@@ -581,7 +581,8 @@ class BatchConverter(ConversionApplicationConsumer):
                         item = BatchItemResult(vi_path=str(vi_path), status=TaskStatus.REUSED.value,
                             source_file=rec.source_file, header_file=rec.header_file or "",
                             artifact=rec.artifact, producer="reused", message="validated component reuse")
-                        if item.artifact.get("code_review", {}).get("degraded"):
+                        from ..artifacts import review_state
+                        if review_state(item.artifact.get("code_review")) == "degraded":
                             item.message += "; generated-code review remains degraded"
                     else:
                         item = self._convert_one(
@@ -643,8 +644,16 @@ class BatchConverter(ConversionApplicationConsumer):
         def convert_component(component):
             from ..sdk.component import ComponentEffects
             gid = component_groups[frozenset(component.members)]
-            effects = ComponentEffects(self._committed_sdk, self._application.context,
-                                       group_by_id[gid].vi_paths)
+            from ..application.context import AdmissionRejected
+            try:
+                effects = ComponentEffects(self._committed_sdk, self._application.context,
+                                           group_by_id[gid].vi_paths)
+            except AdmissionRejected as error:
+                for vi_path in group_by_id[gid].vi_paths:
+                    if str(vi_path).lower() in pseudo_by_path:
+                        self._mark_failed(batch_state, vi_path, batch_state.get(vi_path),
+                                          error, result, state_store, error_kind="CANCELED")
+                return
             self._active_component = effects
             self._current_sdk = effects.working
             try:

@@ -96,6 +96,7 @@ def test_owned_audit_launch_authority_is_single_use():
     policy._launch = threading.local()
     policy.allow_test_io = False
     policy.violations = []
+    policy.denial_sites = []
     expected = (None, "fixed command", None, {"PATH": "fixed"})
     policy.pending.audit_events = {"subprocess.Popen": expected}
     policy.audit("subprocess.Popen", expected)
@@ -459,7 +460,7 @@ def test_synthetic_config_loader_read_pattern_requires_exact_call_chain(failure)
         for code in reversed(expected[2]):
             chain = SimpleNamespace(f_code=code, f_back=chain)
         args = ("fixture", expected[0], expected[1])
-        assert approved_read_event(args, chain, expected, loader_code) is True
+        assert approved_read_event(args, chain, expected, (loader_code,)) is True
         if failure == "mode":
             args = ("fixture", "rb", expected[1])
         elif failure == "flags":
@@ -468,7 +469,7 @@ def test_synthetic_config_loader_read_pattern_requires_exact_call_chain(failure)
             chain.f_code = object()
         else:
             loader_code = object()
-        assert approved_read_event(args, chain, expected, loader_code) is False
+        assert approved_read_event(args, chain, expected, (loader_code,)) is False
 
 
 @pytest.mark.parametrize("expected,observed,valid", [(1, 1, True), (2, 2, True),

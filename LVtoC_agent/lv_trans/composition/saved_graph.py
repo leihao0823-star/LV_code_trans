@@ -11,9 +11,11 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import uuid
 
+from ..bridge.labview_bitness import requested_labview_bitness
 from ..common.atomic import atomic_write_text
 from ..contracts.targets import TargetLanguage
 from ..saved_graph.inprocess_provider import InProcessSavedGraphProvider
@@ -24,6 +26,14 @@ from ..workbench.storage import ManagedStorage
 
 def worker_configuration(path=None):
     selected = path or os.environ.get("LVKIT_WORKER_CONFIG")
+    if selected is None and getattr(sys, "frozen", False):
+        # Electron's portable launcher supplies the original executable path.
+        # __file__ in the frozen backend points into a temporary unpack directory.
+        portable = Path(os.environ.get("PORTABLE_EXECUTABLE_FILE") or "")
+        if portable.is_absolute():
+            sidecar = portable.parent / "saved_graph.local.json"
+            if sidecar.is_file():
+                selected = sidecar
     local = Path(__file__).resolve().parents[2] / "config" / "saved_graph.local.json"
     if selected is None and local.is_file():
         selected = local
@@ -44,15 +54,41 @@ def worker_configuration(path=None):
     return config
 
 
+def _installed_vilib():
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    view = winreg.KEY_WOW64_64KEY if requested_labview_bitness() == 64 else winreg.KEY_WOW64_32KEY
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\National Instruments\LabVIEW\CurrentVersion",
+                            0, winreg.KEY_READ | view) as key:
+            location, kind = winreg.QueryValueEx(key, "Path")
+        if kind == winreg.REG_EXPAND_SZ:
+            location = winreg.ExpandEnvironmentStrings(location)
+        elif kind != winreg.REG_SZ:
+            return None
+        library = Path(location) / "vi.lib"
+        if library.is_absolute() and library.is_dir():
+            return library.resolve()
+    except OSError:
+        pass
+    return None
+
+
 def create_provider(workspace, *, source_roots=(), config=None):
     config = dict(worker_configuration() if config is None else config)
     configured = config.pop("allowed_roots", [])
     roots = list(dict.fromkeys(str(Path(p).resolve()) for p in
                  list(configured) + list(source_roots) + [workspace.path]))
+    if not config.get("vilib_root") and not any(Path(p).name.casefold() == "vi.lib" for p in roots):
+        config["vilib_root"] = _installed_vilib()
     if config.get("vilib_root"):
         roots.append(config["vilib_root"])
     config.pop("python_executable", None)
     config.pop("dependency_path", None)
+    config.setdefault("timeout_seconds", 300)
     return InProcessSavedGraphProvider(workspace=workspace, allowed_roots=roots, **config)
 
 

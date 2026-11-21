@@ -1739,6 +1739,33 @@ def test_vi_stage_result_is_available_before_reply_and_survives_history(tmp_path
         harness.close()
 
 
+def test_vi_operations_show_file_and_actual_section_in_live_events_and_history(tmp_path):
+    vi_path = str(tmp_path / "Motor.vi")
+    harness = _Harness(tmp_path)
+    harness.configure(lambda: ScriptedClient(tool_script=[
+        ("start", "inspect_vi", {"vi_path": vi_path}),
+        ("progress", "inspect_vi", {"stage": "node_ready", "vi_path": vi_path}),
+        ("done", "inspect_vi", {"ok": True}),
+        ("start", "read_vi_section", {"vi_path": vi_path, "offset": 100, "secret": "NEVER_PRINT"}),
+        ("done", "read_vi_section", {"ok": True, "vi_path": vi_path, "offset": 100,
+                                     "next_offset": 115, "total_chars": 115, "returned_chars": 15,
+                                     "section_text": "NEVER_PRINT"}),
+    ]))
+    conversation = harness.new_conversation()
+    try:
+        record = harness.send(conversation.id, "parse")
+        harness.scheduler.run_next()
+        events = harness.service.get_run_events(conversation.id, record.request_id)
+        notes = [event.payload["text"] for event in events if event.type is EventType.assistant_progress]
+        assert notes == ["开始解析 · Motor.vi", "已取得框图 · Motor.vi",
+                         "开始读取片段 · Motor.vi（从字符位置 100 开始）",
+                         "已读取 Motor.vi 第 101–115 个字符，共 115 个字符"]
+        assert harness.service.list_messages(conversation.id)[-1].payload["progress"] == notes
+        assert "NEVER_PRINT" not in repr(notes)
+    finally:
+        harness.close()
+
+
 @pytest.mark.parametrize("rebound", ["root", "file"])
 def test_trusted_resolution_rebinding_fails_closed(tmp_path, monkeypatch, rebound):
     from pathlib import Path

@@ -337,6 +337,14 @@ class BatchContinuationPolicy:
     def charge(self, text: str) -> None:
         self._emitted += len(text)
 
+    def evidence_note(self, messages, stop_event):
+        """Charge an internal material-reading round to the same batch ceiling."""
+        if self.rounds_exhausted or stop_event.is_set():
+            return {}
+        self._model_attempts += 1
+        return (yield from self._stream_turn(messages, stop_event, tools=None, emit_content=False,
+                                             mark_length=False, max_tokens=int(self._max_output_tokens())))
+
     def stream(self, messages, stop_event, on_reasoning, *, turn_budget, user_request):
         last_assistant: Dict[str, object] = {}
         for _round in range(self._length_limit + 1):

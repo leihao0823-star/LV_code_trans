@@ -139,12 +139,15 @@ class RunApplicationService:
                                                target_grant_id=target_grant_id, selected_grants=selected)
             submitted_text = text
             if selected:
-                submitted_text += "\n\n本轮选择的附件（路径数据）：\n" + "\n".join(
+                attachment_lines = dict.fromkeys(
                     ("转换输出目录：" if grant.purpose == "conversion-target" else
                      "本地 VI 文件夹：" if grant.kind == "folder" else "本地文件：")
                     + json.dumps(grant.canonical_path.replace("\\", "/"), ensure_ascii=False)
                     for grant in selected
                 )
+                block = "\n\n本轮选择的附件（路径数据）：\n" + "\n".join(attachment_lines)
+                if not submitted_text.endswith(block):
+                    submitted_text += block
             configuration = service.settings.capture_run(conversation_id, list(skill_ids))
             summary = configuration.summary()
             for field in ("action", "target"):

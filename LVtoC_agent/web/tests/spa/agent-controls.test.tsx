@@ -507,6 +507,22 @@ it("collapses only confirmed successful activity, never failures/degraded/unknow
   expect(screen.getByRole("alert")).toHaveTextContent("终态失败");
 });
 
+it("keeps the operation trail readable after the run ends during a read", () => {
+  useRunsStore.getState().beginTail("conv-1", "trace", { ...initialProjection(), status: "interrupted", terminal: true,
+    progress: ["开始解析 · Motor.vi", "已取得框图 · Motor.vi", "未取得框图 · Motor · Sensor.vi",
+      "已读取 Motor.vi 第 101–115 个字符，共 115 个字符"],
+    tools: [{ tool_call_id: "read", tool_name: "read_vi_section", status: "started" }] });
+  const { container } = render(<ActiveTail tail={useRunsStore.getState().tails["trace"]!} approvals={[]} />);
+  expect(screen.getByRole("list", { name: "阶段性结果" })).toHaveTextContent("101–115");
+  fireEvent.click(screen.getByText("此前操作 · 3"));
+  const trail = screen.getByRole("list", { name: "此前操作" });
+  expect(Array.from(trail.children, (row) => row.textContent)).toEqual([
+    "待读取 · Motor.vi", "读取 · Motor.vi", "未正常读取 · Motor · Sensor.vi",
+  ]);
+  expect(container.querySelector(".wb-spin")).toBeNull();
+  expect(screen.getByText("本轮已结束，未收到操作结果")).toBeInTheDocument();
+});
+
 it("shows the latest conversion count with earlier milestones collapsed", () => {
   const progress = ["正在读取 35 个根 VI 及其依赖。", "已整理调用树，156/156 个 VI 获得 IR。", "代码处理进度 40/156 个 VI。"];
   useRunsStore.getState().beginTail("conv-1", "progress-run", { ...initialProjection(), status: "running", progress, tools: [
@@ -514,7 +530,7 @@ it("shows the latest conversion count with earlier milestones collapsed", () => 
   ] });
   render(<ActiveTail tail={useRunsStore.getState().tails["progress-run"]!} approvals={[]} />);
   expect(screen.getByRole("list", { name: "阶段性结果" })).toHaveTextContent("代码处理进度 40/156 个 VI。");
-  const earlier = screen.getByText("此前进度 · 2").closest("details");
+  const earlier = screen.getByText("此前操作 · 2").closest("details");
   expect(earlier).not.toHaveAttribute("open");
   expect(earlier).toHaveTextContent("156/156 个 VI 获得 IR");
   expect(screen.getByText("正在生成并检查代码…")).toBeInTheDocument();

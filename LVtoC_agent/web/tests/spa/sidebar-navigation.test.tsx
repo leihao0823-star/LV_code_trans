@@ -96,14 +96,14 @@ describe("一级页面与侧栏导航", () => {
     expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
   });
 
-  it("选择文件夹默认填入名称，创建项目不创建会话，显式新对话才关联附件", async () => {
+  it("选择文件夹默认填入名称，创建项目不创建会话，项目新对话输入框也不预填附件", async () => {
     const implicitCreate = vi.fn();
     const createChat = vi.fn();
     let projects: { id: string; name: string; folder: string; conversation_ids: string[] }[] = [];
     server.use(
       http.get(`${API}/projects`, () => HttpResponse.json({ items: projects })),
       http.post(`${API}/conversations`, () => { implicitCreate(); return HttpResponse.json({}, { status: 500 }); }),
-      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "MotorControl" })),
+      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "MotorControl", source_path: "C:/workspace/MotorControl" })),
       http.post(`${API}/projects`, async ({ request }) => {
         expect(await request.json()).toEqual({ name: "MotorControl", selection_id: "selected-folder" });
         projects = [{ id: "project-1", name: "MotorControl", folder: "MotorControl", conversation_ids: [] }];
@@ -111,7 +111,7 @@ describe("一级页面与侧栏导航", () => {
       }),
       http.post(`${API}/projects/project-1/conversations`, () => {
         createChat(); projects = [{ ...projects[0]!, conversation_ids: ["conv-project"] }];
-        return HttpResponse.json({ conversation: { id: "conv-project", title: "新对话", created_at: "2026-11-03", updated_at: "2026-11-03", revision: 1, deleted: false }, attachment: { grant_id: "grant-project", kind: "folder", display_name: "MotorControl" } }, { status: 201 });
+        return HttpResponse.json({ conversation: { id: "conv-project", title: "新对话", created_at: "2026-11-03", updated_at: "2026-11-03", revision: 1, deleted: false } }, { status: 201 });
       }),
       http.get(`${API}/conversations/conv-project`, () => HttpResponse.json({ id: "conv-project", title: "新对话", created_at: "2026-11-03", updated_at: "2026-11-03", revision: 1, deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask" })),
     );
@@ -129,7 +129,7 @@ describe("一级页面与侧栏导航", () => {
     fireEvent.click(await screen.findByRole("button", { name: "在MotorControl中新建对话" }));
     await waitFor(() => expect(useUiStore.getState().selectedConversationId).toBe("conv-project"));
     expect(createChat).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getAllByText("MotorControl").length).toBeGreaterThan(1));
+    expect(screen.getAllByText("MotorControl")).toHaveLength(1);
   });
 
   it("手动项目名不被文件夹名覆盖，取消选择只释放选择票据", async () => {
@@ -137,7 +137,7 @@ describe("一级页面与侧栏导航", () => {
     const discard = vi.fn();
     server.use(
       http.post(`${API}/conversations`, () => { implicitCreate(); return HttpResponse.json({}, { status: 500 }); }),
-      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "Arrays" })),
+      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "selected-folder", display_name: "Arrays", source_path: "C:/workspace/Arrays" })),
       http.delete(`${API}/projects/folders/selected-folder`, () => { discard(); return HttpResponse.json({ discarded: true }); }),
     );
     await renderWorkbench();
@@ -145,12 +145,41 @@ describe("一级页面与侧栏导航", () => {
     const dialog = screen.getByRole("dialog", { name: "创建项目" });
     fireEvent.change(screen.getByRole("textbox", { name: "项目名称" }), { target: { value: "我的项目" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
-    await waitFor(() => expect(within(dialog).getByText("Arrays")).toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).getByText("C:/workspace/Arrays")).toBeInTheDocument());
     expect(screen.getByRole("textbox", { name: "项目名称" })).toHaveValue("我的项目");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).not.toBeInTheDocument());
     expect(discard).toHaveBeenCalledTimes(1);
     expect(implicitCreate).not.toHaveBeenCalled();
+    expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
+  });
+
+  it("编辑项目能区分同名目录，取消保留原目录，保存后保留当前对话", async () => {
+    let name = "Demo";
+    const discard = vi.fn();
+    server.use(
+      http.get(`${API}/projects`, () => HttpResponse.json({ items: [{ id: "p", name, folder: "Demo", conversation_ids: ["conv-1"] }] })),
+      http.get(`${API}/projects/p`, () => HttpResponse.json({ id: "p", name, source_path: "C:/old/Demo", revision: 1 })),
+      http.post(`${API}/projects/folders`, () => HttpResponse.json({ selection_id: "picked", display_name: "Demo", source_path: "D:/new/Demo" })),
+      http.delete(`${API}/projects/folders/picked`, () => { discard(); return HttpResponse.json({ discarded: true }); }),
+      http.patch(`${API}/projects/p`, async ({ request }) => {
+        expect(await request.json()).toEqual({ name: "Updated", selection_id: "picked", expected_revision: 1 });
+        name = "Updated"; return HttpResponse.json({ id: "p", name, source_path: "D:/new/Demo", revision: 2 });
+      }),
+    );
+    await renderWorkbench();
+    for (const action of ["取消", "保存项目"]) {
+      fireEvent.click(await screen.findByRole("button", { name: "编辑项目 Demo" }));
+      const dialog = await screen.findByRole("dialog", { name: "编辑项目" });
+      expect(within(dialog).getByText("C:/old/Demo")).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "更换目录" }));
+      expect(await within(dialog).findByText("D:/new/Demo")).toBeInTheDocument();
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Updated" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: action }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "编辑项目" })).not.toBeInTheDocument());
+    }
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("button", { name: "Updated" })).toBeInTheDocument();
     expect(useUiStore.getState().selectedConversationId).toBe("conv-1");
   });
 

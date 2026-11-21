@@ -2,6 +2,8 @@
 
 本目录是生产桌面工作台的 React / TypeScript / Vite 前端，调用本地 Python 工作台的 `/api/v1` HTTP API 和 fetch-SSE。旧 Next/vinext、Cloudflare Worker、Drizzle/D1 和 `/api/chat` 链路已移除；不再提供 hosted 模型转发服务。
 
+侧栏“编辑项目”从项目详情读取名称、源目录和 revision。保存时向项目端点提交 PATCH，更换目录需带原生选择票据。新建项目对话的返回值只含 conversation，输入框仅显示手动选择的附件。对话复用 assistant.progress 展示 VI 名、实际字符区间和转换进度，历史消息恢复同一份记录。
+
 ## 环境与检查
 
 前端开发与构建需要 Node.js >=22.13.0 和 npm。以下命令在 `LVtoC_agent/web/` 执行：

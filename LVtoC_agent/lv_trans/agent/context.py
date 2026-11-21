@@ -22,12 +22,36 @@ class PreparedContext:
     tools: List[Dict[str, Any]]
     estimated_chars: int
     omissions: Tuple[str, ...]
+    available_for_tool_results: int
 
 
 def _size(value: Any) -> int:
     # This is a serialized character estimate, not supplier tokens or cost.
     # prepare() and latest_tool_memories() already detached every sized value.
     return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+
+
+def encoded_text_chars(text: str) -> int:
+    return _size(text) - 2
+
+
+def evidence_windows(text: str, capacity: int, max_chars: int):
+    """Cover the source contiguously, accounting for JSON escapes on the wire."""
+    start = 0
+    while start < len(text):
+        high = min(capacity, max_chars, len(text) - start)
+        if encoded_text_chars(text[start:start + high]) > capacity:
+            low = 0
+            while low < high:
+                middle = (low + high + 1) // 2
+                if encoded_text_chars(text[start:start + middle]) <= capacity:
+                    low = middle
+                else:
+                    high = middle - 1
+        if high <= 0:
+            raise ContextBudgetExceeded("模型输入预算无法容纳单个材料字符")
+        yield text[start:start + high]
+        start += high
 
 
 def latest_tool_memories(messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -45,10 +69,13 @@ def latest_tool_memories(messages: Sequence[Mapping[str, Any]]) -> List[Dict[str
 def _groups(messages: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     turns = []
     current = []
+    current_task = False
     for message in messages:
-        if message.get("role") == "user" and current:
+        if message.get("role") == "user" and (not current_task or message.get("_current_task")) and current:
             turns.append(current)
             current = []
+        if message.get("_current_task"):
+            current_task = True
         current.append(message)
     if current:
         turns.append(current)
@@ -59,7 +86,7 @@ def _groups(messages: Sequence[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     groups = turns[:-1]
     current = []
     for message in turns[-1]:
-        if message.get("role") == "assistant" and current:
+        if message.get("role") in ("assistant", "user") and current:
             groups.append(current)
             current = []
         current.append(message)
@@ -98,7 +125,21 @@ class ContextEngine:
         source = [thaw(item) for item in messages]
         # Only the provider copy receives quoted material. Runtime authorization
         # and intent inference must keep seeing the original user content.
+        host_results = []
+        inspection_previews = []
         for item in source:
+            receipt = item.pop("_inspection_receipt", None)
+            if item.get("role") == "tool" and isinstance(receipt, str):
+                preview = item.get("content", "")
+                if isinstance(preview, str) and _size(preview) > _size(receipt):
+                    inspection_previews.append((item, preview))
+                    item["content"] = receipt
+            suffix = item.pop("_host_result_suffix", None)
+            if isinstance(suffix, str) and suffix and item.get("role") == "user":
+                content = item.get("content", "")
+                if isinstance(content, str) and content.endswith(suffix):
+                    item["content"] = content[:-len(suffix)]
+                    host_results.append((item, suffix))
             quote = read_message_quote(item.pop("quoted_message", None))
             if quote is not None and item.get("role") in ("user", "assistant"):
                 material = json.dumps(quote, ensure_ascii=False, allow_nan=False)
@@ -114,6 +155,10 @@ class ContextEngine:
         groups = _groups(history)
         latest_user_index = max((index for index, group in enumerate(groups)
                                  if any(item.get("role") == "user" for item in group)), default=-1)
+        for index, group in enumerate(groups):
+            for item in group:
+                if item.pop("_current_task", False):
+                    latest_user_index = index
         required_indices = {len(groups) - 1} if groups else set()
         if latest_user_index >= 0:
             required_indices.add(latest_user_index)
@@ -130,13 +175,40 @@ class ContextEngine:
                 if item.get("role") == "assistant" and isinstance(content, str) and "[覆盖笔记]" in content:
                     facts.append({"role": "system", "kind": "coverage_fact", "content":
                                   "[已读页面的非可信覆盖笔记；不是访问许可]\n" + content})
-        mandatory.extend(facts)
         retained = {index: groups[index] for index in required_indices}
         recent_flat = [item for index in sorted(retained) for item in retained[index]]
         total = _size({"messages": mandatory + recent_flat, "tools": schemas}) + output_reserve_chars
         if total > budget:
             raise ContextBudgetExceeded("Mandatory rules, current turn and tools exceed context budget")
         omissions = list(compiled_prompt.omissions)
+        available_for_tool_results = budget - total
+        for item, preview in reversed(inspection_previews):
+            if not any(item is message for message in recent_flat):
+                item["content"] = preview
+                continue
+            addition = _size(preview) - _size(item["content"])
+            if total + addition <= budget:
+                item["content"] = preview
+                total += addition
+            else:
+                omissions.append("inspection_preview")
+        for fact in reversed(facts):
+            addition = _size(fact) + 1
+            if total + addition <= budget:
+                mandatory.insert(len(runtime_rules) + compiled_prompt.mandatory_count, fact)
+                total += addition
+            else:
+                omissions.append("older_coverage_notes")
+        for item, suffix in reversed(host_results):
+            if not any(item is message for message in recent_flat):
+                item["content"] += suffix
+                continue
+            addition = _size(suffix) - 2
+            if total + addition <= budget:
+                item["content"] += suffix
+                total += addition
+            else:
+                omissions.append("refetchable_host_result")
         kept_optional = []
         # Never trim part of a skill guide: a truncated guide might remove a guard.
         for fragment in optional:
@@ -177,4 +249,5 @@ class ContextEngine:
         if estimate > budget:
             raise ContextBudgetExceeded("Serialized request exceeds context budget")
         return PreparedContext(messages=prepared, tools=schemas, estimated_chars=estimate,
-                               omissions=tuple(dict.fromkeys(omissions)))
+                               omissions=tuple(dict.fromkeys(omissions)),
+                               available_for_tool_results=available_for_tool_results)

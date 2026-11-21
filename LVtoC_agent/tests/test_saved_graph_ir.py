@@ -59,6 +59,31 @@ def emit(module):
     return namespace
 
 
+def test_workbench_c_contract_uses_saved_labels_and_independent_compile_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lv_trans.saved_graph import c_verification
+
+    module = fixture()
+    bindings = module.body[0].attrs["connector_bindings"]
+    next(b for b in bindings if b["direction"] == "output" and b["slot"] is not None)["public_name"] = "out}value"
+    header, source = CGenerator().generate(module, [])
+    header_file = tmp_path / "Fixture.h"
+    source_file = tmp_path / "Fixture.c"
+    header_file.write_text(header, encoding="utf-8")
+    source_file.write_text(source, encoding="utf-8")
+    artifact = {"source_file": str(source_file), "header_file": str(header_file), "compile": "not_run"}
+    monkeypatch.setattr(c_verification, "_windows_compiler", lambda: None)
+    workspace = SimpleNamespace(path=tmp_path)
+    c_verification.verify_saved_c(module, artifact, workspace)
+    assert artifact["contract"]["status"] == "passed"
+    assert artifact["compile"] == "not_run"
+
+    source_file.write_text(source.replace('"out}value"', '"different"'), encoding="utf-8")
+    c_verification.verify_saved_c(module, artifact, workspace)
+    assert artifact["contract"]["status"] == "failed"
+    assert artifact["contract"]["violations"] == ["public connector outputs differ from saved slots"]
+
+
 def test_ir_only_roundtrip_and_connector_projection():
     module = fixture()
     restored = module_from_dict(json.loads(json.dumps(module_to_dict(module))))
@@ -282,6 +307,20 @@ int main(void) {
     sg_value *column=sg_builtin(&c,"_front.index_column",2,indexes);
     CHECK(!c.status && column->length==2 && sg_i(column->items[0])==7 && sg_i(column->items[1])==0);
     CHECK(isnan(sg_d(sg_numeric_unary(&c,"sqrt",sg_int(&c,-1),"NumFloat64"))));
+    CHECK(sg_d(sg_numeric_unary(&c,"ceil",sg_real(&c,1.25),"NumFloat64"))==2.0);
+    sg_value *transposed=sg_transpose_matrix(&c,matrix);
+    CHECK(!c.status && sg_i(transposed->items[1]->items[0])==7);
+    sg_value *insert=sg_pair(&c,right,sg_int(&c,1));
+    sg_value *columns=sg_insert_columns(&c,matrix,1,sg_seq(&c,SG_ARRAY,1,&insert,NULL),sg_real(&c,0.0));
+    CHECK(!c.status && columns->items[0]->length==3 && columns->items[1]->items[1]->kind==SG_REAL);
+    sg_value *spans[]={sg_pair(&c,sg_int(&c,0),NULL),sg_pair(&c,sg_int(&c,1),sg_int(&c,1))};
+    sg_value *section=sg_subset_axes(&c,matrix,sg_seq(&c,SG_ARRAY,2,spans,NULL),0);
+    CHECK(!c.status && section->length==2 && section->items[0]->length==1 && sg_i(section->items[0]->items[0])==7);
+    sg_value *toeplitz=sg_special_matrix(&c,2,0,left,right);
+    CHECK(!c.status && sg_d(toeplitz->items[0]->items[1]->items[0])==sg_d(left->items[1]));
+    sg_value *ramp=sg_ramp_pattern(&c,4,2.0,16.0,0,1);
+    CHECK(!c.status && sg_d(ramp->items[0]->items[2])==7.999999999999999);
+    CHECK(sg_i(sg_ramp_pattern(&c,1,0.0,1.0,0,0)->items[1])==-20006);
     sg_dispose(&c); sg_init(&c); c.limit=1;
     CHECK(!sg_int(&c,7) && c.status==SG_BUDGET); sg_dispose(&c); sg_init(&c);
     sg_arg hls[]={{NULL,NULL}};
@@ -592,6 +631,7 @@ def test_saved_ramp_and_polynomial_kernels_preserve_native_endpoints_and_order()
     assert runtime.ramp_pattern(4, 0.0, 8.0, True, 1) == ([], -20140)
     assert runtime.ramp_pattern(4, 2.0, 6.0, False, 2) == ([], -20061)
     assert runtime.ramp_pattern(4, 2.0, 16.0, False, 1)[0] == pytest.approx([2.0, 4.0, 8.0, 16.0])
+    assert runtime.ramp_pattern(4, 2.0, 16.0, False, 1)[0][2] == 7.999999999999999
     assert runtime.multiply_polynomials([1.0, 2.0], [3.0, 4.0]) == ([3.0, 10.0, 8.0], 0)
 
 
@@ -934,6 +974,79 @@ def test_python_saved_matrix_indexes_and_real_primitives():
     assert numeric_unary("sqrt", [4, 9], "NumFloat32") == [2.0, 3.0]
 
 
+def test_saved_column_insert_and_subset_bind_the_wired_dimension():
+    from types import SimpleNamespace
+    from lv_trans._vendor.lvkit.codegen import nodes
+    from lv_trans.saved_graph import graph_runtime, lv_runtime
+    from lv_trans.saved_graph.graph_rules import graph_rules
+
+    scalar = SimpleNamespace(kind="primitive", underlying_type="NumFloat64")
+    integer = SimpleNamespace(kind="primitive", underlying_type="NumInt32")
+    def array(rank):
+        return SimpleNamespace(kind="array", dimensions=rank, element_type=scalar,
+                               typedef_name=None, typedef_path=None)
+
+    def term(index, name, typ):
+        return SimpleNamespace(index=index, id=name, direction="output" if index == 1 else "input",
+                               lv_type=typ)
+
+    matrix = [[1, 2], [3, 4], [5, 6]]
+    values = {"matrix": matrix, "col": 1, "block": [[7, 8], [9, 10]], "vector": [11, 12, 13, 14]}
+    node = SimpleNamespace(id="insert", name="Insert Into Array", prim_id=None, node_type="aInsert",
+                           terminals=[term(0, "matrix", array(2)), term(1, "out", array(2)),
+                                      term(2, "row", integer), term(3, "col", integer),
+                                      term(4, "block", array(2)), term(5, "vector", array(1))])
+    ctx = SimpleNamespace(is_wired=lambda key: key in values,
+                          resolve=lambda key: key if key in values else None,
+                          make_output_var=lambda name, *args, **kwargs: name)
+
+    def run():
+        fragment = nodes._generate_primitive(node, ctx)
+        namespace = dict(values, _front=graph_runtime, _lv=lv_runtime)
+        exec(compile(ast.Module(body=fragment.statements, type_ignores=[]), "<saved array>", "exec"), namespace)
+        return namespace[fragment.bindings["out"]]
+
+    with graph_rules(None):
+        assert run() == [[1, 7, 8, 11, 2], [3, 9, 10, 12, 4], [5, 0, 0, 13, 6]]
+        assert isinstance(run()[2][1], float)
+        assert matrix == [[1, 2], [3, 4], [5, 6]]
+        values["col"] = 3
+        assert run() == matrix
+        values.update(matrix=[], col=0)
+        node.terminals.pop()
+        assert run() == values["block"]
+        values["row"] = 0
+        with pytest.raises(ValueError, match="one wired index"):
+            run()
+        del values["row"]
+        node.node_type = "subset"
+        node.terminals[2:] = [term(i, name, integer) for i, name in
+                              enumerate(("row", "rows", "col", "cols"), 2)]
+        values.update(matrix=matrix, col=1)
+        assert run() == [[2], [4], [6]]
+        values.update(row=-1, rows=2, cols=0)
+        assert run() == [[], []]
+        assert lv_runtime.array_subset([1, 2, 3], -1, 2) == [1, 2]
+        assert lv_runtime.array_subset([1, 2, 3], 0, -1) == []
+
+
+def test_saved_case_initializes_unwired_matrix_output_per_call():
+    from types import SimpleNamespace
+    from lv_trans._vendor.lvkit.codegen.nodes.case import _pre_declare_outputs
+
+    outer = SimpleNamespace(id="out", direction="output", lv_type=SimpleNamespace(kind="array"))
+    node = SimpleNamespace(terminals=[outer])
+    ctx = SimpleNamespace(parameter_var_names=lambda: set(), tunnels=lambda node: [])
+    statements = _pre_declare_outputs(node, {"out": "result"}, ctx)
+    first, second = {}, {}
+    tree = ast.fix_missing_locations(ast.Module(body=statements, type_ignores=[]))
+    code = compile(tree, "<case output>", "exec")
+    exec(code, first)
+    first["result"].append(1)
+    exec(code, second)
+    assert second["result"] == []
+
+
 def test_saved_array_arithmetic_uses_terminal_shape_width_and_inversion():
     from types import SimpleNamespace
 
@@ -968,6 +1081,13 @@ def test_saved_array_arithmetic_uses_terminal_shape_width_and_inversion():
         node.node_type, node.prim_id = "prim", 1051
         fragment = nodes._generate_primitive(node, ctx)
         assert execute(fragment, -128, [[1, 4], [2, -3]]) == [[-127, -124], [-126, 125]]
+        node.prim_id, node.terminals = 1057, [output, left]
+        left.index = 1
+        assert execute(nodes._generate_primitive(node, ctx), left=[[127, -1]]) == [[-128, 0]]
+        node.prim_id = 1058
+        assert execute(nodes._generate_primitive(node, ctx), left=[[-128, 0]]) == [[127, -1]]
+        matrix.element_type, node.prim_id = double, 1076
+        assert execute(nodes._generate_primitive(node, ctx), left=[[1.2, -1.5]]) == [[2.0, -1.0]]
 
 
 def test_fresh_graph_index_rows_and_search_scope():
@@ -1081,14 +1201,14 @@ def test_worker_saved_cluster_defaults_are_fresh_and_keep_variant():
         pytest.skip("lvkit worker requires Python 3.10")
     pytest.importorskip("networkx")
     pytest.importorskip("PIL")
-    from types import SimpleNamespace as NS
+    from lv_trans._vendor.lvkit.models import ClusterField, LVType, LVTypeKind
     from lv_trans.saved_graph.graph_rules import cluster_constant
     from lv_trans.saved_graph import graph_runtime
-    numeric = NS(kind="primitive", underlying_type="NumInt32")
-    variant = NS(kind="primitive", underlying_type="LVVariant")
-    array = NS(kind="array", element_type=numeric)
-    cluster = NS(kind="cluster", fields=[NS(name="Saved Values", type=array),
-                                         NS(name="Variant", type=variant)])
+    numeric = LVType(LVTypeKind.PRIMITIVE, underlying_type="NumInt32")
+    variant = LVType(LVTypeKind.PRIMITIVE, underlying_type="LVVariant")
+    array = LVType(LVTypeKind.ARRAY, element_type=numeric, dimensions=1)
+    cluster = LVType(LVTypeKind.CLUSTER, fields=[ClusterField("Saved Values", array),
+                                                 ClusterField("Variant", variant)])
     expression = cluster_constant(cluster, "{'Saved Values': [7, -1], 'Variant': Variant()}")
     values = [eval(expression, {"_front": graph_runtime}) for _ in range(2)]
     assert values[0] == ([7, -1], None)

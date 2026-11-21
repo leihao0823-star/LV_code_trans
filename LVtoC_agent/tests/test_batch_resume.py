@@ -527,7 +527,11 @@ def test_matching_generation_validates_current_facts_before_reuse(batch_case, mo
     assert resumed.items[0].status == TaskStatus.REUSED.value
     assert resumed.items[0].artifact["status"] == first.items[0].artifact["status"]
     assert resumed.items[0].cache["decision"] == "validated_resume"
-    assert len(checks) == 1 and checks[0]["source_identity"]
+    decisions = [row for row in checks if row.get("allow_requalify", True)]
+    assert len(decisions) == 1 and decisions[0]["source_identity"]
+    # SDK access and the commit barrier independently recheck the same generation.
+    assert len(checks) > 1
+    assert all(row["source_identity"] == decisions[0]["source_identity"] for row in checks)
     assert len(case.agent.calls) == len(case.generated) == 1
     assert _assert_current_task(case, target).attempts == attempts + 1
 

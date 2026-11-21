@@ -21,11 +21,14 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
         super().__init__(**options)
         self._thread = None
         self._connectors = OrderedDict()
+        self.authorize_dependency = None
 
     def fork(self, workspace):
-        return type(self)(workspace=workspace, allowed_roots=self.allowed_roots,
-                          vilib_root=self.vilib_root, external_calls=self.external_calls,
-                          timeout_seconds=self.timeout_seconds, max_response_bytes=self.max_response_bytes)
+        reader = type(self)(workspace=workspace, allowed_roots=self.allowed_roots,
+                            vilib_root=self.vilib_root, external_calls=self.external_calls,
+                            timeout_seconds=self.timeout_seconds, max_response_bytes=self.max_response_bytes)
+        reader.authorize_dependency = self.authorize_dependency
+        return reader
 
     def parser_environment(self):
         runtime = {"transport": "host", "python": sys.version, "packages": {}}
@@ -86,7 +89,18 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
                 from .._vendor.lvkit import staging
 
                 try:
-                    result = read_saved_graph(payload, self._connectors, checkpoint=checkpoint)
+                    options = {}
+                    authorize_read = self.authorize_dependency
+                    if authorize_read is not None:
+                        def authorize(dependency):
+                            checkpoint()
+                            if not authorize_read(dependency):
+                                return False
+                            if dependency not in self.allowed_roots:
+                                self.allowed_roots += (dependency,)
+                            return True
+                        options["authorize_dependency"] = authorize
+                    result = read_saved_graph(payload, self._connectors, checkpoint=checkpoint, **options)
                     checkpoint()
                     raw = json.dumps(result, ensure_ascii=True, allow_nan=False,
                                      separators=(",", ":")).encode("ascii")
