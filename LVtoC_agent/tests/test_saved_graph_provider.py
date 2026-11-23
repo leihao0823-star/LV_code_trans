@@ -586,7 +586,7 @@ def test_saved_graph_cache_is_detached_source_checked_and_cancel_aware(owned, mo
     assert session.extract(request).errors[0]["code"] == "CANCELED"
 
 
-def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
+def graph_replies(sources, calls, *, failed=()):
     """Finite saved graph fixture with independently chosen failed dependencies."""
     replies = {}
     for source in sources:
@@ -608,6 +608,11 @@ def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
         module = build_saved_graph_module(str(source), graph, program, pane, source_sha256=digest)
         replies[str(source)] = {"protocol": 1, "ok": True, "ir": module_to_dict(module),
                                "sources": {str(source): digest}}
+    return replies
+
+
+def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
+    replies = graph_replies(sources, calls, failed=failed)
     reply_file = provider.workspace.path / "fixture-replies.json"
     reply_file.write_text(json.dumps(replies), encoding="utf-8")
     code = """import json, sys
@@ -1221,6 +1226,34 @@ def test_host_parser_pending_until_actual_thread_and_staging_release(tmp_path, m
                 owner._thread.join(3)
             storage.finish(owner.workspace.unit_id, discard=True, released=lambda owner=owner: not owner.resource_observation().pending)
         storage.close()
+
+
+def test_host_tree_finishes_each_read_before_starting_sibling_deadlines(tmp_path, monkeypatch):
+    from lv_trans.composition.saved_graph import conversion_session
+    from lv_trans.saved_graph import inprocess_provider
+
+    root, left, right = (tmp_path / name for name in ("Main.vi", "Left.vi", "Right.vi"))
+    for path in (root, left, right):
+        path.write_bytes(path.name.encode("ascii"))
+    replies = graph_replies([root, left, right], {root.name: [left, right]})
+    events = []
+
+    def parse(payload, connectors, *, checkpoint):
+        path = payload["vi_path"]
+        events.append(("start", Path(path).name))
+        return dict(replies[path], request_id=payload["request_id"])
+
+    monkeypatch.setattr(inprocess_provider, "read_saved_graph", parse)
+    with conversion_session(tmp_path / "run", source_roots=[tmp_path], config={}) as session:
+        # Separate lanes would start deadlines while siblings wait for the shared rule hooks.
+        monkeypatch.setattr(session.provider, "fork", lambda ws: pytest.fail("unexpected sibling reader"))
+        _, tree, _ = session.walk([root], on_node=lambda path, ok, count: events.append(("done", path.name)))
+        assert tree.succeeded == tree.total == 3
+        assert not tree.truncated_reason
+        assert events[:2] == [("start", root.name), ("done", root.name)]
+        started = events[::2]
+        assert sorted(name for _, name in started) == sorted([root.name, left.name, right.name])
+        assert events == [(phase, name) for _, name in started for phase in ("start", "done")]
 
 
 def test_host_parser_uses_request_local_cache_and_connector_state(owned, monkeypatch):

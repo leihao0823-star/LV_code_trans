@@ -17,6 +17,10 @@ from .saved_graph_reader import read_saved_graph
 
 
 class InProcessSavedGraphProvider(_SavedGraphProvider):
+    # Graph builds share process-wide rule hooks. Queue sibling VIs before
+    # starting their individual read deadlines.
+    max_parallel_readers = 1
+
     def __init__(self, **options):
         super().__init__(**options)
         self._thread = None

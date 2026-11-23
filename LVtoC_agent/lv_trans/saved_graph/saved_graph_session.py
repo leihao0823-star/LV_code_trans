@@ -33,7 +33,7 @@ class SavedGraphSession(ResourceOwner):
         self._derived_members = {}
         self.persistent_sources = persistent_sources
         self.persisted_hits = 0
-        self.parse_workers = max(1, min(4, int(parse_workers)))
+        self.parse_workers = max(1, min(4, int(parse_workers), getattr(provider, "max_parallel_readers", 4)))
         self._readers = []
         self._reader_lock = threading.Lock()
 
