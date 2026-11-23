@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -368,14 +368,35 @@ class ManagedStorage:
             self._measure(row)
             self._admit(self._row(unit_id), extra_bytes, extra_files)
 
+    @contextmanager
+    def temporary_outputs(self, unit_id: str):
+        """Charge external outputs, then release them atomically with quota scans."""
+        cleanup = ExitStack()
+        try:
+            yield cleanup
+        finally:
+            with self._lock:
+                try:
+                    self.checkpoint(unit_id)
+                finally:
+                    try:
+                        cleanup.close()
+                    finally:
+                        self.checkpoint(unit_id)
+
     def _admit(self, row: Any, extra_bytes: int, extra_files: int) -> None:
         if row["role"] != "active" or not self._leases.get(row["id"], 0):
             raise OSError("Workspace has no active writer")
         transient_bytes, _ = self._transient_usage()
-        if (row["bytes"] + extra_bytes > self.policy.workspace_max_bytes
-                or row["files"] + extra_files > self.policy.workspace_max_files
-                or transient_bytes + extra_bytes > self.policy.active_max_bytes):
-            self._quota()
+        for metric, requested, limit, label in (
+            ("workspace_max_files", row["files"] + extra_files, self.policy.workspace_max_files, "本轮工作区文件数"),
+            ("workspace_max_bytes", row["bytes"] + extra_bytes, self.policy.workspace_max_bytes, "本轮工作区字节数"),
+            ("active_max_bytes", transient_bytes + extra_bytes, self.policy.active_max_bytes, "活动存储总字节数"),
+        ):
+            if requested > limit:
+                raise WorkbenchError(WorkbenchErrorCode.storage_quota,
+                    "中间文件达到存储限额：{}需要 {}，上限 {}。".format(label, requested, limit),
+                    {"metric": metric, "requested": requested, "limit": limit})
 
     def write_text(self, unit_id: str, path: Path, text: str, *, encoding: str = "utf-8", commit_guard=None) -> int:
         if encoding.lower().replace("-", "") != "utf8":

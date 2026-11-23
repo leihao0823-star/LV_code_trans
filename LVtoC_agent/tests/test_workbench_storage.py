@@ -37,8 +37,10 @@ def test_shared_output_port_budgets_workers_binary_and_atomic_guards(tmp_path):
         with pytest.raises(WorkbenchError), open_output_stream(unit.path / "oversize.bin", "wb") as stream:
             stream.write(b"x" * 2001)
         assert not (unit.path / "oversize.bin").exists()
-        with pytest.raises(WorkbenchError):
+        with pytest.raises(WorkbenchError) as blocked:
             write_output_bytes(unit.path / "large.bin", b"x" * 2001)
+        assert blocked.value.details["metric"] == "workspace_max_bytes"
+        assert blocked.value.details["requested"] > blocked.value.details["limit"]
         from contextlib import contextmanager
         @contextmanager
         def cancelled_commit():

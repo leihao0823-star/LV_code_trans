@@ -1256,6 +1256,52 @@ def test_host_tree_finishes_each_read_before_starting_sibling_deadlines(tmp_path
         assert events == [(phase, name) for _, name in started for phase in ("start", "done")]
 
 
+def test_host_releases_only_xml_after_each_read_and_charges_its_peak(tmp_path, monkeypatch):
+    from lv_trans._vendor.lvkit.cache_paths import request_cache
+    from lv_trans._vendor.lvkit.extractor import _cache_target
+    from lv_trans.composition.saved_graph import create_provider
+    from lv_trans.saved_graph import inprocess_provider
+    from lv_trans.workbench.storage import StoragePolicy
+
+    source = tmp_path / "Repeated.vi"
+    source.write_bytes(b"saved fixture")
+    store = ManagedStorage(tmp_path / "store", policy=StoragePolicy(workspace_max_files=10),
+                           maintenance_seconds=0)
+    workspace = store.begin("read-xml")
+    provider = create_provider(workspace, source_roots=[source], config={})
+    slots = []
+    file_count = 6
+
+    def parse(payload, connectors, *, checkpoint):
+        cache = Path(payload["cache"])
+        with request_cache(cache):
+            slot = _cache_target(source)
+            slot.mkdir(parents=True)
+            slots.append(slot)
+            for index in range(file_count):
+                (slot / str(index)).write_bytes(b"xml")
+            return dict(fixture_reply(source), request_id=payload["request_id"])
+
+    monkeypatch.setattr(inprocess_provider, "read_saved_graph", parse)
+    member = workspace.path / "cache" / "llb" / "member.vi"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"derived dependency")
+    try:
+        for _ in range(3):
+            assert provider.extract(ExtractionRequest(source)).ok
+            assert not slots[-1].exists()
+            assert member.read_bytes() == b"derived dependency"
+        file_count = 12
+        result = provider.extract(ExtractionRequest(source))
+        assert result.errors[0]["code"] == "GRAPH_STORAGE_FAILED"
+        assert "本轮工作区文件数" in result.errors[0]["message"]
+        assert not slots[-1].exists()
+        assert member.is_file()
+    finally:
+        store.finish(workspace.unit_id)
+        store.close()
+
+
 def test_host_parser_uses_request_local_cache_and_connector_state(owned, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from lv_trans.composition.saved_graph import create_provider

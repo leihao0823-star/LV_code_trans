@@ -44,6 +44,7 @@ from lv_trans._vendor.lvkit.cache_paths import (  # noqa: E402
     global_cache_root,
     meta_fresh,
     request_cache_root,
+    request_xml_root,
     touch_if_stale,
     vi_cache_slot,
     write_meta,
@@ -112,7 +113,7 @@ def _cache_target(vi_path: Path) -> Path:
     if owned is not None:
         # The request already owns the cache and the slot hashes both source
         # identity and bytes. Keep space for the longest pylabview sidecars.
-        return vi_cache_slot(owned / "extract" / "slot", vi_path)
+        return vi_cache_slot(request_xml_root(owned) / "slot", vi_path)
     cleanup_legacy_cache()
     target, _, _ = classify(vi_path, "extract")
     return target

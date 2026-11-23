@@ -2193,14 +2193,16 @@ class RuntimeCore(SubtaskCoordinator):
                             and item.get("path") != result.get("vi_path")), None)
             if missing:
                 hint = "解析调用接口所需的依赖超出本轮只读范围：{}。重新解析时可在权限提示中核对并允许访问。".format(missing)
-        dependency_hints = list(dict.fromkeys(
+        if not blockers and not tool_failure and any("达到存储限额" in reason for reason in reasons):
+            hint = "可在工作台的存储设置中查看对应限额。"
+        diagnostic_hints = list(dict.fromkeys(
             str(issue.get("message") or issue.get("detail") or "") for result in failures
             for issue in (result.get("diagnostics") or []) if isinstance(issue, dict)
             and issue.get("code") in {"VILIB_ROOT_UNCONFIGURED", "VILIB_DEPENDENCY_MISSING",
-                                      "PACKED_EXTERNAL_CONTRACT_REQUIRED"}
+                                      "PACKED_EXTERNAL_CONTRACT_REQUIRED", "GRAPH_STORAGE_FAILED"}
         ))
-        if dependency_hints:
-            hint = "\n".join(filter(None, dependency_hints + ([hint] if blockers or tool_failure else [])))
+        if diagnostic_hints:
+            hint = "\n".join(filter(None, diagnostic_hints + ([hint] if blockers or tool_failure else [])))
         return ("\nVI 读取失败或跳过 {} 项。\n{}\n{}\n").format(
             len(failures), "\n".join("- " + reason for reason in reasons), hint)
 

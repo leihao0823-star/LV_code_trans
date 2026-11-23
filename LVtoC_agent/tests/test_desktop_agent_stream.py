@@ -199,6 +199,18 @@ def test_terminal_broken_target_finishes_without_another_tool_round(pre_read):
     assert registry.executed == [("inspect_vi", {"vi_path": r"D:\broken.vi"})]
     assert client.termination.reason == TerminationReason.FAILED
 
+def test_storage_quota_notice_preserves_the_limit_and_omits_source_path_advice():
+    from lv_trans.agent.runtime import RuntimeCore
+
+    detail = "中间文件达到存储限额：本轮工作区文件数需要 4001，上限 4000。"
+    for failure in ({"error": "WorkbenchError: " + detail},
+                    {"errors": ["GRAPH_STORAGE_FAILED"],
+                     "diagnostics": [{"code": "GRAPH_STORAGE_FAILED", "message": detail}]}):
+        notice = RuntimeCore._inspection_failure_notice([failure])
+        assert detail in notice
+        assert "核对目标路径" not in notice
+
+
 def test_tool_readiness_failure_notice_does_not_blame_target_vi():
     from lv_trans.agent.runtime import RuntimeCore
 

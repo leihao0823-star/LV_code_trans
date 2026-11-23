@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import shutil
+from tempfile import TemporaryDirectory
 import threading
 import time
 from pathlib import Path
@@ -53,6 +54,7 @@ from lv_trans._vendor.lvkit import staging
 # ── Cache root ──────────────────────────────────────────────────────────────
 
 _request_root = ContextVar("saved_vi_cache_root", default=None)
+_read_xml_root = ContextVar("saved_vi_read_xml_root", default=None)
 _extraction_roots = ContextVar("saved_vi_library_roots", default=(None, None))
 
 
@@ -70,6 +72,22 @@ def request_cache(root):
 
 def request_cache_root():
     return _request_root.get()
+
+
+@contextmanager
+def temporary_xml_slots(cache):
+    """Keep reusable XML slots for one host read, including its connector reads."""
+    with TemporaryDirectory(prefix="x", dir=cache) as directory:
+        token = _read_xml_root.set(Path(directory))
+        try:
+            yield
+        finally:
+            _read_xml_root.reset(token)
+
+
+def request_xml_root(cache):
+    slots = _read_xml_root.get()
+    return slots if slots is not None and slots.parent == cache else cache / "extract"
 
 
 def vi_cache_slot(target, path):

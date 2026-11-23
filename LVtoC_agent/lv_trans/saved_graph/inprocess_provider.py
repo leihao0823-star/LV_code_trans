@@ -91,8 +91,11 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
         def execute():
             try:
                 from .._vendor.lvkit import staging
+                from .._vendor.lvkit.cache_paths import temporary_xml_slots
 
-                try:
+                with self.workspace.storage.temporary_outputs(self.workspace.unit_id) as cleanup:
+                    cleanup.callback(staging.release_cache, cache)
+                    cleanup.enter_context(temporary_xml_slots(cache))
                     options = {}
                     authorize_read = self.authorize_dependency
                     if authorize_read is not None:
@@ -108,8 +111,6 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
                     checkpoint()
                     raw = json.dumps(result, ensure_ascii=True, allow_nan=False,
                                      separators=(",", ":")).encode("ascii")
-                finally:
-                    staging.release_cache(cache)
                 response.append(raw)
             except WorkbenchError as error:
                 response.append(("GRAPH_STORAGE_FAILED", str(error), "storage"))
