@@ -97,6 +97,7 @@ class SubVIAnalysisJob:
     child_paths: List[str] = field(default_factory=list)
     outline: List[str] = field(default_factory=list)
     child_summaries: List[ChildAnalysisSummary] = field(default_factory=list)
+    parse_degraded: bool = False
 
     def __post_init__(self) -> None:
         if not self.vi_name:
@@ -152,3 +153,4 @@ class SubVIAnalysisOutcome:
     cached: bool = False
     artifact_path: str = ""
     elapsed_seconds: float = 0.0
+    evidence_kind: str = "解析原文"

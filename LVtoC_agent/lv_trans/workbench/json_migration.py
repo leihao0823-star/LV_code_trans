@@ -110,6 +110,7 @@ KNOWN_TOOL_MEMORY_FIELDS = frozenset(
         "polish_status",
         "degradation_reasons",
         "analysis_file",
+        "evidence_kind",
         "coverage_complete",
         "pseudo_total_chars",
     }

@@ -33,6 +33,7 @@ class SavedGraphSession(ResourceOwner):
         self._derived_members = {}
         self.persistent_sources = persistent_sources
         self.persisted_hits = 0
+        self._parser_implementation = None
         self.parse_workers = max(1, min(4, int(parse_workers), getattr(provider, "max_parallel_readers", 4)))
         self._readers = []
         self._reader_lock = threading.Lock()
@@ -50,6 +51,9 @@ class SavedGraphSession(ResourceOwner):
     def refresh_sources(self):
         """Honor an explicit reread without deleting other requests' material."""
         self.persistent_sources = False
+        reset = getattr(self.provider, "reset_read_cache", None)
+        if reset is not None:
+            reset()
         self._cache.clear()
         self._cache_bytes = 0
 

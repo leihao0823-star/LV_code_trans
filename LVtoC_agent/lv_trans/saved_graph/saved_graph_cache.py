@@ -17,7 +17,6 @@ from .saved_graph_provider import SavedGraphArtifact
 from .saved_graph_sdk import _digest, _fingerprint, _identity, _implementation
 
 
-GRAPH_POINTER = "reports/saved_graph_sources.json"
 _LIMIT = 64 * 1024 * 1024
 
 
@@ -36,57 +35,60 @@ def _publish(workspace, name, content, context=None):
     return True
 
 
-def _parser_key(provider):
-    return _digest({"implementation": _implementation(), "provider": provider.name,
-                    "runtime": provider.parser_environment(), "vilib": provider.vilib_root,
-                    "external_calls": provider.external_calls})
-
-
 class SavedSources:
     def __init__(self, session):
         self.session = session
-        self.old = {}
-        self.origins = {}
         self.hits = 0
-        self.old_root = None
-        self.key = _parser_key(session.provider)
+        from .._vendor.lvkit.text_encoding import labview_text_encoding
 
-    def load(self, pointer):
-        if pointer is None:
-            return
-        try:
-            doc = json.loads(self.session.workspace.storage.read_sealed_material(pointer, limit=_LIMIT))
-            if doc["schema"] != 1 or doc["key"] != self.key or len(doc["graphs"]) > self.session.max_nodes:
-                return
-            self.old_root = pointer.parent.parent
-            self.origins = doc["origins"]
-            self.old = doc["graphs"]
-        except (ValueError, KeyError, OSError, TypeError, WorkbenchError):
-            self.old = {}
+        provider = session.provider
+        if session._parser_implementation is None:
+            session._parser_implementation = _digest([_implementation(), provider.parser_environment()])
+        self.key = _digest([session._parser_implementation, provider.name, provider.vilib_root,
+                            provider.external_calls, labview_text_encoding()])
+
+    def _name(self, identity):
+        return "reports/vi-{}.json".format(_digest([self.key, identity]))
 
     def get(self, path):
         current = self.session
+        if current.cancelled:
+            return None
         path = Path(path)
         identity = _identity(path, current._derived_members)
-        raw = self.old.get(identity)
-        if raw is None or current.cancelled:
-            return None
+        name = self._name(identity)
+        workspace = current.workspace
+        local = workspace.path / name
+        if local.is_file():
+            with workspace.storage.lease(workspace.unit_id):
+                return self._read(local, identity, path)
+        with workspace.storage.borrow_latest(name, sealed=True) as pointer:
+            if pointer is not None:
+                return self._read(pointer, identity, path)
+        return None
+
+    def _read(self, pointer, identity, path):
+        current = self.session
+        old_root = pointer.parent.parent
         try:
-            artifact = SavedGraphArtifact(**raw)
+            doc = json.loads(current.workspace.storage.read_sealed_material(pointer, limit=_LIMIT))
+            if (doc["schema"], doc["key"], doc["identity"]) != (2, self.key, identity):
+                return None
+            artifact = SavedGraphArtifact(**doc["graph"])
             archived = {}
             for source, digest in artifact.diagnostics["sources"].items():
-                origin = self.origins.get(_key(source))
+                origin = doc["origins"].get(_key(source))
                 real = Path(origin["archive"] if origin else source).resolve(strict=True)
                 if not any(real == root or root in real.parents for root in current.provider.allowed_roots):
                     return None
                 if origin:
                     # Never follow a member outside the leased unit.
-                    Path(source).resolve(strict=True).relative_to(self.old_root)
+                    Path(source).resolve(strict=True).relative_to(old_root)
                     archived[source] = origin
                 if hashlib.sha256(Path(source).read_bytes()).hexdigest() != digest:
                     return None
             artifact = replace(artifact, diagnostics=dict(artifact.diagnostics, derived_members=archived))
-            admitted = _admit(current, SimpleNamespace(workspace=SimpleNamespace(path=self.old_root)), artifact)
+            admitted = _admit(current, SimpleNamespace(workspace=SimpleNamespace(path=old_root)), artifact)
             if not admitted.ok or _key(admitted.vi_path) != _key(path):
                 return None
             self.hits += 1
@@ -99,8 +101,18 @@ class SavedSources:
     def save(self, artifacts):
         session = self.session
         origins = session._derived_members
-        return _publish(session.workspace, GRAPH_POINTER, {"schema": 1, "key": self.key,
-            "origins": origins, "graphs": {_identity(key, origins): asdict(a) for key, a in artifacts.items()}})
+        for path, artifact in artifacts.items():
+            identity = _identity(path, origins)
+            name = self._name(identity)
+            if artifact.diagnostics.get("cache") == "source_verified" and (session.workspace.path / name).is_file():
+                continue
+            relevant = {}
+            for source in artifact.diagnostics["sources"]:
+                key = _key(source)
+                if key in origins:
+                    relevant[key] = origins[key]
+            _publish(session.workspace, name, {"schema": 2, "key": self.key, "identity": identity,
+                "origins": relevant, "graph": asdict(artifact)})
 
 
 @contextmanager
@@ -113,9 +125,7 @@ def borrow_saved_sources(session):
     except (OSError, ValueError):
         yield None
         return
-    with session.workspace.storage.borrow_latest(GRAPH_POINTER, sealed=True) as pointer:
-        cache.load(pointer)
-        yield cache
+    yield cache
 
 
 class SavedEmissionCache:

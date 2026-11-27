@@ -285,8 +285,9 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
     def _read_vi_section(self, vi_path, offset, max_chars):
         result = super()._read_vi_section(vi_path, offset, max_chars)
         payload = self._saved_inspections[self._inspection_cache_key(vi_path)]
-        for key in ("representation", "degraded", "diagnostics", "error_codes", "canceled"):
-            result[key] = payload[key]
+        for key in ("representation", "degraded", "diagnostics", "error_codes", "canceled", "ir_file"):
+            if key in payload:
+                result[key] = payload[key]
         return result
 
     def _inspect_vi_batch(self, vi_path_values, *, progress_tool="inspect_vi_batch"):

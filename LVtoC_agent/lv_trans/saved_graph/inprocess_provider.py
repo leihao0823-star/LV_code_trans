@@ -24,8 +24,14 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
     def __init__(self, **options):
         super().__init__(**options)
         self._thread = None
-        self._connectors = OrderedDict()
         self.authorize_dependency = None
+        self.reset_read_cache()
+
+    def reset_read_cache(self):
+        from .._vendor.lvkit.cache_paths import ConnectorXmlCache
+
+        self._connectors = OrderedDict()
+        self._connector_xml = ConnectorXmlCache()
 
     def fork(self, workspace):
         reader = type(self)(workspace=workspace, allowed_roots=self.allowed_roots,
@@ -95,7 +101,7 @@ class InProcessSavedGraphProvider(_SavedGraphProvider):
 
                 with self.workspace.storage.temporary_outputs(self.workspace.unit_id) as cleanup:
                     cleanup.callback(staging.release_cache, cache)
-                    cleanup.enter_context(temporary_xml_slots(cache))
+                    cleanup.enter_context(temporary_xml_slots(cache, self._connector_xml, path))
                     options = {}
                     authorize_read = self.authorize_dependency
                     if authorize_read is not None:

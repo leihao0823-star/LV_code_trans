@@ -669,6 +669,95 @@ def test_round_exhaustion_retains_bounded_synthesis_but_is_not_success(monkeypat
     assert all('choices' not in event.data for event in events)
 
 
+@pytest.mark.parametrize("entry", ["preflight", "inspect_vi", "read_vi_section"])
+def test_focused_large_saved_graph_uses_budgeted_synthesis(monkeypatch, tmp_path, entry):
+    from pathlib import Path
+
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.saved_graph.saved_graph_budget import saved_graph_budget_profile
+
+    source = tmp_path / "IOExpansion_Tran_2040_IPTrans_44_AO_Mapping.vi"
+    source.touch()
+    raw = json.dumps({"representation": "saved-graph-ir-json", "ir": {
+        "vi_path": str(source), "padding": "x" * 712000}})
+    logic = "ip_selector = ip_selector_array[slot]\npacked = join_numbers(ip_selector, ip_index, 16)"
+    rendered = []
+
+    def render(job):
+        rendered.append(job.pseudo_code)
+        return "框图逻辑文本", logic
+
+    monkeypatch.setattr("lv_trans.agent.joint_analysis._logic_text", render)
+
+    class SavedRegistry(Registry):
+        def _validated_vi_path(self, path):
+            assert Path(path) == source
+            return source
+
+        def _full_pseudo_for(self, path):
+            assert Path(path) == source
+            return raw
+
+        def execute(self, name, arguments):
+            self.executed.append((name, arguments))
+            assert Path(arguments["vi_path"]) == source
+            result = {"tool": name, "ok": True, "vi_path": str(source),
+                      "representation": "saved-graph-ir-json"}
+            if name == "read_vi_section":
+                result.update(total_chars=len(raw), section_text=raw[:500], offset=0, next_offset=500)
+            else:
+                assert name == "inspect_vi"
+                result.update(pseudo_total_chars=len(raw), pseudo_code=raw[:12000])
+            return result
+
+    registry = SavedRegistry()
+    profile = ModelSettings(api_key="test-key", max_input_chars=24000)
+    runtime = AgentRuntime(profile)
+    ledger = TaskLedger("focused-saved-vi", finite_profile=saved_graph_budget_profile())
+    runtime.bind_execution_context(ExecutionContext(ledger))
+    question = "IP44 AO 中补充 selector 和 index 拼成 I32 之前的数据结构"
+    post = [Response({"role": "assistant", "content": "基于框图的答复"})]
+    if entry == "preflight":
+        question = '解析 "{}"。'.format(source) + question
+    else:
+        args = {"vi_path": str(source)}
+        if entry == "read_vi_section":
+            args.update(offset=0, max_chars=500)
+        post.insert(0, Response(tool_message(entry, args)))
+    sent = []
+    replay(monkeypatch, post, sent)
+    messages = [{"role": "user", "content": "整理各 IP 的数据生成逻辑"},
+                {"role": "assistant", "content": "上轮 IP 说明"},
+                {"role": "user", "content": question}]
+    text = "".join(runtime.agent_stream(messages, threading.Event(), registry))
+    assert runtime.termination.reason == TerminationReason.COMPLETED
+    assert rendered == [raw]
+    assert [name for name, _ in registry.executed] == ["inspect_vi" if entry == "preflight" else entry]
+    assert len(sent) == ledger.observation()["model_call"] == len(post)
+    assert "tools" not in sent[-1]
+    prompt = sent[-1]["messages"][-1]["content"]
+    assert question in prompt and "上轮 IP 说明" in prompt and logic in prompt
+    assert "1 个提交了完整逻辑文本或原文" in text and "基于框图的答复" in text
+
+
+def test_focused_view_preserves_small_report_and_explicit_raw_access(monkeypatch):
+    from lv_trans.agent.runtime import RuntimeCore
+
+    path, raw = "D:/test.vi", "x" * 4000
+    result = dict(ok=True, tool="inspect_vi", representation="saved-graph-ir-json",
+                  vi_path=path, pseudo_total_chars=len(raw), ir_file="test-ir.json")
+    registry = SimpleNamespace(materials=SimpleNamespace(read=lambda p: SimpleNamespace(pseudo=raw)),
+                               analysis_state=SimpleNamespace(accepts=lambda p: True, begin=lambda paths: None))
+    runtime = SimpleNamespace(host=registry, profile=SimpleNamespace(max_input_chars=24000))
+    monkeypatch.setattr("lv_trans.agent.runtime.analysis_logic", lambda p, text: ("核验逻辑", "return 1"))
+    plan = RuntimeCore._focused_saved_graph_plan(runtime, result, [], "解释计算过程")
+    assert plan.jobs[0].pseudo_code == raw and plan.focused_view == ("核验逻辑", "return 1")
+    assert result["ir_file"] in plan.tree_scope
+    assert RuntimeCore._focused_saved_graph_plan(runtime, result, [], "查看原始框图") is None
+    monkeypatch.setattr("lv_trans.agent.runtime.analysis_logic", lambda p, text: ("解析原文", text))
+    assert RuntimeCore._focused_saved_graph_plan(runtime, result, [], "解释计算过程") is None
+
+
 def test_public_registry_and_runtime_dispatch_share_one_adapter_gate(tmp_path):
     registry = DesktopToolRegistry(output_root=tmp_path / 'out', agent_mode='plan')
     with patch.object(registry, '_execute_authorized', return_value={'ok': True}) as adapter:

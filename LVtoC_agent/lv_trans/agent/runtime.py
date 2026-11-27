@@ -31,7 +31,7 @@ from lv_trans.agent.config import EffectiveRunConfig
 from lv_trans.agent.contracts import AgentEvent, RunMemoryUpdate, TurnTermination, TerminationReason, thaw
 from lv_trans.agent.prompts import PromptCompiler
 from lv_trans.agent.context import ContextEngine, ContextBudgetExceeded, encoded_text_chars, evidence_windows
-from lv_trans.agent.report_pages import REPORT_PAGE_GUIDE, saved_graph_pages
+from lv_trans.agent.report_pages import REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
 from lv_trans.agent.joint_analysis import JointVIAnalysis, needs_joint_analysis, stream_joint_analysis
 from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
 from lv_trans.agent.tools import ToolCatalog, ToolDispatcher, ToolBudgetExceeded
@@ -700,6 +700,7 @@ def persisted_tool_memory(
         "polish_status",
         "degradation_reasons",
         "analysis_file",
+        "evidence_kind",
         "coverage_complete",
         "pseudo_total_chars",
     ):
@@ -1335,6 +1336,43 @@ class RuntimeCore(SubtaskCoordinator):
         if pending_error is not None:
             raise pending_error
 
+    def _focused_saved_graph_plan(self, result, work, question) -> Optional[JointVIAnalysis]:
+        if not result or result.get("ok") is not True or result.get("canceled"):
+            return None
+        if result.get("representation") != "saved-graph-ir-json":
+            return None
+        # Keep explicit original-report questions on the authorized paging path.
+        if re.search(r"原始框图|原始接线|保存图原文|原始\s*IR|raw\s+(?:IR|saved.graph)", question, re.I):
+            return None
+        total = result.get("pseudo_total_chars", result.get("total_chars"))
+        if type(total) is not int or total <= 0:
+            return None
+        if total <= self.profile.max_input_chars and (
+                result.get("tool") != "inspect_vi" or result.get("degraded") or total <= 2400):
+            return None
+        path = str(result.get("vi_path") or "")
+        if not path:
+            return None
+        material = self.host.materials.read(path)
+        if len(material.pseudo) != total or not self.host.analysis_state.accepts(path):
+            return None
+        view = None
+        if total <= self.profile.max_input_chars:
+            view = analysis_logic(path, material.pseudo)
+            if not view[1] or view[1] == material.pseudo:
+                return None
+        self.host.analysis_state.begin((path,))
+        previous = next((str(message["content"]) for message in reversed(work)
+                         if message.get("role") == "assistant" and message.get("kind", "message") == "message"
+                         and not message.get("tool_calls") and message.get("content")), "")
+        prior_answer = _trim_middle(previous, min(1800, self.profile.max_input_chars // 12))
+        job = SubVIAnalysisJob(vi_path=path, vi_name=Path(path).name, depth=0,
+                               pseudo_code=material.pseudo, parse_degraded=bool(result.get("degraded")))
+        statuses = {path: "（解析降级）"} if result.get("degraded") else {}
+        reference = "原始框图对照（保存图 IR）：{}\n".format(result["ir_file"]) if result.get("ir_file") else ""
+        return JointVIAnalysis([job], statuses, self.host.analysis_state.accepts, tree_scope=reference,
+                               prior_answer=prior_answer, focused_view=view)
+
     def _run_turns(
         self,
         messages: Iterable[Dict[str, object]],
@@ -1497,6 +1535,7 @@ class RuntimeCore(SubtaskCoordinator):
         batch_reports: List[Dict[str, Any]] = []
         local_action_completed = False
         conversion_receipt = None
+        focused_inspection = None
         reported_blockers = set()
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
@@ -1602,10 +1641,12 @@ class RuntimeCore(SubtaskCoordinator):
                     if local_tool != "inspect_vi":
                         available_tools = []
                     local_action_completed = True
-                    if local_tool == "inspect_vi" and result.get("ok") is False:
-                        self.termination = TurnTermination(TerminationReason.FAILED, "VI 读取失败")
-                        yield self._inspection_failure_notice([result])
-                        return
+                    if local_tool == "inspect_vi":
+                        if result.get("ok") is False:
+                            self.termination = TurnTermination(TerminationReason.FAILED, "VI 读取失败")
+                            yield self._inspection_failure_notice([result])
+                            return
+                        focused_inspection = result
                     notice = self._blocking_dialog_notice(result)
                     if notice:
                         reported_blockers.add(notice)
@@ -1688,6 +1729,12 @@ class RuntimeCore(SubtaskCoordinator):
             })
             yield from self.stream(work, stop_event, on_reasoning=on_reasoning)
             return
+
+        if not dependency_analysis_requested and not turn_tools.state.circuit_reason:
+            focused_plan = self._focused_saved_graph_plan(focused_inspection, work, latest_request_text)
+            if focused_plan is not None:
+                yield from stream_joint_analysis(self, focused_plan, latest_request_text, stop_event, on_reasoning)
+                return
 
         # Fan-out：每个子 VI 一个隔离子 Agent 完整读取，摘要注入最终综合。
         # ask 模式仅允许已批准父 VI 的真实子节点；宿主仍逐路径校验。
@@ -2038,6 +2085,7 @@ class RuntimeCore(SubtaskCoordinator):
             turn_tools.begin_model_round()
             budget_reached = False
             subvi_inputs_changed = False
+            focused_inspection = None
             for call in calls:
                 if stop_event.is_set():
                     return
@@ -2095,6 +2143,13 @@ class RuntimeCore(SubtaskCoordinator):
                     and bool(result.get("ok"))
                 ):
                     subvi_inputs_changed = True
+                if len(calls) == 1 and call.name in ("inspect_vi", "read_vi_section"):
+                    focused_inspection = result
+            if not current_target and not dependency_analysis_requested and not turn_tools.state.circuit_reason:
+                focused_plan = self._focused_saved_graph_plan(focused_inspection, work, latest_request_text)
+                if focused_plan is not None:
+                    yield from stream_joint_analysis(self, focused_plan, latest_request_text, stop_event, on_reasoning)
+                    return
             if subvi_inputs_changed and dependency_analysis_requested and recursive_analysis_enabled:
                 # 首次 inspect 主 VI 后，递归树/子 VI 伪代码才进入 registry 与
                 # tool_memory；同轮立即执行隔离分析，避免把子 VI 逻辑留到下一次请求。
@@ -2341,7 +2396,8 @@ class RuntimeCore(SubtaskCoordinator):
                 source = self.host.materials.read(path).pseudo
                 if not source and item.get("record_file"):
                     source = self._read_record_pseudo(str(item["record_file"]))
-                batch_jobs[path] = SubVIAnalysisJob(vi_path=path, pseudo_code=source or "")
+                batch_jobs[path] = SubVIAnalysisJob(vi_path=path, pseudo_code=source or "",
+                                                    parse_degraded=bool(item.get("degraded")))
                 statuses[path] = "（解析降级）" if item.get("degraded") else "（解析成功）"
             plan = JointVIAnalysis(list(batch_jobs.values()), statuses)
             if needs_joint_analysis(self, plan.jobs):
@@ -2419,9 +2475,22 @@ class RuntimeCore(SubtaskCoordinator):
             pseudo_header = (
                 "\n\n当前 VI 完整伪代码或带来源的分片事实笔记：\n"
             )
+            preview_note = "完整伪代码已附于提示词末尾"
+            if full_pseudo and report.get("representation") == "saved-graph-ir":
+                kind, evidence = analysis_logic(str(item_payload.get("vi_path") or ""), full_pseudo,
+                                                degraded=bool(item_payload.get("degraded")))
+                if not evidence:
+                    self.termination = TurnTermination(TerminationReason.FAILED, kind)
+                    yield "\n" + kind
+                    return
+                if evidence != full_pseudo:
+                    preview_note = "精简框图逻辑已附于提示词末尾"
+                    pseudo_header = "\n\n" + kind + "\n"
+                    full_pseudo = evidence
             if full_pseudo:
                 # 预览与全文二选一，避免提示词重复占预算。
-                item_payload["pseudo_preview"] = "（完整伪代码已附于提示词末尾）"
+                item_payload.pop("pseudo_code", None)
+                item_payload["pseudo_preview"] = "（{}）".format(preview_note)
                 items_budget = 2500
             metadata_text = json.dumps(metadata, ensure_ascii=False, default=str)
             if len(metadata_text) > 1500:
@@ -2492,7 +2561,7 @@ class RuntimeCore(SubtaskCoordinator):
                         self.termination = TurnTermination(TerminationReason.FAILED, "VI 分片笔记无效")
                         yield "\n当前 VI 分片笔记无效，未完成模型说明。\n"
                     return
-                item_text = item_text.replace("完整伪代码已附于提示词末尾", "分片事实笔记见末尾")
+                item_text = item_text.replace(preview_note, "分片事实笔记见末尾")
             turn_messages[-1]["content"] = prompt + item_text + footer + evidence
             turn_budget = min(per_vi_limit, total_limit - continuation.emitted)
             continuation_result = yield from continuation.stream(

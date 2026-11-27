@@ -499,6 +499,18 @@ def test_mark_subvi_analyzed_clears_pending_and_marks_full_coverage(tmp_path):
     assert child_report["coverage_complete"] is True
     assert child_report["missing_ranges"] == []
 
+def test_compact_logic_completes_analysis_without_marking_raw_offsets(tmp_path):
+    main, child = _write_vis(tmp_path, ["Main.vi", "Child.vi"])
+    registry = _registry(VI_PERMISSION_AUTO, tmp_path / "out")
+    registry._record_inspection(main, {"pseudo_code": "call", "subvi_paths": [str(child)]})
+    registry._record_pseudocode_coverage(child, 42000, 0, 500)
+    original = registry._pseudocode_coverage_report(child)
+    registry.mark_subvi_analyzed(child, None)
+    assert registry.pending_subvi_paths() == []
+    assert registry._pseudocode_coverage_report(child) == original
+    assert original["covered_chars"] == 500 and not original["coverage_complete"]
+
+
 def test_full_source_cache_keeps_code_beyond_tool_preview_limit(registry_paging):
     reg, vi_path, _ = registry_paging
     long_pseudo = ("a" * 65000) + "TAIL_BRANCH_NEEDLE" + ("z" * 2000)

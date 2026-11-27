@@ -34,8 +34,9 @@ legibly separated at the top.
 
 from __future__ import annotations
 
-from lv_trans.common.output import write_output_text
+from lv_trans.common.output import write_output_bytes, write_output_text
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 import functools
@@ -43,6 +44,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -74,14 +76,68 @@ def request_cache_root():
     return _request_root.get()
 
 
+class ConnectorXmlCache:
+    """Transfer complete connector extraction slots between reads on one parser lane."""
+
+    def __init__(self, max_bytes=16 * 1024 * 1024, max_slots=32):
+        self.max_bytes = max_bytes
+        self.max_slots = max_slots
+        self.entries = OrderedDict()
+        self.size = 0
+
+    def remember(self, directory, key):
+        if key in self.entries:
+            return
+        files = {}
+        size = 0
+        try:
+            for path in directory.iterdir():
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                        or len(files) >= 512 or size + info.st_size > self.max_bytes):
+                    return
+                with path.open("rb") as stream:
+                    content = stream.read(info.st_size + 1)
+                if len(content) != info.st_size:
+                    return
+                files[path.name] = content
+                size += len(content)
+        except OSError:
+            return
+        while self.entries and (len(self.entries) >= self.max_slots or self.size + size > self.max_bytes):
+            _, (_, released) = self.entries.popitem(last=False)
+            self.size -= released
+        self.entries[key] = files, size
+        self.size += size
+
+    def restore(self, directory, key, meta_name):
+        entry = self.entries.pop(key, None)
+        if entry is None:
+            return
+        files, size = entry
+        self.size -= size
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in sorted(files, key=lambda name: name == meta_name):
+            write_output_bytes(directory / name, files[name])
+
+
+_connector_slots = ContextVar("saved_vi_connector_xml", default=(None, None))
+
+
+def connector_xml_slots():
+    return _connector_slots.get()
+
+
 @contextmanager
-def temporary_xml_slots(cache):
+def temporary_xml_slots(cache, connector_cache=None, primary=None):
     """Keep reusable XML slots for one host read, including its connector reads."""
     with TemporaryDirectory(prefix="x", dir=cache) as directory:
         token = _read_xml_root.set(Path(directory))
+        transfer = _connector_slots.set((connector_cache, primary))
         try:
             yield
         finally:
+            _connector_slots.reset(transfer)
             _read_xml_root.reset(token)
 
 

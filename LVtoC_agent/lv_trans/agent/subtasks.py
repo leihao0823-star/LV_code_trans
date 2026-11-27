@@ -213,6 +213,7 @@ class SubtaskCoordinator:
         depth: int = 1,
         child_paths: Optional[List[str]] = None,
         child_summaries: Optional[List[ChildAnalysisSummary]] = None,
+        parse_degraded: bool = False,
     ) -> bool:
         """Queue one complete job; leaf-first runner owns cache resolution."""
 
@@ -222,6 +223,7 @@ class SubtaskCoordinator:
             SubVIAnalysisJob(
                 vi_path=vi_path,
                 pseudo_code=str(pseudo),
+                parse_degraded=parse_degraded,
                 subvi_info=str(subvi_info or ""),
                 outline=list(outline or []),
                 vi_name=vi_name,
@@ -281,6 +283,7 @@ class SubtaskCoordinator:
                     outline=outline,
                     vi_name=str(node.get("vi_name") or ""),
                     depth=depth,
+                    parse_degraded=node.get("status") == "degraded",
                     child_paths=[
                         str(item).strip()
                         for item in node.get("resolved_children") or []
@@ -383,6 +386,7 @@ class SubtaskCoordinator:
                         outline=outline,
                         vi_name=main_name,
                         depth=0,
+                        parse_degraded=bool(summary.get("degraded")) or root.get("status") == "degraded",
                         child_paths=[
                             str(item).strip()
                             for item in root.get("resolved_children") or []
@@ -402,6 +406,7 @@ class SubtaskCoordinator:
                     outline=outline,
                     vi_name=str(node.get("vi_name") or ""),
                     depth=depth,
+                    parse_degraded=bool(summary.get("degraded")) or node.get("status") == "degraded",
                     child_paths=[
                         str(item).strip()
                         for item in node.get("resolved_children") or []
@@ -430,6 +435,7 @@ class SubtaskCoordinator:
                 outline=main_outline,
                 vi_name=main_name,
                 depth=0,
+                parse_degraded=root.get("status") == "degraded",
                 child_paths=main_children,
             )
         return jobs
@@ -717,8 +723,9 @@ class SubtaskCoordinator:
                     "ok": True,
                     "degraded": outcome.status == "degraded",
                     "cached": bool(getattr(outcome, "cached", False)),
-                    "pseudo_total_chars": int(outcome.total_chars),
+                    "pseudo_total_chars": len(outcome.job.pseudo_code),
                     "coverage_complete": bool(outcome.coverage_complete),
+                    "evidence_kind": getattr(outcome, "evidence_kind", "解析原文"),
                     "analysis_file": outcome.artifact_path,
                     "compact_summary": outcome.compact_summary,
                     "critical_facts": [
@@ -754,7 +761,8 @@ class SubtaskCoordinator:
         if not succeeded:
             return True
         try:
-            if not tool_registry.analysis_state.mark_analyzed(outcome.job.vi_path, int(outcome.total_chars)):
+            raw_chars = int(outcome.total_chars) if getattr(outcome, "evidence_kind", "解析原文") == "解析原文" else None
+            if not tool_registry.analysis_state.mark_analyzed(outcome.job.vi_path, raw_chars):
                 return False
         except Exception:
             pass

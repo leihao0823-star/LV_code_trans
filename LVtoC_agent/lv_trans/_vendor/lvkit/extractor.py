@@ -41,6 +41,7 @@ from lv_trans._vendor.lvkit.cache_paths import (  # noqa: E402
     _slug,
     classify,
     cleanup_legacy_cache,
+    connector_xml_slots,
     global_cache_root,
     meta_fresh,
     request_cache_root,
@@ -323,6 +324,11 @@ def extract_vi_xml(
     main_xml = output_dir / f"{artifact_stem}.xml"
     meta_path = output_dir / f"{artifact_stem}.meta.json"
 
+    transfer, primary = connector_xml_slots()
+    transfer_key = (output_dir.name, labview_text_encoding()) if managed and transfer is not None else None
+    if transfer_key and not force and not output_dir.exists():
+        transfer.restore(output_dir, transfer_key, meta_path.name)
+
     # Cache hit: XML present and the recorded content-hash (or mtime/size
     # fast-path) still matches the VI. The extraction-code compatibility check is
     # now the <extraction_fingerprint> level of the cache PATH (see
@@ -385,6 +391,8 @@ def extract_vi_xml(
 
         _write_cache_meta(vi_path, tmp_dir / meta_path.name)
         _publish(tmp_dir, output_dir, meta_path.name)
+        if transfer_key and vi_path != primary:
+            transfer.remember(output_dir, transfer_key)
     except OSError as exc:
         # A publish/mkdir OSError on a genuinely deep FINAL path — augment the
         # bare Errno with the Windows long-path diagnosis so it's actionable.

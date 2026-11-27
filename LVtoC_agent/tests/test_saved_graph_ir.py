@@ -84,6 +84,32 @@ def test_workbench_c_contract_uses_saved_labels_and_independent_compile_evidence
     assert artifact["contract"]["violations"] == ["public connector outputs differ from saved slots"]
 
 
+def test_checked_model_view_retains_logic_and_original_reference(monkeypatch):
+    from lv_trans._vendor import ast_compat
+    from lv_trans.agent.report_pages import analysis_logic
+
+    ir = module_to_dict(fixture())
+    document = {"representation": "saved-graph-ir-json", "ir": ir}
+    raw = json.dumps(document, indent=2)
+
+    label, view = analysis_logic("Fixture.vi", raw)
+    assert "/ir/body/0/attrs/saved_graph" in label and "a" * 64 in label
+    assert '["output",null,"json_string"]' in view and len(view + label) < len(raw)
+    source, _ = PythonGenerator().generate(module_from_dict(ir), [])
+    assert ast.dump(ast.parse(view)) == ast.dump(ast.parse(source))
+    assert analysis_logic("Other.vi", raw)[1] == ""
+    assert analysis_logic("Fixture.vi", raw, degraded=True)[1] == raw
+
+    # Even a syntactically valid rewrite must preserve the complete tree.
+    monkeypatch.setattr(ast_compat, "unparse", lambda tree: "pass")
+    assert analysis_logic("Fixture.vi", raw)[1] == raw
+    monkeypatch.undo()
+    ir["body"][0]["attrs"]["saved_graph"]["calls"].clear()
+    altered = json.dumps(document)
+    assert analysis_logic("Fixture.vi", altered)[1] == altered
+    assert json.loads(raw)["ir"]["body"][0]["attrs"]["saved_graph"]["calls"]
+
+
 def test_ir_only_roundtrip_and_connector_projection():
     module = fixture()
     restored = module_from_dict(json.loads(json.dumps(module_to_dict(module))))

@@ -3,8 +3,63 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 
 from .context import encoded_text_chars
+
+
+def analysis_logic(vi_path, raw, *, degraded=False):
+    """Build a model-only view from the retained report. Never execute the rendering."""
+    original = ("解析原文", raw)
+    if "saved-graph-ir-json" not in raw[:512]:
+        return original
+    try:
+        document = json.loads(raw)
+        if document["representation"] != "saved-graph-ir-json":
+            return original
+        ir = document["ir"]
+        if os.path.normcase(os.path.normpath(ir["vi_path"])) != os.path.normcase(os.path.normpath(vi_path)):
+            return "报告路径与目标不一致，材料不可用", ""
+        from ..ir.structured_program import PROFILE, validate_program
+
+        if (degraded or ir.get("capability_strategy") != PROFILE
+                or ir.get("interface_status") != "declared" or ir.get("dataflow_status") != "complete"
+                or ir.get("interface_diagnostics") or ir.get("dataflow_diagnostics")):
+            return original
+        from .._vendor import ast_compat as ast
+        from ..codegen.python_gen import PythonGenerator
+        from ..ir.serialize import module_from_dict
+        from ..saved_graph.saved_graph_ir import _digest
+
+        module = module_from_dict(ir)
+        header = validate_program(module)
+        graph = header["saved_graph"]
+        digest = header["source_sha256"]
+        if (not re.fullmatch("[0-9a-f]{64}", digest) or graph["sha256"] != digest
+                or _digest(graph) != header["graph_sha256"]):
+            return original
+        generator = PythonGenerator()
+        rendered, _ = generator.generate(module, [])
+        if generator.last_quality_report["readability"]["contract"]["status"] != "passed":
+            return original
+        tree = ast.parse(rendered)
+        compact = ast.unparse(tree)
+        if ast.dump(ast.parse(compact)) != ast.dump(tree):
+            return original
+        index = next(i for i, node in enumerate(module.body) if node.attrs is header)
+        label = "精简框图逻辑（源 VI SHA-256 {}，原报告 /ir/body/{}/attrs/saved_graph，逻辑 /ir/body）".format(
+            digest, index)
+        # Copy connector declarations from the original header so slot identity
+        # and panel-only outputs stay visible alongside the executable logic.
+        connectors = [[pin["direction"], pin["slot"], pin["name"]] for pin in header["connector_bindings"]]
+        source = ("# 连接板原文对照 [方向, 槽位, 名称]，null 为面板端子\n# "
+                  + _json(connectors) + "\n" + min((rendered, compact), key=encoded_text_chars))
+        if encoded_text_chars(label + source) < encoded_text_chars(raw):
+            return label, source
+    except (KeyError, TypeError, ValueError, AttributeError, RuntimeError, SyntaxError, IndexError, OverflowError):
+        pass
+    return original
 
 
 def _json(value):

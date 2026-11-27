@@ -1512,22 +1512,27 @@ class DesktopToolRegistry(ToolExecutorProvider, ResourceOwnerProvider, Execution
         return any(_path_key(Path(value)) not in failed | done for value in targets)
 
     def mark_subvi_analyzed(
-        self, vi_path: Path, total_chars: int, *, revision: tuple | None = None,
+        self, vi_path: Path, total_chars: int | None, *, revision: tuple | None = None,
     ) -> None:
-        """子 Agent 已完整分析该子 VI：清 pending + 记满覆盖（视作已读全文）。
+        """子 Agent 完成分析后清 pending。传入原文长度时登记原文覆盖。
 
         与 ``_record_inspection`` 的差别：不追加 ``subvi_paths`` 发现（独立分析
         产物已含依赖摘要），但仍把路径计入已读，使 ``_pending_read_prompt`` 不再
         催主上下文逐页读取该子 VI——完整结论由 fan-in 摘要提供。
         """
 
-        total = max(0, int(total_chars))
-        if total <= 0:
-            return
+        # A verified logic view completes analysis without reading raw JSON offsets.
+        if total_chars is not None:
+            total_chars = int(total_chars)
+            if total_chars <= 0:
+                return
         try:
             if revision is None:
                 revision = self._inspection_cache_key(vi_path)
-            self._record_pseudocode_coverage(vi_path, total, 0, total, revision=revision)
+            if total_chars is None:
+                self._require_inspection_revision(vi_path, revision)
+            else:
+                self._record_pseudocode_coverage(vi_path, total_chars, 0, total_chars, revision=revision)
             self._inspected_source_identities[_path_key(vi_path)] = self._source_identity_for_revision(revision)
             value = str(vi_path)
             if value not in self._inspected_paths:

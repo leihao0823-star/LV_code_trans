@@ -10,6 +10,7 @@ XML input/output support. Wrapped Python libraries, with any neccessary changes.
 # This work is licensed under the terms of the MIT license.
 # For a copy, see <https://opensource.org/licenses/MIT>.
 
+import re
 import xml.etree.ElementTree as ET
 from xml.etree.ElementTree import ElementTree,Element,Comment,SubElement,XMLParser
 
@@ -283,7 +284,13 @@ ET._serialize_xml = ET._serialize['xml'] = _serialize_xml
 
 ET._original_escape_cdata = ET._escape_cdata
 
+_cdata_controls = re.compile(r"[\x00-\x08\x0b-\x1f]")
+
 def _escape_cdata(text):
+    if isinstance(text, str):
+        if _cdata_controls.search(text):
+            return "<![CDATA[" + escape_cdata_control_chars(text) + "]]>"
+        return ET._original_escape_cdata(text)
     # escape character data
     try:
         if any(chr(c) in text for c in [c for c in range(0,32) if c not in (ord("\n"), ord("\t"),)]):

@@ -15,13 +15,13 @@ import re
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence
 
 from ..agent.context import ContextBudgetExceeded, ContextEngine, encoded_text_chars, evidence_windows
-from ..agent.report_pages import REPORT_PAGE_GUIDE, saved_graph_pages
+from ..agent.report_pages import REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
 from ..agent.subtask_contracts import (
     MAX_CRITICAL_FACTS, FACT_FIELD_CHARS, _INTERNAL_ID_RE, _FACT_EVIDENCE,
     _FACT_PRIORITY, _sanitize_fact_text, _normalize_critical_facts,
@@ -44,7 +44,7 @@ DEFAULT_MAX_VIS = 32
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
 ARTIFACT_SCHEMA_VERSION = 4
-PROMPT_CONTRACT_VERSION = "logic-flow-v5"
+PROMPT_CONTRACT_VERSION = "logic-flow-v6"
 
 _ENV_TIMEOUT = "LV_TRANS_SUBVI_ANALYSIS_TIMEOUT"
 _ENV_MAX_VIS = "LV_TRANS_SUBVI_ANALYSIS_MAX"
@@ -414,6 +414,10 @@ class SubVIAnalysisRunner:
                 self._emit_done(cached)
                 return cached
 
+        kind, evidence = analysis_logic(job.vi_path, pseudo, degraded=job.parse_degraded)
+        if not evidence:
+            return SubVIAnalysisOutcome(job=job, status="failed", error=kind, total_chars=total)
+        model_job = job if evidence == pseudo else replace(job, pseudo_code="# " + kind + "\n" + evidence)
         # Every isolated VI owns one absolute model-attempt budget across all
         # phases, correction/length continuations and routing retries.
         self._thread_client.model_attempts = 0
@@ -425,7 +429,7 @@ class SubVIAnalysisRunner:
                 notes,
                 pages,
                 reasons,
-            ) = self._analyze(job, stop_event, deadline)
+            ) = self._analyze(model_job, stop_event, deadline)
         except (ContextBudgetExceeded, _Interrupted) as interrupted:
             return SubVIAnalysisOutcome(
                 job=job,
@@ -499,8 +503,9 @@ class SubVIAnalysisRunner:
             polish_status=polish_status,
             degradation_reasons=reasons,
             coverage_complete=True,
-            total_chars=total,
-            covered_chars=total,
+            total_chars=len(model_job.pseudo_code),
+            covered_chars=len(model_job.pseudo_code),
+            evidence_kind=kind,
             pages=len(notes) or 1,
             page_notes=notes,
             elapsed_seconds=round(time.monotonic() - started, 3),
@@ -572,6 +577,7 @@ class SubVIAnalysisRunner:
             covered_chars=int(coverage.get("covered_chars") or 0),
             pages=int(data.get("pages") or 0),
             page_notes=[str(item) for item in data.get("page_notes") or []],
+            evidence_kind=str(coverage.get("evidence_kind") or "解析原文"),
             cached=True,
             artifact_path=str(artifact),
         )
@@ -1060,6 +1066,8 @@ class SubVIAnalysisRunner:
             "coverage": {
                 "total_chars": outcome.total_chars,
                 "covered_chars": outcome.covered_chars,
+                "evidence_kind": outcome.evidence_kind,
+                "original_chars": len(outcome.job.pseudo_code),
                 "coverage_complete": outcome.coverage_complete,
             },
             "grounded_draft": outcome.grounded_draft,
@@ -1144,6 +1152,7 @@ def _compact_fallback(summary: str) -> str:
 
 def _analysis_input_hash(job: SubVIAnalysisJob) -> str:
     payload = {
+        "parse_degraded": job.parse_degraded,
         "role": "root" if int(job.depth) == 0 else "subvi",
         "depth": int(job.depth),
         "vi_name": job.vi_name,

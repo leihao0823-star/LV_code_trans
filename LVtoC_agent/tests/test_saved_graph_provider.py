@@ -1728,6 +1728,72 @@ def test_parallel_workbench_cache_revalidates_sources_dependencies_and_targets(o
     assert rebuilt["diagnostics"] == ["GRAPH_EMISSION_CACHE_REJECTED"]
 
 
+def test_source_cache_retains_earlier_roots_and_shared_children(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    provider, first, workspace = owned
+    last, child = first.with_name("Last.vi"), first.with_name("Shared.vi")
+    last.write_bytes(b"last")
+    child.write_bytes(b"shared")
+    sources = [first, last, child]
+    calls = {first.name: [child], last.name: [child]}
+    graph_worker(provider, sources, calls, monkeypatch)
+    # Evict memory entries so the second closure borrows its shared child from disk.
+    session = SavedGraphSession(provider, persistent_sources=True, max_cache_bytes=1)
+    assert session.walk([first])[1].succeeded == 2
+    assert session.walk([last])[1].succeeded == 2
+    assert (session.worker_requests, session.persisted_hits) == (3, 1)
+    workspace.storage.finish(workspace.unit_id, retained=True)
+
+    unit = workspace.storage.begin("multi-root-cache")
+    try:
+        fresh = provider.fork(unit)
+        graph_worker(fresh, sources, calls, monkeypatch)
+        session = SavedGraphSession(fresh, persistent_sources=True)
+        assert session.walk([first, last])[1].succeeded == 3
+        assert (session.worker_requests, session.persisted_hits) == (0, 3)
+    finally:
+        workspace.storage.finish(unit.unit_id)
+
+
+def test_connector_xml_slots_are_bounded_one_shot_and_encoding_specific(tmp_path):
+    from lv_trans._vendor.lvkit.cache_paths import ConnectorXmlCache
+
+    pool = ConnectorXmlCache(max_bytes=6, max_slots=2)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "vi.meta.json").write_bytes(b"m")
+    (source / "vi.bin").write_bytes(b"xx")
+    for key in ("old", "other", "new"):
+        pool.remember(source, (key, "utf-8"))
+    output = tmp_path / "restored"
+    for key in (("old", "utf-8"), ("new", "cp936")):
+        pool.restore(output, key, "vi.meta.json")
+        assert not output.exists()
+    pool.restore(output, ("new", "utf-8"), "vi.meta.json")
+    assert (output / "vi.bin").read_bytes() == b"xx"
+    assert (output / "vi.meta.json").read_bytes() == b"m"
+    pool.restore(tmp_path / "again", ("new", "utf-8"), "vi.meta.json")
+    assert not (tmp_path / "again").exists()
+    (source / "vi.bin").write_bytes(b"xxxxxx")
+    pool.remember(source, ("large", "utf-8"))
+    assert pool.size == 3 and len(pool.entries) == 1
+
+
+def test_xml_cdata_fast_path_preserves_all_control_characters():
+    from lv_trans._vendor.pylabview import LVxml
+
+    for ch in [chr(i) for i in range(128)] + ["中", chr(0x1f600)]:
+        text = "a<&" + ch + "]]>b"
+        if ord(ch) < 32 and ch not in ("\n", "\t"):
+            expected = "<![CDATA[" + LVxml.escape_cdata_control_chars(text) + "]]>"
+        else:
+            expected = LVxml.ET._original_escape_cdata(text)
+        assert LVxml._escape_cdata(text) == expected
+    with pytest.raises(TypeError):
+        LVxml._escape_cdata(None)
+
+
 def test_parallel_closure_still_authorizes_cached_dependencies(owned, monkeypatch):
     from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
 

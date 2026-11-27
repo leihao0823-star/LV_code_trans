@@ -193,6 +193,29 @@ def test_analyze_one_single_shot_uses_grounded_then_polish_turn(tmp_path):
     assert outcome.coverage_complete is True
 
 
+def test_model_view_coverage_and_cache_remain_bound_to_original_report(tmp_path):
+    from lv_trans.ir.serialize import module_to_dict
+    from lv_trans.saved_graph.saved_graph_ir import build_saved_graph_module
+    import ast
+
+    path = _make_vi(tmp_path, "Child.vi")
+    graph = {"sha256": "a" * 64, "module": "child", "calls": []}
+    module = build_saved_graph_module(str(path), graph, ast.parse("def child():\n    pass"),
+                                      [], source_sha256=graph["sha256"])
+    raw = json.dumps({"representation": "saved-graph-ir-json", "ir": module_to_dict(module)}, indent=2)
+    job = SubVIAnalysisJob(str(path), raw)
+    client = FakeClient([_grounded("无输出"), _polished("无输出", "无输出")])
+    runner = SubVIAnalysisRunner(client, tmp_path / "out")
+    outcome = runner.analyze_one(job)
+    assert outcome.status == "succeeded" and outcome.job.pseudo_code == raw
+    assert outcome.covered_chars == outcome.total_chars < len(raw)
+    assert json.loads(Path(outcome.artifact_path).read_text(encoding="utf8"))["coverage"]["original_chars"] == len(raw)
+    assert "/ir/body/0/attrs/saved_graph" in client.calls[0]["messages"][-1]["content"]
+    assert '"structured_profile"' not in client.calls[0]["messages"][-1]["content"]
+    assert runner.load_cached(job).evidence_kind == outcome.evidence_kind
+    assert runner.load_cached(SubVIAnalysisJob(str(path), raw, parse_degraded=True)) is None
+
+
 def _restore_report_pages(pages):
     """Independent reader for the structural page format, including split arrays."""
     def place(existing, path, value, offset):
