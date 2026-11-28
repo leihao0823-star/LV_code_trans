@@ -4,8 +4,8 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, MessageSquare, PanelLeftClose, Settings, Trash2, MoreHorizontal, Search, X, Folder, FolderPlus, SquarePen, ChevronDown } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { Activity, Plus, MessageSquare, PanelLeftClose, Settings, Trash2, MoreHorizontal, Search, X, Folder, FolderPlus, SquarePen, ChevronDown } from "lucide-react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useConversations } from "../../app/queries";
 import { composerController } from "../composer/ComposerController";
 import { Button } from "../../components/Button";
@@ -49,6 +49,7 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   const [pendingDelete, setPendingDelete] = useState<ConversationSummaryDto | null>(null);
   const [menu, setMenu] = useState<{ item: ConversationSummaryDto; position: MenuPosition } | null>(null);
   const [renaming, setRenaming] = useState<ConversationSummaryDto | null>(null);
+  const renameFormId = useId();
   const [title, setTitle] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -234,15 +235,15 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
   return (
     <aside className="wb-sidebar" aria-label="工作区导航">
       <div className="wb-sidebar-head">
-        <span className="wb-sidebar-heading">工作区</span>
-        <button type="button" className="wb-sidebar-heading-action" aria-label="搜索会话" aria-expanded={searchOpen}
-          onClick={() => { setSearchOpen(!searchOpen); if (!searchOpen) window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={13} aria-hidden /></button>
+        <div className="wb-brand"><Activity aria-hidden /><span>LV Agent<small>WORKBENCH</small></span></div>
         {onClose !== undefined && (
           <Button variant="ghost" className="wb-sidebar-toggle" aria-label="收起侧栏" title="收起侧栏" onClick={onClose}>
             <PanelLeftClose size={13} aria-hidden />
           </Button>
         )}
       </div>
+      <Button variant="primary" className="wb-new-chat" busy={create.isPending} disabled={settingsGuard} aria-label="新对话" onClick={() => { if (!settingsGuard) create.mutate(); }}><Plus size={16} aria-hidden />新对话</Button>
+      <button type="button" className="wb-search-trigger" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (!searchOpen) window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={15} aria-hidden />搜索会话</button>
       {searchOpen && <div className="wb-sidebar-search">
         <Search size={13} aria-hidden />
         <input ref={searchRef} type="search" aria-label="筛选已加载会话" title="搜索已加载的会话" value={filter} placeholder="搜索会话…" onChange={(event) => setFilter(event.target.value)} />
@@ -268,8 +269,7 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
           {items.filter((item) => project.conversation_ids.includes(item.id)).map((item) => <SidebarItem key={item.id} item={item} mutationBlocked={settingsGuard} selected={page === "workspace" && item.id === selectedId}
             onSelect={() => { selectConversation(item.id); setPage("workspace"); onNavigate?.(); }} onDelete={() => { if (!settingsGuard) setPendingDelete(item); }} onMenu={(position) => setMenu({ item, position })} />)}
         </div>)}
-        <div className="wb-sidebar-section-head"><button type="button" aria-expanded={recentExpanded} onClick={() => setRecentExpanded(!recentExpanded)}>最近 <ChevronDown size={12} aria-hidden /></button>
-          <Button variant="ghost" className="wb-sidebar-new" busy={create.isPending} disabled={settingsGuard} aria-label="新对话" onClick={() => { if (!settingsGuard) create.mutate(); }}><SquarePen size={13} aria-hidden /></Button></div>
+        <div className="wb-sidebar-section-head"><button type="button" aria-expanded={recentExpanded} onClick={() => setRecentExpanded(!recentExpanded)}>最近 <ChevronDown size={12} aria-hidden /></button></div>
         {recentExpanded && filtered.map((item) => (
           <div key={item.id}>
           <SidebarItem
@@ -313,15 +313,20 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
           rename.reset(); setTitle(menu.item.title); setRenaming(menu.item); setMenu(null);
         }}
         onDelete={() => { if (!settingsGuard) setPendingDelete(menu.item); setMenu(null); }} />}
-      <Dialog open={renaming !== null} title="重命名会话" onClose={() => { if (!rename.isPending) setRenaming(null); }} width={400}>
-        <form onSubmit={(event) => {
+      <Dialog open={renaming !== null} title="重命名会话" onClose={() => { if (!rename.isPending) setRenaming(null); }}
+        width={400} className="wb-rename-dialog" footer={<>
+          <Button disabled={rename.isPending} onClick={() => setRenaming(null)}>取消</Button>
+          <Button form={renameFormId} type="submit" variant="primary" disabled={!title.trim()} busy={rename.isPending}>保存名称</Button>
+        </>}>
+        <form id={renameFormId} onSubmit={(event) => {
           event.preventDefault();
           if (renaming !== null && title.trim() !== "" && !rename.isPending) rename.mutate(renaming);
         }}>
-          <label>会话名称<input aria-label="会话名称" value={title} maxLength={200} disabled={rename.isPending}
-            onChange={(event) => setTitle(event.target.value)} /></label>
-          {rename.isError && <p role="alert">重命名失败：{errorMessage(rename.error)}</p>}
-          <Button type="submit" disabled={title.trim() === ""} busy={rename.isPending}>保存名称</Button>
+          <label className="wb-rename-field">会话名称
+            <input className="wb-input" value={title} maxLength={200} disabled={rename.isPending}
+              onChange={(event) => setTitle(event.target.value)} />
+          </label>
+          {rename.isError && <p role="alert" className="wb-error-text">重命名失败：{errorMessage(rename.error)}</p>}
         </form>
       </Dialog>
       {remove.isError && <p role="alert">删除失败：{errorMessage(remove.error)}</p>}

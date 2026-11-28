@@ -3,13 +3,13 @@ import type { JSX } from "react";
 import { Button } from "../../components/Button";
 import { ConnectionSettings } from "./ConnectionSettings";
 import { StorageSettings } from "./StorageSettings";
-import { useUiStore, type ThemeMode } from "../../stores/ui";
+import { useUiStore } from "../../stores/ui";
 import "../../styles/settings.css";
 
 type Section = "appearance" | "chat" | "storage";
-const SECTIONS: Array<{ id: Section; label: string }> = [
-  { id: "appearance", label: "外观" }, { id: "chat", label: "模型与连接" },
-  { id: "storage", label: "存储与缓存" },
+const SECTIONS: Array<{ id: Section; label: string; description: string }> = [
+  { id: "appearance", label: "外观", description: "调整当前设备上的显示偏好。" }, { id: "chat", label: "模型与连接", description: "管理服务地址、凭据与可用的聊天模型。" },
+  { id: "storage", label: "存储与缓存", description: "查看受管文件占用，调整空闲时的缓存回收策略。" },
 ];
 
 export function SettingsPage(): JSX.Element {
@@ -29,31 +29,36 @@ export function SettingsPage(): JSX.Element {
     window.addEventListener("beforeunload", beforeUnload);
     return () => { window.removeEventListener("beforeunload", beforeUnload); setGuard(false, false); };
   }, [dirty, guardedBusy, setGuard]);
+  const current = SECTIONS.find((item) => item.id === section)!;
   return (
     <main className="wb-main wb-settings-page" aria-label="设置中心">
-      <header className="wb-settings-header">
-        <div><h1>设置</h1><p className="wb-hint">外观、聊天模型与存储</p></div>
-        <Button disabled={guardedBusy} onClick={() => ui.setPage("workspace")}>返回工作区</Button>
-      </header>
-      <div className="wb-settings-body">
+      <div className="wb-main-header">设置中心</div>
+      <div className="wb-settings-scroll"><div className="wb-settings-sheet">
+        <header className="wb-settings-header">
+          <div><span className="wb-eyebrow">Preferences</span><h1>{current.label}</h1><p className="wb-hint">{current.description}</p></div>
+          <Button disabled={guardedBusy} onClick={() => ui.setPage("workspace")}>返回工作区</Button>
+        </header>
         <nav className="wb-settings-nav" aria-label="设置分类">
           {SECTIONS.map(({ id, label }) => <button type="button" key={id} disabled={guardedBusy}
             aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>{label}</button>)}
         </nav>
         <div className="wb-settings-content">
           {section === "appearance" && <section aria-labelledby="settings-appearance">
-            <h2 id="settings-appearance">外观</h2><p className="wb-hint">仅保存在当前浏览器，不影响模型配置。</p>
-            <label className="wb-settings-field">主题<select value={ui.theme} onChange={(event) => ui.setTheme(event.target.value as ThemeMode)}>
-              <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
-            </select></label>
-            <label className="wb-settings-field">密度<select value={ui.density} onChange={(event) => ui.setDensity(event.target.value as "comfortable" | "compact")}>
-              <option value="comfortable">舒适</option><option value="compact">紧凑</option>
-            </select></label>
+            <h2 id="settings-appearance" className="wb-visually-hidden">外观偏好</h2>
+            <fieldset className="wb-settings-card"><legend>主题</legend><div className="wb-theme-options">
+              {([["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]] as const).map(([value, label]) =>
+                <label key={value} className="wb-pref-option"><span className={`wb-theme-sample wb-theme-${value}`} aria-hidden />
+                  <span><input type="radio" name="theme" checked={ui.theme === value} onChange={() => ui.setTheme(value)} />{label}</span></label>)}
+            </div></fieldset>
+            <fieldset className="wb-settings-card"><legend>界面密度</legend><div className="wb-connection-fields">
+              {([["comfortable", "舒适"], ["compact", "紧凑"]] as const).map(([value, label]) =>
+                <label key={value} className="wb-pref-option"><span><input type="radio" name="density" checked={ui.density === value} onChange={() => ui.setDensity(value)} />{label}</span></label>)}
+            </div></fieldset>
           </section>}
           <div hidden={section !== "chat"}><ConnectionSettings active={section === "chat"} onBusy={setBusy} onGuard={chatGuard} /></div>
           <div hidden={section !== "storage"}><StorageSettings active={section === "storage"} onGuard={updateStorageGuard} /></div>
         </div>
-      </div>
+      </div></div>
     </main>
   );
 }

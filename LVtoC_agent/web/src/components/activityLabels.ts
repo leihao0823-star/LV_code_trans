@@ -31,7 +31,15 @@ export function activityLabel(name: string, active = false): string {
   return activity ? (active ? activity.active : activity.label) : (active ? "正在处理…" : "操作");
 }
 
-export function activityPhase(phase: string): string {
+export function runStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    preparing: "准备中", queued: "排队中", running: "正在回复", canceling: "正在取消",
+    awaiting_approval: "等待审批", completed: "已完成", failed: "运行失败", interrupted: "运行中断", canceled: "已取消",
+  };
+  return labels[status] ?? status;
+}
+
+export function activityPhase(phase: string, fallback = "正在处理…"): string {
   const labels: Record<string, string> = {
     run: "正在处理…", extract: "正在读取 VI 内容…", parse: "正在解析 VI…", parsing: "正在解析 VI…",
     planning: "正在准备本轮请求…", reuse_vi: "正在载入已有 VI 解析结果…",
@@ -44,5 +52,5 @@ export function activityPhase(phase: string): string {
     graph_register: "正在汇总结果并登记工件…",
     degraded: "已结束 · 结果或验证待确认", canceled: "已取消", failed: "失败",
   };
-  return labels[phase] ?? "正在处理…";
+  return labels[phase] ?? fallback;
 }

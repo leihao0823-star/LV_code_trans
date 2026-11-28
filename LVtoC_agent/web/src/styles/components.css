@@ -28,7 +28,8 @@
 }
 
 .wb-button-secondary {
-  background: var(--action-secondary);
+  background: var(--surface-panel);
+  border-color: var(--border-subtle);
   color: var(--action-secondary-text);
 }
 
@@ -127,6 +128,7 @@
 .wb-confirm-body {
   margin: 0;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .wb-confirm-ack {

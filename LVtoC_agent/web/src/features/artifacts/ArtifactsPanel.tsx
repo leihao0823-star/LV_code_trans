@@ -62,10 +62,12 @@ export function ArtifactsPanel({ conversationId, requestId, artifactIds }: Artif
     {!artifacts.isPending && !artifacts.isError && items.length === 0 && <p className="wb-hint">本轮还没有登记工件。</p>}
     <ul className="wb-artifact-list">{items.map((item) => <li key={item.artifact_id} data-selected={item.artifact_id === selected}>
       <button type="button" className="wb-artifact-select" onClick={() => setSelection(item.artifact_id === selected ? null : { context, id: item.artifact_id })} aria-expanded={item.artifact_id === selected}>
-        <Eye size={14} aria-hidden /><span className="wb-artifact-name">{item.display_name}</span><span className="wb-badge">{item.target} · {item.kind}</span>
-        {item.storage_state === "cache" && <span className="wb-hint">可回收缓存</span>}
-        {item.storage_state === "retained" && <span className="wb-hint">已保留</span>}
-        {item.storage_state === "expired" && <span className="wb-hint">已过期，请重新解析</span>}
+        <Eye size={14} aria-hidden /><span className="wb-artifact-name" title={item.display_name}>{item.display_name}</span>
+        <span className="wb-artifact-meta"><span className="wb-badge">{item.target} · {item.kind}</span>
+          {item.storage_state === "cache" && <span className="wb-hint">可回收缓存</span>}
+          {item.storage_state === "retained" && <span className="wb-hint">已保留</span>}
+          {item.storage_state === "expired" && <span className="wb-hint">已过期，请重新解析</span>}
+        </span>
       </button>
       {(item.storage_state === "cache" || item.storage_state === "orphan") && <Button disabled={retain.isPending} onClick={() => retain.mutate({ artifactId: item.artifact_id, retained: true })}>保留本轮结果</Button>}
       {item.storage_state === "retained" && <Button disabled={retain.isPending} title="本轮结果将一起转为缓存，并按缓存规则回收" onClick={() => retain.mutate({ artifactId: item.artifact_id, retained: false })}>取消本轮保留</Button>}

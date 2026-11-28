@@ -8,6 +8,8 @@
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
 }
+.wb-tool-timeline .wb-tool-row { border-inline-start: 2px solid var(--border-subtle); padding: 6px 0 6px 12px; margin-inline-start: 5px; }
+.wb-right-pane-body > .wb-hint:only-child { background: var(--surface-tinted); padding: 12px; border-radius: var(--radius-md); color: var(--text-secondary); }
 
 .wb-right-pane-head h2 {
   font-size: 14px;
@@ -41,8 +43,11 @@
 
 .wb-artifact-list li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .wb-artifact-list li[data-selected="true"] {
@@ -51,11 +56,13 @@
 }
 
 .wb-artifact-select {
-  flex: 1;
+  flex: 0 0 100%;
   min-width: 0;
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2);
+  text-align: start;
   border: none;
   background: transparent;
   padding: var(--space-1) var(--space-2);
@@ -65,11 +72,18 @@
 }
 
 .wb-artifact-name {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-artifact-meta {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
 }
 
 .wb-artifact-preview {
@@ -80,6 +94,7 @@
 }
 
 .wb-artifact-preview header {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: baseline;
   gap: var(--space-2);

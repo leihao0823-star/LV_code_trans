@@ -92,6 +92,22 @@ it("warm cache opens existing fields and keeps reasoning options in settings onl
   expect(screen.getByLabelText("API Key")).toHaveValue("");
 });
 
+it("shares theme and density with the workspace and keeps the selected model tied to the active connection", async () => {
+  const snapshot = connectionsSnapshot();
+  mount(snapshot);
+  const activeModel = snapshot.items.find((item) => item.id === snapshot.active_connection_id)?.models
+    .find((model) => model.wire_id === snapshot.active_model);
+  expect(activeModel).toBeDefined();
+  expect(screen.getByText("当前聊天模型").closest("section")).toHaveTextContent(activeModel!.display_name);
+  click("外观");
+  fireEvent.click(screen.getByRole("radio", { name: "深色" }));
+  fireEvent.click(screen.getByRole("radio", { name: "紧凑" }));
+  expect(useUiStore.getState()).toMatchObject({ theme: "dark", density: "compact" });
+  click("模型与连接"); click("外观");
+  expect(screen.getByRole("radio", { name: "深色" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "紧凑" })).toBeChecked();
+});
+
 it("automatically discovers, requires explicit checks and saves only selected models", async () => {
   const save = vi.spyOn(api, "saveConnection"); const client = mount();
   await screen.findByRole("button", { name: "添加配置" }); await addDraft();

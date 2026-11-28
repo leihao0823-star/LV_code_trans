@@ -5,7 +5,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { PanelRight } from "lucide-react";
+import { Folder, MessageSquare, PanelRight } from "lucide-react";
 import { Button } from "../components/Button";
 import { useUiStore } from "../stores/ui";
 import { api } from "../transport/client";
@@ -69,10 +69,11 @@ export function ConversationView({ conversationId }: ConversationViewProps): JSX
   return (
     <div className="wb-main">
       <header className="wb-main-header">
-        <h1 className="wb-main-title">{detail.data.title.startsWith("项目 · ") ? detail.data.title.slice(5) : detail.data.title}</h1>
+        <div className="wb-location">{detail.data.project_id ? <Folder size={16} aria-hidden /> : <MessageSquare size={16} aria-hidden />}{detail.data.project_id ? "项目工作区" : "工作台"}<span>/</span>对话</div>
         <Button variant="ghost" aria-label={rightOpen ? "收起详情面板" : "展开详情面板"} aria-expanded={rightOpen} onClick={() => toggleRight(!rightOpen)}><PanelRight size={18} aria-hidden /></Button>
       </header>
       <div className="wb-main-body">
+        <div className="wb-conversation-title"><span className="wb-eyebrow">Conversation</span><h1>{detail.data.title.startsWith("项目 · ") ? detail.data.title.slice(5) : detail.data.title}</h1></div>
         <Transcript conversationId={conversationId} activeRequestId={activeRequestId} />
         <Composer
           conversation={detail.data}

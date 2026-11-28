@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { PanelRightClose } from "lucide-react";
 import { useState } from "react";
+import { activityPhase, runStatusLabel } from "../components/activityLabels";
 import { Button } from "../components/Button";
 import { ApprovalsPanel } from "../features/approvals/ApprovalsPanel";
 import { ArtifactsPanel } from "../features/artifacts/ArtifactsPanel";
@@ -42,10 +43,13 @@ export function InspectorWorkspace({ conversationId, requestId, activeRequestId,
           {run.isError && <p role="alert">轮次读取失败：{errorMessage(run.error)} <Button onClick={() => { void run.refetch(); }}>重试</Button></p>}
           {!projection && run.isPending && <p role="status">加载活动…</p>}
           {projection && <>
-            <p className="wb-badge" data-status={projection.status}>状态：{projection.status} {projection.phase}</p>
+            <div className="wb-inspector-status"><span className="wb-eyebrow">Run status</span>
+              <strong data-status={projection.status}>{runStatusLabel(projection.status)}</strong>
+              {projection.phase && projection.phase !== projection.status && <small>{activityPhase(projection.phase, projection.phase)}</small>}</div>
             {projection.error && <p role="alert" className="wb-error-text">{projection.error}</p>}
             {projection.reasoning && <details className="wb-reasoning"><summary>思考过程</summary><div className="wb-reasoning-body">{projection.reasoning}</div></details>}
-            {projection.tools.map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} />)}
+            {projection.tools.length > 0 && <section className="wb-tool-timeline"><h3 className="wb-panel-title">工具活动</h3>
+              {projection.tools.map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} ended={projection.terminal} />)}</section>}
             {projection.tools.length === 0 && <p className="wb-hint">此轮暂无工具活动。</p>}
             <p className="wb-hint">工具完成与文件生成不代表语法、编译、执行或行为等价已验证；以报告记录为准。</p>
           </>}

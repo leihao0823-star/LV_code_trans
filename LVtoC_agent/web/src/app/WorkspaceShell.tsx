@@ -1,4 +1,4 @@
-import { PanelLeft } from "lucide-react";
+import { Activity, PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Button } from "../components/Button";
 import { Drawer } from "../components/Drawer";
@@ -32,7 +32,7 @@ export function WorkspaceShell(): JSX.Element {
   const [width, setViewportWidth] = useState(window.innerWidth);
   const [sidebarWanted, setSidebarWanted] = useState(true);
   const [navigationDrawer, setNavigationDrawer] = useState(false);
-  const showRight = page === "workspace" && rightOpen;
+  const showRight = page === "workspace" && rightOpen && conversationId !== null;
   const detailDrawer = width < rightWidth + 52 + 640 + 5;
   const sidebarInline = sidebarWanted && width >= 260 + 640 + (showRight && !detailDrawer ? rightWidth + 5 : 0);
   const activeRequestId = useRunsStore((state) => conversationId === null ? null : state.activeByConversation[conversationId] ?? null);
@@ -76,7 +76,7 @@ export function WorkspaceShell(): JSX.Element {
     {page === "settings" ? <SettingsRoute /> : <div className="wb-workspace">
       {conversationId ? <ConversationView key={conversationId} conversationId={conversationId} /> : <main className="wb-main wb-main-empty">
         <header className="wb-main-header"><h1 className="wb-main-title">LV Agent 工作台</h1></header>
-        <div className="wb-empty-state"><h2>从一个 VI 或一个问题开始</h2><p>点击“新对话”，再选择附件或输入你的需求。</p><p className="wb-hint">例如：解析这个 VI 的数据流，或将算法转换为 Python。</p></div>
+        <div className="wb-empty-state"><Activity className="wb-empty-symbol" aria-hidden /><h2>从一个 VI 或一个问题开始</h2><p>点击“新对话”，再选择附件或输入你的需求。</p><p className="wb-hint">例如：解析这个 VI 的数据流，或将算法转换为 Python。</p></div>
       </main>}
     </div>}
     {showRight && !detailDrawer && <><PaneSeparator width={rightWidth} min={280} max={560}

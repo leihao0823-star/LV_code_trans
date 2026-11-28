@@ -101,8 +101,8 @@ function savePrefs(prefs: UiPrefs): void {
 const defaults: UiPrefs = {
   theme: "system",
   density: "comfortable",
-  rightPaneOpen: false,
-  rightPaneWidth: 360,
+  rightPaneOpen: window.innerWidth >= 1240,
+  rightPaneWidth: 304,
   selectedConversationId: null,
 };
 

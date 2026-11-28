@@ -6,6 +6,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
   ChevronDown,
   CheckCircle2,
@@ -20,7 +21,7 @@ import { composerController, useComposerStore } from "../composer/ComposerContro
 import { MessageActions } from "./MessageActions";
 import { MessageQuote, messageText, quoteFromMessage, readMessageQuote } from "./MessageQuote";
 import { Button } from "../../components/Button";
-import { activityLabel, activityPhase, progressNoteLabel } from "../../components/activityLabels";
+import { activityLabel, activityPhase, runStatusLabel, progressNoteLabel } from "../../components/activityLabels";
 import { api } from "../../transport/client";
 import type { ApprovalSnapshotDto, MessageRecordDto } from "../../contracts/api";
 import { useRunsStore, type RunTail, type ToolEntry } from "../../stores/runs";
@@ -206,7 +207,7 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
   const progress = message.payload["progress"];
   return (
     <article className="wb-message" data-role={message.role} data-kind={message.kind}>
-      <header className="wb-message-role">{isUser ? "你" : "助手"}
+      <header className="wb-message-role">{isUser ? "你" : <><Activity size={20} aria-hidden />LV Agent</>}
         {message.request_id && <button type="button" className="wb-run-link" onClick={() => selectRun(message.request_id)}>查看本轮</button>}
       </header>
       <div className="wb-message-body">
@@ -270,7 +271,7 @@ export function ActiveTail({
       {pending !== undefined && <ApprovalCard approval={pending} />}
       {projection.text !== "" && (
         <article className="wb-message" data-role="assistant" data-active="true">
-          <header className="wb-message-role">助手</header>
+          <header className="wb-message-role"><Activity size={20} aria-hidden />LV Agent</header>
           <div className="wb-message-body">
             <MarkdownMessage text={projection.text} />
           </div>
@@ -370,27 +371,12 @@ function RunStatusRow({ tail }: { tail: RunTail }): JSX.Element | null {
   return (
     <p className="wb-run-status" data-status={projection.status}>
       <span className="wb-spinner" aria-hidden />
-      {awaiting ? "等待审批" : projection.status === "canceling" ? phaseLabel(projection.status)
+      {awaiting ? "等待审批" : projection.status === "canceling" ? runStatusLabel(projection.status)
         : projection.text !== "" && projection.phase === "responding" ? "正在输出回复…"
-        : projection.phase ? activityPhase(projection.phase) : phaseLabel(projection.status)}
+        : projection.phase ? activityPhase(projection.phase) : runStatusLabel(projection.status)}
       {projection.cancel_requested ? "（正在取消…）" : ""}
     </p>
   );
-}
-
-function phaseLabel(status: string): string {
-  switch (status) {
-    case "preparing":
-      return "准备中";
-    case "queued":
-      return "排队中";
-    case "running":
-      return "正在回复";
-    case "canceling":
-      return "正在取消";
-    default:
-      return status;
-  }
 }
 
 /** aria-live 只播报 phase/审批/终态，不播报增量文本（§9.4）。纯派生值。 */

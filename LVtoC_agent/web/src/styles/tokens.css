@@ -2,43 +2,45 @@
    默认浅色；深色经 [data-theme="dark"] 或系统偏好（无显式 light 覆盖）生效。 */
 
 :root {
-  --surface-app: #fafafa;
+  --surface-app: #f7f8f4;
+  --surface-selected: #dceadf;
+  --surface-tinted: #edf5ef;
   --overlay-scrim: rgba(18, 18, 21, 0.48);
   --surface-panel: #ffffff;
   --surface-raised: #ffffff;
-  --surface-inset: #eceef2;
-  --surface-hover: #e6e9ee;
-  --surface-user-message: #eaf1ff;
-  --border-user-message: #ceddf8;
+  --surface-inset: #eef1ea;
+  --surface-hover: #e4ede4;
+  --surface-user-message: #ffffff;
+  --border-user-message: #d8e0d5;
 
-  --text-primary: #1c2430;
-  --text-secondary: #57606e;
-  --text-disabled: #9aa3b0;
+  --text-primary: #202e28;
+  --text-secondary: #55655c;
+  --text-disabled: #748476;
   --text-inverse: #ffffff;
 
-  --border-subtle: #d8dce3;
-  --border-strong: #b7bec9;
+  --border-subtle: #d8e0d5;
+  --border-strong: #aabdaf;
 
-  --focus-ring: #245fdb;
+  --focus-ring: #195d47;
   --focus-offset: 2px;
 
-  --action-primary: #245fdb;
-  --action-primary-hover: #1f5bd6;
+  --action-primary: #195d47;
+  --action-primary-hover: #134b39;
   --action-primary-text: #ffffff;
-  --action-secondary: #e6e9ee;
-  --action-secondary-hover: #d8dce3;
-  --action-secondary-text: #1c2430;
-  --action-danger: #c0392b;
-  --action-danger-hover: #a93226;
+  --action-secondary: #e4ede4;
+  --action-secondary-hover: #d8e0d5;
+  --action-secondary-text: #202e28;
+  --action-danger: #a53839;
+  --action-danger-hover: #8c2e30;
   --action-danger-text: #ffffff;
 
-  --status-running: #245fdb;
+  --status-running: #195d47;
   --status-success: #187547;
   --status-warning: #895c14;
-  --status-error: #c0392b;
+  --status-error: #a53839;
   --status-muted: #7b8494;
 
-  --radius-sm: 4px;
+  --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
 
@@ -60,38 +62,40 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --surface-app: #18181b;
-    --surface-panel: #202023;
-    --surface-raised: #27272b;
-    --surface-inset: #161619;
-    --surface-hover: #303036;
-    --surface-user-message: #25364e;
-    --border-user-message: #364c6a;
+    --surface-app: #18231e;
+  --surface-selected: #34553f;
+  --surface-tinted: #293c2f;
+    --surface-panel: #202e27;
+    --surface-raised: #25352c;
+    --surface-inset: #14231b;
+    --surface-hover: #304638;
+    --surface-user-message: #25352c;
+    --border-user-message: #394d40;
 
-    --text-primary: #e6e9ef;
-    --text-secondary: #a4adc0;
-    --text-disabled: #5d6577;
-    --text-inverse: #18181b;
+    --text-primary: #e8efe8;
+    --text-secondary: #b1c2b6;
+    --text-disabled: #85988a;
+    --text-inverse: #18231e;
 
-    --border-subtle: #2c3442;
-    --border-strong: #3d4757;
+    --border-subtle: #394d40;
+    --border-strong: #627c69;
 
-    --focus-ring: #6ea0ff;
+    --focus-ring: #a1e5b7;
 
-    --action-primary: #4a83f4;
-    --action-primary-hover: #5f93f7;
-    --action-primary-text: #0e1116;
-    --action-secondary: #303036;
-    --action-secondary-hover: #343d4f;
-    --action-secondary-text: #e6e9ef;
-    --action-danger: #d95f4c;
-    --action-danger-hover: #e3705e;
-    --action-danger-text: #0e1116;
+    --action-primary: #a1e5b7;
+    --action-primary-hover: #b8efc9;
+    --action-primary-text: #16251c;
+    --action-secondary: #304638;
+    --action-secondary-hover: #3a5141;
+    --action-secondary-text: #e8efe8;
+    --action-danger: #ffb4af;
+    --action-danger-hover: #ffc5bf;
+    --action-danger-text: #16251c;
 
-    --status-running: #5f93f7;
+    --status-running: #b8efc9;
     --status-success: #3fae7d;
     --status-warning: #d3a13c;
-    --status-error: #e0705f;
+    --status-error: #ffb4af;
     --status-muted: #7b8494;
 
     --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);
@@ -101,38 +105,40 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-app: #18181b;
-  --surface-panel: #202023;
-  --surface-raised: #27272b;
-  --surface-inset: #161619;
-  --surface-hover: #303036;
-  --surface-user-message: #25364e;
-  --border-user-message: #364c6a;
+  --surface-app: #18231e;
+  --surface-selected: #34553f;
+  --surface-tinted: #293c2f;
+  --surface-panel: #202e27;
+  --surface-raised: #25352c;
+  --surface-inset: #14231b;
+  --surface-hover: #304638;
+  --surface-user-message: #25352c;
+  --border-user-message: #394d40;
 
-  --text-primary: #e6e9ef;
-  --text-secondary: #a4adc0;
-  --text-disabled: #5d6577;
-  --text-inverse: #18181b;
+  --text-primary: #e8efe8;
+  --text-secondary: #b1c2b6;
+  --text-disabled: #85988a;
+  --text-inverse: #18231e;
 
-  --border-subtle: #2c3442;
-  --border-strong: #3d4757;
+  --border-subtle: #394d40;
+  --border-strong: #627c69;
 
-  --focus-ring: #6ea0ff;
+  --focus-ring: #a1e5b7;
 
-  --action-primary: #4a83f4;
-  --action-primary-hover: #5f93f7;
-  --action-primary-text: #0e1116;
-  --action-secondary: #303036;
-  --action-secondary-hover: #343d4f;
-  --action-secondary-text: #e6e9ef;
-  --action-danger: #d95f4c;
-  --action-danger-hover: #e3705e;
-  --action-danger-text: #0e1116;
+  --action-primary: #a1e5b7;
+  --action-primary-hover: #b8efc9;
+  --action-primary-text: #16251c;
+  --action-secondary: #304638;
+  --action-secondary-hover: #3a5141;
+  --action-secondary-text: #e8efe8;
+  --action-danger: #ffb4af;
+  --action-danger-hover: #ffc5bf;
+  --action-danger-text: #16251c;
 
-  --status-running: #5f93f7;
+  --status-running: #b8efc9;
   --status-success: #3fae7d;
   --status-warning: #d3a13c;
-  --status-error: #e0705f;
+  --status-error: #ffb4af;
   --status-muted: #7b8494;
 
   --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);

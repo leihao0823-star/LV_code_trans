@@ -84,6 +84,14 @@
       "version": "lv-trans 0.3.0; 2026-10-31 local desktop exe scope and preparation"
     },
     "docs/项目架构文档/前后端工作台开发设计.md": {
+      "design_assets": [
+        {
+          "path": "docs/项目架构文档/工作台界面设计稿.html",
+          "status": "proposed",
+          "role": "工作台、独立审计与系统窗口的离线交互评审稿，含视觉规范",
+          "version": "2026-11-28"
+        }
+      ],
       "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
       "status": "accepted",
       "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
