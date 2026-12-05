@@ -87,6 +87,40 @@ def inspection_refresh_requested(text: str) -> bool:
         text or "", re.IGNORECASE))
 
 
+def frame_analysis_request(question: str) -> bool:
+    value = analysis_request_text(question)
+    for path in extract_vi_paths(value):
+        value = value.replace(path, "")
+    if re.search(r"(?:不必|不要|无需)逐帧|简要|概览|一句话|几句话|brief|overview", value, re.I):
+        return False
+    if re.search(r"逐帧|各帧|每(?:一|个)?帧", value):
+        return True
+    return bool(re.fullmatch(
+        r"[\s请帮我]*(?:分析|解析|说明|解释|梳理)(?:一下)?[\s这个该此份的]*(?:VI|程序|代码)"
+        r"(?:[\s的]*(?:逻辑|功能|工作原理|执行流程|调用流程))?[\s。.!！?？\"'`]*"
+        r"|\s*(?:please\s+)?(?:analyze|explain)\s+(?:this|the)\s+vi[\s.!?]*", value, re.I))
+
+
+def interface_request(text: str) -> str:
+    """Recognize interface questions; only a declaration listing can skip synthesis."""
+    value = analysis_request_text(text)
+    for path in extract_vi_paths(value):
+        value = value.replace(path, " ")
+    if not re.search(r"接口|连接板|端子|输入\s*[和与/、]?\s*输出|\b(?:interface|connector pane)\b", value, re.I):
+        return ""
+    # Strip target identifiers and listing vocabulary. Questions about wiring,
+    # comparisons or conditions still require the analysis path.
+    rest = re.sub(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|[A-Za-z0-9_.-]+\.vi\b", "", value, flags=re.I)
+    rest, full_code = re.subn(r"完整(?:的)?框图代码", "", rest)
+    rest = re.sub(r"请|帮我|只需|只|仅|逐个|列出|列举|查看|展示|给出|显示|完整|全部|所有|每个|各个|"
+                  r"调用树|当前|这个|该|主|子|的|输入|输出|接口|连接板|端子|结构|声明|字段|类型|槽位|"
+                  r"顺序|清单|和|与|及|\b(?:vi|vis|list|show|the|interface|declarations?)\b|"
+                  r"[\s`'\",，。！？?、/（）()]+", "", rest, flags=re.I)
+    if rest:
+        return "analysis"
+    return "list_code" if full_code else "list"
+
+
 def recursive_vi_analysis_enabled(text: str) -> bool:
     """Expand discovered dependencies unless this turn limits the scope."""
     value = analysis_request_text(text)
@@ -106,6 +140,28 @@ def recursive_vi_analysis_enabled(text: str) -> bool:
     if not matches:
         return True
     return not (matches[-1].group("main_only") or matches[-1].group("negative"))
+
+
+def saved_analysis_roots(item):
+    if item.get("kind") != "tool_memory":
+        return []
+    paths = item.get("analysis_roots") or []
+    if (not paths and item.get("ok") and item.get("tool_name") in ("inspect_vi", "read_vi_section")
+            and "saved-graph-ir" in str(item.get("content", ""))):
+        paths = [item.get("local_path")]
+    return [p for p in paths if isinstance(p, str) and p.lower().endswith(".vi")]
+
+
+def continues_analysis(text):
+    """An explicit request to elaborate can reuse the preceding analysis targets."""
+    value = analysis_request_text(text).strip().rstrip("。.!！?")
+    if re.search(r"不要|不必|无需|停止|(?:don't|do not|stop)\b", value, re.I):
+        return False
+    return bool(interface_request(value)
+                or re.fullmatch(r"(?:请)?(?:继续|接着|再详细一点|展开说说|(?:完整|详细)(?:分析|解析))|(?:please )?continue", value, re.I)
+                or re.search(r"(?:继续|接着|进一步|再|补充|完善|细化|展开|详述|细说).{0,35}"
+                             r"(?:分析|解释|说明|细节|详细|逻辑|流程|输入|输出|分支|调用|算法|VI)"
+                             r"|\b(?:elaborate|more details?|in more detail|continue (?:the )?analysis)\b", value, re.I))
 
 
 def project_analysis_history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -31,6 +31,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         self._select_library = select_library
         self._saved_owner_resources = session.resource_ledger() if session is not None else ResourceLedger()
         self._saved_inspections = {}
+        self._saved_node_reports = {}
         self._dependency_lock = threading.RLock()
         self._saved_cache = persistent_cache
         self._refresh_sources = False
@@ -70,6 +71,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
     def _clear_analysis_cache(self):
         super()._clear_analysis_cache()
         self._saved_inspections.clear()
+        self._saved_node_reports.clear()
         self._refresh_sources = True
         if self.session is not None:
             self.session.refresh_sources()
@@ -224,6 +226,7 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
         tree.artifact_path = str(tree_path)
         for key, artifact in artifacts.items():
             if not artifact.ok:
+                self._saved_node_reports.pop(Path(tree.nodes_by_path[key].vi_path), None)
                 continue
             node_path = Path(artifact.vi_path)
             node_stem = hashlib.sha256(str(node_path).lower().encode("utf-8")).hexdigest()[:16]
@@ -232,7 +235,9 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
                                    ensure_ascii=True, indent=2)
             if not saved_ir.is_file() or saved_ir.read_text(encoding="utf-8") != node_text:
                 atomic_write_text(saved_ir, node_text)
-            tree.nodes_by_path[key].ir_artifact = ArtifactRef.from_path(saved_ir, schema="saved-graph-ir-json")
+            node = tree.nodes_by_path[key]
+            node.ir_artifact = ArtifactRef.from_path(saved_ir, schema="saved-graph-ir-json")
+            self._saved_node_reports[node_path] = (node.source_fingerprint, node.ir_artifact)
         tree_payload = dict(tree.to_dict(), representation="saved-graph-ir", external_calls=external)
         atomic_write_text(tree_path, json.dumps(tree_payload, ensure_ascii=True))
         if ok:
@@ -282,9 +287,45 @@ class SavedGraphWorkbenchRegistry(WorkbenchToolRegistry):
             return cached
         return self._inspect_vi(vi_path)
 
+    def _full_pseudo_for(self, vi_path):
+        # A child of an inspected root already has a request-owned IR on disk.
+        # Bind those exact bytes to the current VI before using them as evidence.
+        saved = self._saved_node_reports.get(vi_path)
+        if saved is None:
+            return super()._full_pseudo_for(vi_path)
+        fingerprint, ref = saved
+        try:
+            revision = self._inspection_cache_key(vi_path)
+            if revision[1:] != (fingerprint["mtime_ns"], fingerprint["size"], fingerprint["sha256"]):
+                return ""
+            data = Path(ref.path).read_bytes()
+            if hashlib.sha256(data).hexdigest() == ref.sha256:
+                return data.decode("utf-8")
+        except (OSError, UnicodeError):
+            pass
+        return ""
+
+    def analysis_logic_view(self, path, raw, degraded):
+        saved = self._saved_node_reports.get(Path(path))
+        if (degraded or not saved or self.session.cancelled or self._refresh_sources
+                or not self._saved_cache or not self.session._parser_implementation):
+            return None
+        digest = saved[1].sha256
+        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != digest:
+            return None
+        from .saved_graph_cache import saved_logic_view
+        return saved_logic_view(self.session, path, raw)
+
+    def save_interface_report(self, content):
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        path = self.session.workspace.path / "reports" / ("interfaces-" + digest + ".md")
+        atomic_write_text(path, content)
+        return str(path)
+
     def _read_vi_section(self, vi_path, offset, max_chars):
         result = super()._read_vi_section(vi_path, offset, max_chars)
         payload = self._saved_inspections[self._inspection_cache_key(vi_path)]
+        result["logic_tree_file"] = payload["logic_tree"]["logic_tree_file"]
         for key in ("representation", "degraded", "diagnostics", "error_codes", "canceled", "ir_file"):
             if key in payload:
                 result[key] = payload[key]

@@ -14,6 +14,9 @@ _GAUSS_BUFFER = (_I32, _DBL)
 # The parameter flags and wired slots distinguish LabVIEW array handles,
 # initialized buffers, status parameters, and the native return-value slot.
 _SIGNATURES = {
+    "DotprodCx": ("complex_dot_product", "0001010000",
+                  {6: _COMPLEX_VECTOR, 8: _COMPLEX_VECTOR, 10: "NumComplex128", 12: _I32},
+                  (6, 8), {11: "NumComplex128", 13: _I32}),
     "MatrixMul_head": ("matrix_multiply", "0001010000", {6: _MATRIX, 8: _MATRIX, 12: _I32}, (6, 8), {11: _MATRIX, 13: _I32}),
     "AxVect_head": ("matrix_vector", "0001010000", {6: _MATRIX, 8: _VECTOR, 12: _I32}, (6, 8), {11: _VECTOR, 13: _I32}),
     "DotProduct_head": ("dot_product", "0001010000", {6: _VECTOR, 8: _VECTOR, 10: _DBL, 12: _I32}, (6, 8), {11: _DBL, 13: _I32}),
@@ -65,6 +68,22 @@ def _shape(terminal):
     return typ.underlying_type
 
 
+def library_call_contract(saved):
+    from .._vendor.lvkit.parser.metadata import _decode_pth0_components
+
+    try:
+        raw = bytes.fromhex(saved.findtext("libPath", ""))
+    except ValueError:
+        raw = b""
+    tokens, end = _decode_pth0_components(raw, 0, len(raw)) if raw.startswith(b"PTH0") else ([], 0)
+    library = "/".join(tokens) if end == len(raw) else ""
+    return {"library": library or None, "symbol": saved.findtext("nodeName", "").strip('"') or None,
+            "call_type": saved.findtext("callType"),
+            "parameter_flags": [part.findtext("Tag0000") for part in saved.findall("paramInfo/SL__arrayElement")],
+            "callbacks": {name: saved.findtext(name) for name in ("reserveCB", "unreserveCB", "abortCB")
+                          if saved.findtext(name)}}
+
+
 class SavedLibraryCalls:
     def __init__(self, diagram):
         self.diagram = diagram
@@ -73,7 +92,6 @@ class SavedLibraryCalls:
     def generate(self, node, ctx):
         from .._vendor import ast_compat as ast
         from .._vendor.lvkit.codegen.fragment import CodeFragment
-        from .._vendor.lvkit.parser.metadata import _decode_pth0_components
 
         if self.nodes is None:
             self.nodes = {} if self.diagram is None else {
@@ -83,13 +101,20 @@ class SavedLibraryCalls:
         saved = self.nodes.get(node.id.rsplit("::", 1)[-1])
         if saved is None:
             raise ValueError("Missing Call Library Function heap record: " + node.id)
-        symbol = saved.findtext("nodeName", "").strip('"')
-        try:
-            raw = bytes.fromhex(saved.findtext("libPath", ""))
-        except ValueError:
-            raw = b""
-        tokens, end = _decode_pth0_components(raw, 0, len(raw)) if raw.startswith(b"PTH0") else ([], 0)
-        library = "/".join(tokens) if end == len(raw) else ""
+        contract = library_call_contract(saved)
+        symbol, library = contract["symbol"], contract["library"]
+        tokens = library.split("/") if library else []
+
+        def unsupported(message):
+            from .._vendor.lvkit.codegen.nodes.base import node_execution_intent
+
+            error = ValueError(message)
+            error.node_id = node.id
+            intent = node_execution_intent(node, ctx, "call_library_function")
+            intent.update(contract)
+            error.execution_intent = intent
+            return error
+
         if library == "LabVIEW" and symbol == "GGetOneErrorCode":
             return self._error_description(node, ctx, saved)
         saved_flags = "".join(part.findtext("Tag0000", "00") for part in saved.findall("paramInfo/SL__arrayElement"))
@@ -98,7 +123,7 @@ class SavedLibraryCalls:
             signature = _FIR_SIGNATURE
         if (not signature or not library or tuple(t.casefold() for t in tokens[-2:]) not in
                 (("resource", "lvanlys.*"), ("resource", "lvanlys.dll"))):
-            raise ValueError("Unsupported saved library call {}:{} at {}".format(library or "<unresolved>", symbol or "<unresolved>", node.id))
+            raise unsupported("Unsupported saved library call {}:{} at {}".format(library or "<unresolved>", symbol or "<unresolved>", node.id))
 
         function, flags, inputs, arguments, outputs = signature
         terminals = {t.index: t for t in node.terminals}
@@ -113,7 +138,7 @@ class SavedLibraryCalls:
                 or (saved.findtext("unreserveCB", "") or "").upper() != unreserve
                 or any(terminals[i].direction != ("input" if i in inputs else "output")
                        or _shape(terminals[i]) != shape for i, shape in expected.items())):
-            raise ValueError("Unsupported saved terminal or parameter layout for {} at {}".format(symbol, node.id))
+            raise unsupported("Unsupported saved terminal or parameter layout for {} at {}".format(symbol, node.id))
 
         values = {i: ctx.resolve(terminals[i].id) for i in inputs}
         if any(value is None for value in values.values()):
@@ -122,6 +147,8 @@ class SavedLibraryCalls:
             expression = ast.parse(values[slot], mode="eval").body
             if isinstance(inputs[slot], tuple):
                 empty = isinstance(expression, ast.List) and not expression.elts
+            elif inputs[slot] == "NumComplex128":
+                empty = ast.dump(expression) == ast.dump(ast.parse("complex('0j')", mode="eval").body)
             else:
                 empty = isinstance(expression, ast.Constant) and expression.value == 0
             if not empty:

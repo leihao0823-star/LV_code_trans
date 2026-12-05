@@ -90,6 +90,10 @@ class DialogPort(Protocol):
 
 
 class AnalysisMaterialPort(Protocol):
+    def save_interface_report(self, paths, content: str) -> Optional[str]:
+        ...
+    def logic_view(self, job) -> Optional[Tuple[str, str]]:
+        ...
     def read(self, path: str) -> AnalysisMaterial:
         ...
     def read_record(self, path: str) -> Mapping:

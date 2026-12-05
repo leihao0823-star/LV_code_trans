@@ -172,6 +172,10 @@ class LegacyAgentHostAdapter:
         # Only explicit result fields of an authorized execution can supply records.
         if isinstance(result, dict):
             for item in [result] + [v for v in result.get('results', []) if isinstance(v, dict)]:
+                tree = item.get('logic_tree')
+                if (item.get('representation') == 'saved-graph-ir-json'
+                        and isinstance(tree, dict) and tree.get('logic_tree_file')):
+                    self._capture_record(str(tree['logic_tree_file']), fresh_authorized=True)
                 for field in ('record_file', 'report_file', 'logic_tree_file'):
                     if item.get(field):
                         self._capture_record(str(item[field]), fresh_authorized=True)
@@ -412,6 +416,20 @@ class LegacyAgentHostAdapter:
 
     def accepts(self, path):
         return self._may_merge(path)
+
+    def logic_view(self, job):
+        reader = getattr(self.registry, 'analysis_logic_view', None)
+        if callable(reader) and self._may_merge(job.vi_path):
+            return reader(job.vi_path, job.pseudo_code, job.parse_degraded)
+        return None
+
+    def save_interface_report(self, paths, content):
+        writer = getattr(self.registry, 'save_interface_report', None)
+        if not callable(writer):
+            return None
+        if not all(self._may_merge(path) for path in paths):
+            raise PermissionError("接口材料的来源或授权已变更")
+        return writer(content)
 
     def record(self, path, status):
         if not self._may_merge(path):

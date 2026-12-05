@@ -5,6 +5,7 @@ from __future__ import annotations
 from lv_trans._vendor import ast_compat as ast
 import math
 from contextlib import contextmanager
+from xml.etree import ElementTree as ET
 
 from .aggregate_evidence import SavedAggregateLayouts, waveform_layout
 
@@ -13,10 +14,44 @@ ARRAY_RUNTIME = "from . import lv_runtime as _lv"
 _BOOLEAN_OPERATIONS = {1061: "and", 1062: "or", 1063: "xor", 1064: "not",
                        1071: "nand", 1072: "nor", 1073: "xnor"}
 _NUMERIC_UNARY = {1059: "reciprocal", 1060: "sqrt", 23059: "square"}
+_REAL_TRANSCENDENTALS = {1209: "log", 1211: "exp", 1212: "pow10", 1221: "log1p", 1222: "expm1"}
 _ARRAY_ARITHMETIC = {1050: "add", 1051: "sub", 1052: "mul"}
 _REAL_ENCODINGS = {"NumFloat32", "NumFloat64"}
 _INTEGER_ENCODINGS = {"Num{}Int{}".format(sign, width) for sign in ("", "U") for width in (8, 16, 32, 64)}
 _COMPLEX_ENCODINGS = {"NumComplex64", "NumComplex128"}
+
+
+def call_wire_coercion(source, destination):
+    """Numeric representation changes evidenced at both ends of a saved call wire."""
+    if source is None or destination is None or source.kind != destination.kind:
+        return None
+    if destination.kind == "cluster" and source.fields and destination.fields:
+        from .._vendor.lvkit.codegen.ast_utils import to_var_name
+        if len(source.fields) != len(destination.fields):
+            return None
+        fields = []
+        layout = []
+        renamed = False
+        for index, (src, dst) in enumerate(zip(source.fields, destination.fields)):
+            source_name = to_var_name(src.name)
+            target_name = to_var_name(dst.name)
+            conversion = call_wire_coercion(src.type, dst.type)
+            if conversion:
+                fields.append((index, target_name, conversion))
+            renamed = renamed or source_name != target_name
+            layout.append((target_name, conversion or ("scalar", ""), source_name))
+        if renamed:
+            return ("cluster", layout)
+        return ("fields", fields) if fields else None
+    if destination.kind == "array" and source.dimensions == destination.dimensions:
+        conversion = call_wire_coercion(source.element_type, destination.element_type)
+        if conversion:
+            for _ in range(destination.dimensions or 1):
+                conversion = ("array", conversion)
+        return conversion
+    old, new = source.underlying_type, destination.underlying_type
+    numeric = _INTEGER_ENCODINGS | _REAL_ENCODINGS
+    return ("scalar", new) if old != new and old in numeric and new in numeric else None
 
 
 def default_expression(lv_type, *, positional_clusters=False):
@@ -47,6 +82,10 @@ def default_expression(lv_type, *, positional_clusters=False):
     waveform = waveform_layout(lv_type) if lv_type.measure_flavor else None
     if waveform is not None:
         return cluster_constant(waveform, {"dt": 1.0})
+    if lv_type.underlying_type in _REAL_ENCODINGS:
+        return "0.0"
+    if lv_type.underlying_type in _COMPLEX_ENCODINGS:
+        return "0j"
     if lv_type.kind in ("enum", "ring") or (lv_type.underlying_type or "").startswith(("Num", "Unit", "FixedPoint")):
         return "0"
     raise ValueError("Unqualified saved default type: " + str(lv_type))
@@ -69,10 +108,22 @@ def cluster_constant(typ, value):
             values.append(cluster_constant(field.type, child))
         return "_front.make_cluster([{}], {!r})".format(", ".join(values), names)
     if typ.kind == "array":
-        return "[" + ", ".join(cluster_constant(typ.element_type, v) for v in value) + "]"
+        return _array_constant(typ.element_type, value, typ.dimensions or 1)
+    if typ.underlying_type in _REAL_ENCODINGS and type(value) is int and value == 0:
+        return "0.0"
     if isinstance(value, float) and not math.isfinite(value):
         return "float({!r})".format(str(value))
     return repr(value)
+
+
+def _array_constant(element_type, values, rank):
+    if not isinstance(values, (list, tuple)) or rank < 1 or element_type is None:
+        raise ValueError("saved array default does not match its declared rank and element type")
+    if rank == 1:
+        entries = [cluster_constant(element_type, value) for value in values]
+    else:
+        entries = [_array_constant(element_type, value, rank - 1) for value in values]
+    return "[" + ", ".join(entries) + "]"
 
 
 def _fragment(node, ctx, values, imports=()):
@@ -109,6 +160,24 @@ def _numeric_shape(term):
     if typ and typ.kind == "array" and typ.dimensions and not typ.typedef_name and not typ.typedef_path:
         return typ.dimensions, typ.element_type.underlying_type if typ.element_type else None
     return 0, typ.underlying_type if typ else None
+
+
+def _exponential_schema(typ):
+    from .._vendor.lvkit.codegen.ast_utils import to_var_name
+
+    if typ is None:
+        return None
+    if typ.kind == "array" and typ.dimensions:
+        child = _exponential_schema(typ.element_type)
+        if child is not None:
+            return ("array", typ.dimensions, child)
+    if typ.kind == "cluster" and typ.fields:
+        fields = [(to_var_name(f.name), _exponential_schema(f.type)) for f in typ.fields]
+        if all(child is not None for _, child in fields) and len({name for name, _ in fields}) == len(fields):
+            return ("cluster", fields)
+    if typ.underlying_type in _REAL_ENCODINGS | _COMPLEX_ENCODINGS:
+        return typ.underlying_type
+    return None
 
 
 def _complex_primitive(node, ctx, slots):
@@ -240,6 +309,7 @@ def nmux(node, ctx, layouts, class_values=None, indicator_reads=None):
         if value is None:
             value = default_expression(aggregate_type)
         updates = []
+        imports = {RUNTIME}
         for terminal in ins:
             path, typ = resolved_paths[terminal.id]
             expression = ctx.resolve(terminal.id)
@@ -253,12 +323,22 @@ def nmux(node, ctx, layouts, class_values=None, indicator_reads=None):
                 signed = encoding.startswith("NumInt")
                 width = int(encoding[6:] if signed else encoding[7:])
                 expression = "_front.integer_coerce({}, {}, {})".format(expression, width, signed)
+            elif encoding == "NumFloat32":
+                expression = "_num.sgl({})".format(expression)
+                imports.add("from . import numeric_semantics as _num")
+            elif typ.kind in ("cluster", "array"):
+                incoming = ctx.graph.incoming_edges(terminal.id)
+                if len(incoming) == 1:
+                    source = ctx.graph.get_terminal(incoming[0].terminal_id)
+                    schema = call_wire_coercion(source.lv_type if source else None, typ)
+                    if schema:
+                        expression = "_front.coerce_shape({}, {!r})".format(expression, schema)
             updates.append("({!r}, {})".format(path, expression))
         if owner:
             expression = "_front.replace_class_fields({}, {!r}, [{}])".format(value, owner, ", ".join(updates))
         else:
             expression = "_front.replace_fields({}, [{}])".format(value, ", ".join(updates))
-        return _fragment(node, ctx, [(t, expression) for t in agg_out], [RUNTIME])
+        return _fragment(node, ctx, [(t, expression) for t in agg_out], imports)
 
 
 def _waveform_field(aggregate_type, layout, terminal):
@@ -277,6 +357,53 @@ def _unavailable_class_operand(value):
         return True
     expression = ast.parse(value, mode="eval").body
     return isinstance(expression, ast.Constant) and (expression.value is None or isinstance(expression.value, str))
+
+
+def _string_subset(node, ctx):
+    slots = {term.index: term for term in node.terminals}
+    if set(slots) != {0, 1, 2, 3} or slots[0].direction != "output":
+        raise ValueError("Unqualified String Subset terminal layout: " + node.id)
+    values = {}
+    for index, default in ((1, None), (2, "0"), (3, "''")):
+        term = slots[index]
+        if term.direction != "input":
+            raise ValueError("Unqualified String Subset input slot: " + term.id)
+        if ctx.is_wired(term.id):
+            values[index] = ctx.resolve(term.id)
+            if values[index] is None:
+                raise ValueError("Unresolved wired String Subset input: " + term.id)
+        else:
+            values[index] = default
+    result = "({})[max(0, {}):]".format(values[3], values[2])
+    if values[1] is not None:
+        result += "[:max(0, {})]".format(values[1])
+    return _fragment(node, ctx, [(slots[0], result)])
+
+
+def _scan_from_string(node, ctx):
+    terminals = sorted(node.terminals, key=lambda t: t.index)
+    directions = ["input", "input", "output", "input", "output", "input", "output", "input", "output"]
+    if ([t.index for t in terminals] != list(range(9))
+            or [t.direction for t in terminals] != directions
+            or any(ctx.is_wired(terminals[i].id) for i in (2, 3, 4, 5, 6))
+            or any(not terminals[i].lv_type or terminals[i].lv_type.underlying_type != "NumUInt8"
+                   for i in (7, 8))):
+        raise ValueError("Unqualified Scan From String terminal layout: " + node.id)
+    fmt = ctx.resolve(terminals[0].id)
+    expression = ast.parse(fmt, mode="eval").body if fmt else None
+    if not isinstance(expression, ast.Constant) or not isinstance(expression.value, str):
+        raise ValueError("Scan From String requires a saved literal format: " + node.id)
+    prefix, specifier, suffix = expression.value.partition("%d")
+    if (not specifier or any(c == "%" or c.isspace() or ord(c) >= 128 for c in prefix + suffix)):
+        raise ValueError("Unqualified Scan From String format: " + repr(expression.value))
+    values = []
+    for i, default in ((1, "''"), (7, "0")):
+        value = ctx.resolve(terminals[i].id)
+        if value is None and ctx.is_wired(terminals[i].id):
+            raise ValueError("Unresolved wired Scan From String input: " + terminals[i].id)
+        values.append(value if value is not None else default)
+    call = "_front.scan_decimal_u8({}, {!r}, {!r}, {})".format(values[0], prefix, suffix, values[1])
+    return _fragment(node, ctx, [(terminals[8], call)], [RUNTIME])
 
 
 def _format_into_string(node, ctx):
@@ -300,6 +427,18 @@ def _format_into_string(node, ctx):
             if term.direction != "input":
                 raise ValueError("Unqualified Format Into String argument: " + term.id)
             arguments.append(operand(term, default_expression(term.lv_type) if not ctx.is_wired(term.id) else None))
+    if len(arguments) == 1 and 5 in terminals and not any(ctx.is_wired(terminals[i].id) for i in (3, 4)):
+        fmt = ast.parse(operand(terminals[0], "None"), mode="eval").body
+        typ = terminals[5].lv_type
+        if (typ and typ.underlying_type in {"NumInt8", "NumUInt8", "NumInt16", "NumUInt16",
+                                             "NumInt32", "NumUInt32"}
+                and isinstance(fmt, ast.Constant) and isinstance(fmt.value, str)):
+            prefix, specifier, suffix = fmt.value.partition("%d")
+            if specifier and "%" not in prefix + suffix and '\\' not in prefix + suffix:
+                value = "{} + {!r} + str({}) + {!r}".format(
+                    operand(terminals[1], "''"), prefix, arguments[0], suffix)
+                return _fragment(node, ctx, [(terminals[2], value)])
+
     call = "_front.format_into_string({}, {}, [{}], {})".format(
         operand(terminals[0], "None"), operand(terminals[1], "''"),
         ", ".join(arguments), operand(terminals[3], "None"))
@@ -322,7 +461,7 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     from .error_codegen import help_fragment, string_property_fragment
     from .queue_codegen import generate_queue
     original = primitive.generate
-    previous = {k:nodes._PRIM_CODEGEN.get(k) for k in ("nMux", "mux", "demux", "aBuild", "aIndx", "aInsert", "aReplace", "aInit", "cpdArith", "printf")}
+    previous = {k:nodes._PRIM_CODEGEN.get(k) for k in ("nMux", "mux", "demux", "aBuild", "aIndx", "aInsert", "aReplace", "aInit", "cpdArith", "printf", "scanf")}
     old_default = index_array.default_value_expr
     old_loop = loop.generate
     old_error_case = case._generate_error_case
@@ -334,6 +473,7 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     old_write_elements = in_place._write_elements_back
     layouts = SavedAggregateLayouts(main_xml)
     library_calls = SavedLibraryCalls(diagram)
+    array_lane_nodes = None
 
     def dvr_error_term(tile):
         if tile.kind == in_place._DVR:
@@ -419,6 +559,21 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                     raise ValueError("Unresolved saved in-place waveform output: " + port.id)
                 bindings[port.id] = value
 
+    old_predeclare = case._pre_declare_outputs
+
+    def predeclare_outputs(node, bindings, ctx):
+        statements = old_predeclare(node, bindings, ctx)
+        defaults = {bindings[t.id]: t.lv_type for t in node.terminals if t.id in bindings and t.lv_type
+                    and (t.lv_type.underlying_type in _COMPLEX_ENCODINGS
+                         or (t.lv_type.kind == "cluster" and t.lv_type.fields))}
+        for statement in statements:
+            name = statement.targets[0].id
+            if name in defaults and isinstance(statement.value, ast.Constant) and statement.value.value is None:
+                value = default_expression(defaults[name], positional_clusters=True)
+                statement.value = ast.parse(value, mode="eval").body
+                ctx.add_import(RUNTIME)
+        return statements
+
     def error_case(node, ctx, ops_by_frame):
         selector = ctx.resolve(node.selector_terminal)
         if selector is None:
@@ -463,24 +618,78 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                 return expression
         if item.lv_type and item.lv_type.kind in ("enum", "ring"):
             return repr(int(item.value))
+        if item.lv_type and item.lv_type.underlying_type in _COMPLEX_ENCODINGS:
+            # The saved constant model stores a formatted complex scalar as text.
+            return "complex({!r})".format(str(complex(item.value)))
         if item.lv_type and item.lv_type.kind == "cluster":
             ctx.imports.add(RUNTIME)
             return cluster_constant(item.lv_type, item.value)
+        if (item.lv_type and item.lv_type.kind == "array" and item.lv_type.element_type
+                and item.lv_type.element_type.kind == "cluster"):
+            value = saved_literal(item.value) if isinstance(item.value, str) else item.value
+            ctx.imports.add(RUNTIME)
+            return cluster_constant(item.lv_type, value)
         if item.lv_type and item.lv_type.measure_flavor and waveform_layout(item.lv_type) is not None:
             ctx.imports.add(RUNTIME)
             return cluster_constant(item.lv_type, item.value)
         return old_constant(ctx, item)
 
     def generate_loop(node, ctx):
-        fragment = old_loop(node, ctx)
-        names = {fragment.bindings.get(t.outer_terminal_uid) for t in ctx.tunnels(node)
-                 if t.mode == "CONCATENATING"}
+        def indexed_default(typ):
+            expression = default_expression(typ, positional_clusters=True)
+            if "_front." in expression:
+                ctx.add_import(RUNTIME)
+            return ast.parse(expression, mode="eval").body
+
+        fragment = old_loop(node, ctx, indexed_default=indexed_default)
+        tunnels = ctx.tunnels(node)
+        outputs = {t.id: t for t in node.terminals if t.direction == "output"}
+        inputs = {t.id: t for t in node.terminals if t.direction == "input"}
+        for tunnel in tunnels:
+            if tunnel.tunnel_type != "lSR":
+                continue
+            target = inputs.get(tunnel.outer_terminal_uid)
+            if (target is None or not target.lv_type or target.lv_type.kind != "array"
+                    or not tunnel.inner_terminal_uid or getattr(ctx, "graph", None) is None):
+                continue
+            sources = ctx.graph.incoming_edges(target.id)
+            if len(sources) != 1 or ctx.resolve(target.id) != "[]":
+                continue
+            source = ctx.graph.get_terminal(sources[0].terminal_id)
+            layout = call_wire_coercion(source.lv_type if source else None, target.lv_type)
+            if not layout:
+                continue
+            name = ctx.resolve(tunnel.inner_terminal_uid)
+            for stmt in fragment.statements:
+                if isinstance(stmt, (ast.For, ast.While)):
+                    break
+                if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                        and stmt.targets[0].id == name and isinstance(stmt.value, ast.List) and not stmt.value.elts):
+                    stmt.value = ast.parse("_front.coerce_shape([], {!r})".format(layout), mode="eval").body
+                    fragment.imports.add(RUNTIME)
+                    break
+        concatenating = {fragment.bindings.get(t.outer_terminal_uid) for t in tunnels if t.mode == "CONCATENATING"}
+        collected = set()
         for statement in fragment.statements:
             for item in ast.walk(statement):
                 if (isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
-                        and item.func.attr == "append" and isinstance(item.func.value, ast.Name)
-                        and item.func.value.id in names):
-                    item.func.attr = "extend"
+                        and item.func.attr == "append" and isinstance(item.func.value, ast.Name)):
+                    name = item.func.value.id
+                    collected.add(name)
+                    if name in concatenating:
+                        item.func.attr = "extend"
+        for tunnel in tunnels:
+            output = outputs.get(tunnel.outer_terminal_uid)
+            name = fragment.bindings.get(tunnel.outer_terminal_uid)
+            if not output or name not in collected or tunnel.tunnel_type != "lpTun" or tunnel.mode == "LAST_VALUE":
+                continue
+            typ = output.lv_type
+            if typ and typ.kind == "array" and (typ.dimensions or 1) > 1:
+                # An indexed array output is rectangular, including the rows produced by empty cases.
+                padding = default_expression(typ.element_type)
+                fragment.statements.append(ast.parse("{} = _front.concatenate([{}], {}, {})".format(
+                    name, name, typ.dimensions, padding)).body[0])
+                fragment.imports.add(RUNTIME)
         return fragment
 
     def array_build(node, ctx):
@@ -615,6 +824,39 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
         return _fragment(node, ctx, [(output, expression)], [ARRAY_RUNTIME])
 
     def generate(node, ctx):
+        nonlocal array_lane_nodes
+        if node.node_type in ("decimate", "interLeave"):
+            split = node.node_type == "decimate"
+            operation = "Decimate 1D Array" if split else "Interleave 1D Arrays"
+            if array_lane_nodes is None:
+                if diagram is None:
+                    raise ValueError("Missing saved {} layout: {}".format(operation, node.id))
+                array_lane_nodes = {e.get("uid"): e for e in ET.parse(diagram).iter()
+                                    if e.get("class") in ("decimate", "interLeave") and e.find("termList") is not None}
+            saved_node = array_lane_nodes.get(node.id.rsplit("::", 1)[-1])
+            if saved_node is None:
+                raise ValueError("Missing saved {} layout: {}".format(operation, node.id))
+            by_uid = {t.id.rsplit("::", 1)[-1]: t for t in node.terminals}
+            by_dco = {t.find("dco").get("uid"): by_uid.get(t.get("uid"))
+                      for t in saved_node.findall("termList/*") if t.find("dco") is not None}
+            aggregate_dco = saved_node.find("dcoAgg")
+            aggregate = by_dco.get(aggregate_dco.get("uid")) if aggregate_dco is not None else None
+            lanes = [by_dco.get(ref.get("uid")) for ref in saved_node.findall("dcoList/*")]
+            lane_direction = "output" if split else "input"
+            if (aggregate is None or aggregate.direction != ("input" if split else "output") or not aggregate.lv_type
+                    or aggregate.lv_type.kind != "array" or aggregate.lv_type.dimensions != 1
+                    or aggregate.lv_type.element_type is None or not lanes
+                    or any(t is None or t.direction != lane_direction or not t.lv_type
+                           or t.lv_type.kind != "array" or t.lv_type.dimensions != 1
+                           or t.lv_type.element_type != aggregate.lv_type.element_type for t in lanes)
+                    or len({t.id for t in lanes}) != len(lanes) or len(lanes) + 1 != len(node.terminals)):
+                raise ValueError("Unresolved {} terminals: {}".format(operation, node.id))
+            if not split:
+                inputs = ", ".join(_arithmetic_operand(t, ctx) for t in lanes)
+                return _fragment(node, ctx, [(aggregate, "_front.interleave_arrays([{}])".format(inputs))], [RUNTIME])
+            value = _arithmetic_operand(aggregate, ctx)
+            return _fragment(node, ctx, [(t, "_front.decimate_lane({}, {}, {})".format(value, i, len(lanes)))
+                                         for i, t in enumerate(lanes) if ctx.is_wired(t.id)], [RUNTIME])
         if node.node_type == "extFunc":
             return library_calls.generate(node, ctx)
         if node.node_type == "subset":
@@ -635,6 +877,8 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                 spans = ", ".join("({}, {})".format(i, n) for i, n in zip(starts, lengths))
                 call = "_lv.array_subset_nd({}, [{}])".format(value, spans)
             return _fragment(node, ctx, [(output, call)], [ARRAY_RUNTIME])
+        if node.prim_id == 1503:
+            return _string_subset(node, ctx)
         if node.prim_id == 1355:
             return help_fragment(node, ctx)
         by_index = {t.index:t for t in node.terminals}
@@ -642,6 +886,19 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
         def resolved(index, default="0"):
             term = by_index.get(index)
             return (ctx.resolve(term.id) if term else None) or default
+        if node.prim_id == 1102 and any(t.lv_type and t.lv_type.kind == "array" for t in outputs):
+            if set(by_index) != {0, 1, 2} or len(outputs) != 1 or outputs[0].index != 0:
+                raise ValueError("Unresolved Equal? array terminal layout: " + node.id)
+            left, right = by_index[2], by_index[1]
+            rank, result_type = _numeric_shape(outputs[0])
+            left_rank, left_type = _numeric_shape(left)
+            right_rank, right_type = _numeric_shape(right)
+            if (result_type != "Boolean" or not rank or max(left_rank, right_rank) != rank
+                    or left_rank not in (0, rank) or right_rank not in (0, rank) or left_type != right_type
+                    or left_type not in _INTEGER_ENCODINGS | _REAL_ENCODINGS | {"Boolean", "String"}):
+                raise ValueError("Unsupported Equal? element types or dimensions: " + node.id)
+            call = "_lv.eq({}, {})".format(_arithmetic_operand(left, ctx), _arithmetic_operand(right, ctx))
+            return _fragment(node, ctx, [(outputs[0], call)], [ARRAY_RUNTIME])
         if node.prim_id == 1902:
             output, source = by_index.get(0), by_index.get(1)
             if (set(by_index) != {0, 1} or outputs != [output] or source.direction != "input"
@@ -649,6 +906,54 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                                and term.lv_type.dimensions == 2 for term in (source, output))):
                 raise ValueError("Transpose 2D Array requires saved matrix terminals")
             call = "_front.transpose_matrix({})".format(_arithmetic_operand(source, ctx))
+            return _fragment(node, ctx, [(output, call)], [RUNTIME])
+        if node.node_type == "prim" and node.prim_id == 3914 and diagram is not None:
+            # A default-mode saved primitive has no extra configuration record.
+            # Qualify its literal first-match operation before binding every output.
+            uid = node.id.rsplit("::", 1)[-1]
+            raw = next((e for e in ET.parse(diagram).iter() if e.get("uid") == uid
+                        and e.findtext("primResID") == "3914"), None)
+            options = (1, 2, 3, 9)
+            if (raw is not None and all(e.tag in ("bounds", "shortCount", "clumpNum", "primResID",
+                                                  "primIndex", "termList") for e in raw)
+                    and all(k in by_index and not ctx.is_wired(by_index[k].id) for k in options)):
+                from .._vendor.lvkit.codegen.fragment import CodeFragment
+                result = ctx.make_output_var("replacement", node.id)
+                inputs = [resolved(k, default) for k, default in ((0, "''"), (5, "''"), (7, "''"), (11, "None"))]
+                statement = "{} = _front.replace_first_literal({})".format(result, ", ".join(inputs))
+                bindings = {by_index[k].id: "{}[{}]".format(result, i) for i, k in enumerate((4, 8, 10, 15))}
+                return CodeFragment(statements=ast.parse(statement).body, bindings=bindings, imports={RUNTIME})
+        if node.node_type == "prim" and node.prim_id == 1999:
+            output = by_index.get(0)
+            if not output or output.direction != "output":
+                raise ValueError("Call Chain requires its saved output terminal")
+            return _fragment(node, ctx, [(output, "_front.call_chain()")], [RUNTIME])
+        if node.node_type == "prim" and node.prim_id in _REAL_TRANSCENDENTALS:
+            operation = _REAL_TRANSCENDENTALS[node.prim_id]
+            source, output = by_index.get(1), by_index.get(0)
+            if (source is None or output is None or len(node.terminals) != 2
+                    or source.direction != "input" or output.direction != "output"):
+                raise ValueError("{} requires matching saved real terminals (input 1, output 0): {}".format(
+                    operation, node.id))
+            if _numeric_shape(source) != _numeric_shape(output) or _numeric_shape(output)[1] not in _REAL_ENCODINGS:
+                if operation == "exp":
+                    schema = _exponential_schema(output.lv_type)
+                    if schema is not None and schema == _exponential_schema(source.lv_type):
+                        call = "_front.numeric_exp({}, {!r})".format(_arithmetic_operand(source, ctx), schema)
+                        return _fragment(node, ctx, [(output, call)], [RUNTIME])
+                from .._vendor.lvkit.codegen.errors import CodeGenError
+                from .._vendor.lvkit.codegen.nodes.base import node_execution_intent
+
+                formula = {"log": "ln(x)", "exp": "exp(x)", "pow10": "10^x",
+                           "log1p": "ln(1+x)", "expm1": "exp(x)-1"}[operation]
+                error = CodeGenError("Unqualified {} representation for input slot 1 and output slot 0".format(
+                    operation), node)
+                intent = node_execution_intent(node, ctx, "numeric_primitive")
+                intent.update({"operation": operation, "formula": formula, "input": source.id, "output": output.id})
+                error.execution_intent = intent
+                raise error
+            call = "_front.numeric_unary({!r}, {}, {!r})".format(
+                operation, _arithmetic_operand(source, ctx), _numeric_shape(output)[1])
             return _fragment(node, ctx, [(output, call)], [RUNTIME])
         if node.prim_id == 2401:
             values = (1, 3, 12, 14)
@@ -712,6 +1017,21 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             expression = "_dialog.choose_dialog_button({}, ({},))".format(
                 dialog_input(message_slot, ""), ", ".join(buttons))
             return _fragment(node, ctx, [(outputs[0], expression)], ["from . import dialog_runtime as _dialog"])
+        if node.prim_id == 2452 and set(by_index) == {2, 3, 10, 11}:
+            # Insert Into Set. Specialize only the saved String element encoding.
+            roles = [(by_index[i].direction, getattr(by_index[i].lv_type, "underlying_type", None))
+                     for i in (2, 3, 10, 11)]
+            if (roles == [("output", "Boolean"), ("output", "Set"), ("input", "String"), ("input", "Set")]
+                    and all(getattr(by_index[i].lv_type.element_type, "underlying_type", None) == "String"
+                            for i in (3, 11))):
+                from .._vendor.lvkit.codegen.fragment import CodeFragment
+                element, source = (ctx.resolve(by_index[i].id) for i in (10, 11))
+                if element is None or source is None:
+                    raise ValueError("Unresolved wired String set insertion: " + node.id)
+                result = ctx.make_output_var("set_insert_result", node.id)
+                stmt = "{} = _front.insert_string_set({}, {})".format(result, source, element)
+                return CodeFragment(ast.parse(stmt).body, {by_index[2].id: result + "[0]", by_index[3].id: result + "[1]"},
+                                    imports={RUNTIME})
         if node.prim_id == 2081:
             return _format_into_string(node, ctx)
         if node.prim_id == 1350:
@@ -733,8 +1053,11 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             return CodeFragment(ast.parse("_front.stop_vi({})".format(value)).body, imports={RUNTIME})
         if node.prim_id in (1044, 1045, 1046, 1047, 1048):
             return _complex_primitive(node, ctx, by_index)
-        if node.prim_id in _BOOLEAN_OPERATIONS and any(
-                t.lv_type and t.lv_type.kind in ("array", "cluster") for t in node.terminals):
+        if node.prim_id in _BOOLEAN_OPERATIONS and (
+                any(t.lv_type and t.lv_type.kind in ("array", "cluster") for t in node.terminals)
+                or (node.prim_id in (1071, 1072, 1073) and set(by_index) == {0, 1, 2}
+                    and len(outputs) == 1 and outputs[0].index == 0
+                    and all(t.lv_type and t.lv_type.underlying_type == "Boolean" for t in node.terminals))):
             operation = _BOOLEAN_OPERATIONS[node.prim_id]
             inputs = [by_index[i] for i in ((1,) if operation == "not" else (1, 2))]
             values = [ctx.resolve(t.id) for t in inputs]
@@ -754,6 +1077,14 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             call = "_front.array_to_spreadsheet_string({}, {}, {}, {})".format(
                 resolved(2, "[]"), fmt, resolved(1, "'\\t'"), rank)
             return _fragment(node, ctx, [(by_index[0], call)], [RUNTIME])
+        if node.prim_id == 1053 and set(by_index) == {0, 1, 2}:
+            output, divisor, dividend = (by_index[i] for i in (0, 1, 2))
+            if (_numeric_shape(output) == _numeric_shape(dividend) == (0, "NumComplex128")
+                    and _numeric_shape(divisor)[0] == 0 and _numeric_shape(divisor)[1] in _REAL_ENCODINGS | _INTEGER_ENCODINGS
+                    and output.direction == "output" and divisor.direction == dividend.direction == "input"):
+                call = "_front.complex_real_divide({}, {})".format(
+                    _arithmetic_operand(dividend, ctx), _arithmetic_operand(divisor, ctx))
+                return _fragment(node, ctx, [(output, call)], [RUNTIME])
         if node.prim_id == 1056:
             left, right = by_index[3], by_index[2]
             if (all(_array_arithmetic_encoding(by_index[i], [left, right]) == "NumInt32" for i in (0, 1))
@@ -762,6 +1093,22 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                 return _fragment(node, ctx, [(by_index[i], "_lv.{}({}, {})".format(name, x, y))
                                              for i, name in enumerate(("quotient_i32", "remainder_i32"))],
                                  [ARRAY_RUNTIME])
+        if node.prim_id == 1152 and len(node.terminals) == 2:
+            source, output = by_index[1], by_index[0]
+            rank, encoding = _numeric_shape(source)
+            if (rank and encoding in _REAL_ENCODINGS | _COMPLEX_ENCODINGS | _INTEGER_ENCODINGS
+                    and _numeric_shape(output) == (rank, "NumComplex128")
+                    and source.direction == "input" and output.direction == "output"):
+                call = "_front.complex_numeric('rectangular', [{}], ({},), 'NumComplex128', 0)".format(
+                    _arithmetic_operand(source, ctx), rank)
+                return _fragment(node, ctx, [(output, call)], [RUNTIME])
+        if node.prim_id == 1069 and len(node.terminals) == 2:
+            source, output = by_index[1], by_index[0]
+            rank, encoding = _numeric_shape(output)
+            if (rank and encoding in _REAL_ENCODINGS and _numeric_shape(source) == (rank, encoding)
+                    and source.direction == "input" and output.direction == "output"):
+                call = "_front.numeric_unary('negate', {}, {!r})".format(_arithmetic_operand(source, ctx), encoding)
+                return _fragment(node, ctx, [(output, call)], [RUNTIME])
         if node.prim_id in (1054, 1147, 1225):
             rank, source_encoding = _numeric_shape(by_index[1])
             out_rank, encoding = _numeric_shape(by_index[0])
@@ -852,6 +1199,23 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
                              1143:(8, False), 1144:(16, False), 1145:(32, False)}[node.prim_id]
             return _fragment(node, ctx, [(by_index[0], "_front.integer_convert({}, {}, {})".format(
                 resolved(1), width, signed))], [RUNTIME])
+        if node.prim_id == 1168 and node.node_type == "prim":
+            source, output = by_index.get(1), by_index.get(0)
+            if (source is None or output is None or len(by_index) != 2 or source.direction != "input"
+                    or output.direction != "output" or not source.lv_type or source.lv_type.kind != "array"
+                    or source.lv_type.dimensions != 1 or not output.lv_type or output.lv_type.kind != "cluster"):
+                raise ValueError("Array To Cluster lacks saved array and cluster terminals: " + node.id)
+            fields = ctx.graph.get_type_fields(output.lv_type, caller_vi_key=ctx.vi_name) or []
+            element = source.lv_type.element_type
+            if (not fields or element is None or element.kind != "primitive"
+                    or any(f.type.kind != element.kind or f.type.underlying_type != element.underlying_type
+                           for f in fields)
+                    or element.underlying_type not in (_INTEGER_ENCODINGS | _REAL_ENCODINGS | {"String", "Boolean"})):
+                raise ValueError("Unqualified saved Array To Cluster fields: " + node.id)
+            names = [to_var_name(f.name) for f in fields]
+            call = "_front.array_cluster({}, {!r}, {})".format(_arithmetic_operand(source, ctx), names,
+                                                               default_expression(element))
+            return _fragment(node, ctx, [(output, call)], [RUNTIME])
         if node.prim_id == 1169:
             typ = by_index[1].lv_type
             fields = ctx.graph.get_type_fields(typ, caller_vi_key=ctx.vi_name) or []
@@ -860,6 +1224,12 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
             names = [to_var_name(f.name) for f in fields]
             return _fragment(node, ctx, [(by_index[0], "_front.cluster_array({}, {!r})".format(resolved(1), names))], [RUNTIME])
         if node.prim_id == 24201:
+            if _numeric_shape(by_index[0]) == (1, "String"):
+                if any(t.index != 0 and ctx.is_wired(t.id) for t in node.terminals if t.direction == "input"):
+                    raise ValueError("Wired Flatten To JSON options on string arrays are not qualified")
+                if any(ctx.is_wired(t.id) and t.index != 8 for t in outputs):
+                    raise ValueError("Wired Flatten To JSON error output is not qualified")
+                return _fragment(node, ctx, [(by_index[8], "_front.flatten_string_array_json({})".format(resolved(0, "[]")))], [RUNTIME])
             return _fragment(node, ctx, [(t, "flatten_json({}, {!r})".format(resolved(0, "[]"), node.id))
                                          for t in outputs if t.lv_type and t.lv_type.underlying_type == "String"],
                              ["from .runtime_support import flatten_json"])
@@ -899,6 +1269,8 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
     nodes._PRIM_CODEGEN["aReplace"] = array_replace
     nodes._PRIM_CODEGEN["cpdArith"] = compound_arithmetic
     nodes._PRIM_CODEGEN["printf"] = _format_into_string
+    nodes._PRIM_CODEGEN["scanf"] = _scan_from_string
+    case._pre_declare_outputs = predeclare_outputs
     index_array.default_value_expr = lambda typ: ast.parse(default_expression(typ), mode="eval").body
     try:
         yield
@@ -912,6 +1284,7 @@ def graph_rules(saved, main_xml=None, class_values=None, diagram=None, indicator
         queue_ops.generate = old_queue
         loop.generate = old_loop
         case._generate_error_case = old_error_case
+        case._pre_declare_outputs = old_predeclare
         CodeGenContext.constant_expression = old_constant
         for key, handler in previous.items():
             if handler is None:

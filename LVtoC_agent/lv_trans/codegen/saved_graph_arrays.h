@@ -18,6 +18,35 @@ static inline size_t sg_matrix_width(sg_ctx *c, sg_value *matrix) {
     return width;
 }
 
+static inline sg_value *sg_decimate_lane(sg_ctx *c, sg_value *array, int64_t lane, int64_t count) {
+    if (!array || array->kind != SG_ARRAY || count <= 0 || lane < 0 || lane >= count)
+        return sg_fail(c, SG_TYPE, "invalid Decimate 1D Array lane");
+    size_t length = (size_t)(array->length / (uint64_t)count);
+    sg_value *result = sg_seq(c, SG_ARRAY, length, NULL, NULL);
+    if (!result || c->status) return NULL;
+    for (size_t i = 0; i < length && sg_tick(c); i++)
+        result->items[i] = array->items[i * (size_t)count + (size_t)lane];
+    return result;
+}
+
+static inline sg_value *sg_interleave_arrays(sg_ctx *c, sg_value *lanes) {
+    if (!lanes || lanes->kind != SG_ARRAY || !lanes->length)
+        return sg_fail(c, SG_TYPE, "expected Interleave 1D Array inputs");
+    size_t rows = SIZE_MAX;
+    for (size_t lane = 0; lane < lanes->length && sg_tick(c); lane++) {
+        sg_value *array = lanes->items[lane];
+        if (!array || array->kind != SG_ARRAY) return sg_fail(c, SG_TYPE, "expected Interleave 1D Array lane");
+        if (array->length < rows) rows = array->length;
+    }
+    if (c->status) return NULL;
+    if (rows > SIZE_MAX / lanes->length) return sg_fail(c, SG_BUDGET, "interleaved array length");
+    sg_value *result = sg_seq(c, SG_ARRAY, rows * lanes->length, NULL, NULL);
+    if (!result || c->status) return NULL;
+    for (size_t index = 0; index < result->length && sg_tick(c); index++)
+        result->items[index] = lanes->items[index % lanes->length]->items[index / lanes->length];
+    return result;
+}
+
 static inline sg_value *sg_transpose_matrix(sg_ctx *c, sg_value *matrix) {
     size_t columns = sg_matrix_width(c, matrix);
     sg_value *result = sg_seq(c, SG_ARRAY, columns, NULL, NULL);

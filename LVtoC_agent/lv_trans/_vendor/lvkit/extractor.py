@@ -478,6 +478,49 @@ def _decode_member_name(name_bytes: bytes, encoding: str) -> str:
     return safe
 
 
+def extract_vi_instance(archive: Path, name: str) -> Path:
+    """Extract the named saved specialization, bound to both its VINS directory and its RSRC name."""
+    from .cache_paths import request_cache_root
+    root = request_cache_root()
+    if root is None:
+        raise ValueError("Saved VI instances require an owned request cache")
+    data = vi_instance_bytes(_open_llb_vi(archive), name)
+    dest = Path(root) / "vins" / _slug(archive) / name
+    if dest.is_file() and dest.read_bytes() == data:
+        return dest
+    try:
+        _atomic_write_bytes(dest, data)
+    except PermissionError:
+        # A concurrent reader may hold an already-published identical instance on Windows.
+        if not dest.is_file() or dest.read_bytes() != data:
+            raise
+    return dest
+
+
+def vi_instance_bytes(vi, name: str) -> bytes:
+    """Read only the unique VINS section with the requested specialization identity."""
+    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.vi", name):
+        raise ValueError("Unsupported saved VI instance name")
+    block = vi.get("VINS")
+    if block is None or 0 not in block.sections:
+        raise ValueError("Missing VINS instance directory")
+    directory = block.getData(0).read()
+    count = int.from_bytes(directory[:4], "big")
+    if len(directory) != 4 + 256 * count or set(block.sections) != set(range(count + 1)):
+        raise ValueError("Unrecognized VINS directory layout")
+    encoded = name.encode("ascii")
+    entries = [directory[offset:offset + 256] for offset in range(4, len(directory), 256)]
+    matches = [idx for idx, entry in enumerate(entries, 1) if entry[1:1 + entry[0]] == encoded]
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous saved VI instance")
+    data = block.getData(matches[0]).read()
+    if (not data.startswith(b"RSRC\r\n") or data[8:12] != b"LVIN"
+            or int.from_bytes(data[16:20], "big") + int.from_bytes(data[20:24], "big") != len(data)
+            or not data.endswith(bytes([len(encoded)]) + encoded)):
+        raise ValueError("VINS instance header, length or RSRC name differs")
+    return data
+
+
 def extract_llb(llb_path: Path) -> Path:
     """Extract all member VIs from an LLB archive to a cache directory.
 

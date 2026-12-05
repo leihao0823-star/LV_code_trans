@@ -362,3 +362,10 @@ def special_matrix(mode, n, x, y):
     if mode == 11:
         return _matrix(n, n, lambda i, j: math.comb(i + j, i)), 0
     return [], -20061
+
+
+def complex_dot_product(left, right):
+    """DotprodCx multiplies its operands; the calling VI conjugates Y upstream."""
+    if len(left) == len(right) and left:
+        return sum((x * y for x, y in zip(left, right)), 0j), 0
+    return complex(math.nan, math.nan), _LENGTH_MISMATCH if len(left) != len(right) else _EMPTY

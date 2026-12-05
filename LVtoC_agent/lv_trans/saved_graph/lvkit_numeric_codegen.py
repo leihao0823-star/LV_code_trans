@@ -26,6 +26,77 @@ def _is_sgl(lv_type):
     return lv_type is not None and lv_type.underlying_type == "NumFloat32"
 
 
+def _fixed_layout(descriptor, max_width):
+    width = int(descriptor.get("Field1E"))
+    integer_bits = int(descriptor.get("Field20"))
+    encoding = descriptor.get("DataEncoding")
+    if descriptor.get("DataVersion") != "1" or not 1 <= width <= max_width or encoding not in ("0", "1"):
+        raise ValueError("Unqualified saved fixed-point descriptor")
+    return width, integer_bits, encoding == "1"
+
+
+def enrich_panel_fixed_types(pane, main_xml, diagram_xml, panel_xml, call_pins=()):
+    """Resolve fixed-point leaves through their own panel or saved call-terminal type descriptor."""
+    def has_fixed(shape):
+        return bool(shape and (shape.get("underlying_type") == "FixedPoint" or has_fixed(shape.get("element_type"))
+                              or any(has_fixed(f["type"]) for f in shape.get("fields") or [])))
+
+    pins = [pin for pin in (*pane, *call_pins) if has_fixed(pin.get("type"))]
+    if not pins or panel_xml is None:
+        return {}
+    main = ET.parse(main_xml).getroot()
+    pool = main.find("VCTP/Section")
+    shift = int(main.find("DTHP/Section/TypeDescSlice").get("IndexShift"))
+    flat = pool.findall("TypeDesc")
+    top = {int(t.get("Index")): int(t.get("FlatTypeID")) for t in pool.findall("TopLevel/TypeDesc")}
+    roots = {n.get("uid"): n.find("dco").get("uid") for n in ET.parse(diagram_xml).iter()
+             if n.get("class") == "fPTerm" and n.find("dco") is not None}
+    panels = {n.get("uid"): n for n in ET.parse(panel_xml).iter() if n.get("class") == "fPDCO"}
+
+    def fill(shape, desc):
+        visited = set()
+        while desc is not None and (desc.get("TypeID") is not None or desc.get("Type") == "TypeDef"):
+            if id(desc) in visited:
+                raise ValueError("Cyclic saved connector type")
+            visited.add(id(desc))
+            desc = flat[int(desc.get("TypeID"))] if desc.get("TypeID") is not None else desc.find("TypeDesc")
+        if desc is None:
+            return False
+        if shape.get("kind") == "array" and desc.get("Type") == "Array":
+            return fill(shape["element_type"], desc.find("TypeDesc"))
+        elif shape.get("kind") == "cluster" and desc.get("Type") == "Cluster":
+            fields, members = shape.get("fields") or [], desc.findall("TypeDesc")
+            if len(fields) == len(members):
+                resolved = False
+                for field, member in zip(fields, members):
+                    if has_fixed(field["type"]) and fill(field["type"], member):
+                        resolved = True
+                return resolved
+        elif shape.get("underlying_type") == desc.get("Type") == "FixedPoint":
+            try:
+                width, integer_bits, signed = _fixed_layout(desc, 64)
+            except (ValueError, TypeError):
+                # The pin still has a known fixed-point type, with an unknown layout.
+                return False
+            shape["saved_fixed_format"] = {"width": width, "integer_bits": integer_bits, "signed": signed}
+            return True
+        return False
+
+    resolved_pins = {}
+    for pin in pins:
+        panel = panels.get(roots.get(pin["uid"].rsplit("::", 1)[-1]))
+        raw = pin.get("call_type_ref") or (panel.findtext("typeDesc", "") if panel is not None else "")
+        match = re.fullmatch(r"TypeID\((\d+)\)", raw)
+        if not match:
+            continue
+        index = shift + int(match.group(1)) - 1
+        if "call_type_ref" in pin and index not in top:
+            continue
+        if fill(pin["type"], flat[top[index]]):
+            resolved_pins[pin["uid"]] = pin["type"]
+    return resolved_pins
+
+
 @dataclass
 class SavedNumericTypes:
     fixed: Dict[str, Tuple[int, int, bool]] = field(default_factory=dict)
@@ -58,12 +129,7 @@ class SavedNumericTypes:
             if descriptor.get("Type") != "FixedPoint":
                 continue
             uid = term.get("uid")
-            width = int(descriptor.get("Field1E"))
-            integer_bits = int(descriptor.get("Field20"))
-            signed = descriptor.get("DataEncoding") == "1"
-            if (descriptor.get("DataVersion") != "1" or not 1 <= width <= (64 if retain_wide_types else 53) or
-                    descriptor.get("DataEncoding") not in ("0", "1")):
-                raise ValueError("Unqualified saved fixed-point descriptor")
+            width, integer_bits, signed = _fixed_layout(descriptor, 64 if retain_wide_types else 53)
             result.fixed[uid] = (width, integer_bits, signed)
             quantize, overflow = dco.findtext("quantize"), dco.findtext("overflow")
             if quantize is not None or overflow is not None:

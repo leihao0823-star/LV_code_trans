@@ -10,6 +10,7 @@ from lv_trans._vendor.lvkit.graph.models import DisableStructureNode
 from lv_trans._vendor.lvkit.models import CaseFrame
 
 from ..context import CodeGenContext
+from ..ast_utils import default_value_expr
 from ..errors import CodeGenError
 from ..fragment import CodeFragment
 
@@ -57,5 +58,17 @@ def generate(node: DisableStructureNode, ctx: CodeGenContext) -> CodeFragment:
             inner_var = ctx.resolve(tunnel.inner_terminal_uid)
             if inner_var:
                 bindings[tunnel.outer_terminal_uid] = inner_var
+            elif (outer.lv_type and outer.lv_type.underlying_type == "Set"
+                  and getattr(outer.lv_type.element_type, "underlying_type", None) == "String"
+                  and ctx.get_source(tunnel.inner_terminal_uid) is None):
+                # The selected frame has no incoming wire at this set output.
+                # Its typed empty value initializes the downstream shift register.
+                bindings[tunnel.outer_terminal_uid] = "frozenset()"
+            elif outer.lv_type and ctx.get_source(tunnel.inner_terminal_uid) is None:
+                default = default_value_expr(outer.lv_type)
+                if isinstance(default, ast.Constant) and default.value is not None:
+                    bindings[tunnel.outer_terminal_uid] = repr(default.value)
+                elif outer.lv_type.kind == "array":
+                    bindings[tunnel.outer_terminal_uid] = "[]"
 
     return CodeFragment(statements=statements, bindings=bindings)

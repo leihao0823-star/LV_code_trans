@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Sequence
 
 from ..agent.context import ContextBudgetExceeded, ContextEngine, encoded_text_chars, evidence_windows
-from ..agent.report_pages import REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
+from ..agent.report_pages import FRAME_DATAFLOW_GUIDE, REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
 from ..agent.subtask_contracts import (
     MAX_CRITICAL_FACTS, FACT_FIELD_CHARS, _INTERNAL_ID_RE, _FACT_EVIDENCE,
     _FACT_PRIORITY, _sanitize_fact_text, _normalize_critical_facts,
@@ -44,7 +44,7 @@ DEFAULT_MAX_VIS = 32
 DEFAULT_TIMEOUT_SECONDS = 600.0
 
 ARTIFACT_SCHEMA_VERSION = 4
-PROMPT_CONTRACT_VERSION = "logic-flow-v6"
+PROMPT_CONTRACT_VERSION = "logic-flow-v14"
 
 _ENV_TIMEOUT = "LV_TRANS_SUBVI_ANALYSIS_TIMEOUT"
 _ENV_MAX_VIS = "LV_TRANS_SUBVI_ANALYSIS_MAX"
@@ -136,7 +136,7 @@ _FACT_CORRECTION_PROMPT = (
 _POLISH_PROMPT = (
     "下面是已经完成全量读取后生成的事实草稿。请做一次独立的逻辑整理与润色，不再读取"
     "或推断原始代码。要求：\n"
-    "1. 保持草稿中的条件、数值、分支、循环、状态、并行关系和副作用不变，不新增事实；\n"
+    "1. 保持草稿中的条件、数值、类型、位宽与高低位来源、输出字段顺序、分支、循环、状态、并行关系和副作用不变，不新增事实；\n"
     "2. 围绕实际功能、主要数据流和关键控制逻辑组织；允许说明顶层输入/输出接口；\n"
     "3. 删除读取过程、覆盖清单、逐节点复述、中间变量、内部接线和 "
     + _INTERNAL_ID_PATTERN
@@ -429,7 +429,7 @@ class SubVIAnalysisRunner:
                 notes,
                 pages,
                 reasons,
-            ) = self._analyze(model_job, stop_event, deadline)
+            ) = self._analyze(model_job, stop_event, deadline, FRAME_DATAFLOW_GUIDE if evidence != pseudo else "")
         except (ContextBudgetExceeded, _Interrupted) as interrupted:
             return SubVIAnalysisOutcome(
                 job=job,
@@ -587,6 +587,7 @@ class SubVIAnalysisRunner:
         job: SubVIAnalysisJob,
         stop_event: Any,
         deadline: float,
+        frame_guide: str,
     ) -> tuple[
         str,
         List[Dict[str, str]],
@@ -600,7 +601,9 @@ class SubVIAnalysisRunner:
         pseudo = job.pseudo_code
         total = len(pseudo)
         short_header = _SINGLE_SHOT_PROMPT_HEADER.format(total_chars=total)
-        short_rules = short_header + _GROUNDED_SYNTHESIS_RULES + "\n\n```python\n\n```\n\n" + _SYNTHESIS_PROMPT_TAIL
+        synthesis_rules = _GROUNDED_SYNTHESIS_RULES + frame_guide
+        page_rules = _PAGE_NOTE_RULES + frame_guide
+        short_rules = short_header + synthesis_rules + "\n\n```python\n\n```\n\n" + _SYNTHESIS_PROMPT_TAIL
         short_room = self._evidence_room("synthesis", short_rules)
         has_context = bool(job.child_summaries or job.outline or job.subvi_info)
         single_shot = total <= SINGLE_SHOT_CHARS and encoded_text_chars(pseudo) <= (
@@ -617,7 +620,7 @@ class SubVIAnalysisRunner:
         structured = False
         if not single_shot:
             # Budget the widest possible page label, overlap and note correction.
-            envelope = (_PAGE_NOTE_PROMPT + _PAGE_NOTE_RULES).format(index=total, total=total, page_chars=PAGE_CHARS,
+            envelope = (_PAGE_NOTE_PROMPT + page_rules).format(index=total, total=total, page_chars=PAGE_CHARS,
                                                 limit=NOTE_CHARS) + "\n\n```python\n\n```"
             envelope += "\n# 上一段末尾重叠（仅作上下文）\n\n# 本段新内容\n"
             room = self._evidence_room("analysis", envelope + "\n" + _NOTE_CORRECTION_PROMPT.format(limit=NOTE_CHARS))
@@ -653,7 +656,7 @@ class SubVIAnalysisRunner:
                                if structured else _PAGE_NOTE_PROMPT)
                 page_message: Dict[str, object] = {
                     "role": "user",
-                    "content": (page_header + _PAGE_NOTE_RULES).format(
+                    "content": (page_header + page_rules).format(
                         index=index,
                         total=len(pages),
                         page_chars=PAGE_CHARS,
@@ -691,6 +694,7 @@ class SubVIAnalysisRunner:
             raw_fallback_pages,
             stop_event,
             deadline,
+            synthesis_rules,
         )
         grounded, critical_facts, ledger_valid = _split_fact_ledger(synthesis)
         if not ledger_valid:
@@ -754,6 +758,7 @@ class SubVIAnalysisRunner:
         raw_fallback_pages: Sequence[tuple[int, str]],
         stop_event: Any,
         deadline: float,
+        synthesis_rules: str,
     ) -> str:
         records = list(self._job_evidence(job))
         if single_shot:
@@ -766,7 +771,7 @@ class SubVIAnalysisRunner:
             records.extend(("〔第 {}/{} 段已读取并记笔记〕".format(i, pages), note)
                            for i, note in enumerate(notes, 1) if note)
             records.extend(("【第 {} 段回退原文】".format(i), page) for i, page in raw_fallback_pages)
-        prefix = header + _GROUNDED_SYNTHESIS_RULES
+        prefix = header + synthesis_rules
         suffix = source + "\n\n" + _SYNTHESIS_PROMPT_TAIL
         room = self._evidence_room("synthesis", prefix + suffix)
         evidence = self._reduce_evidence(records, room, job, stop_event, deadline)
@@ -852,7 +857,7 @@ class SubVIAnalysisRunner:
         """Fold labelled evidence in isolated rounds until the final prompt fits."""
         instruction = ("请把以下材料压缩成可供父 VI 使用的分段事实笔记，限 {} 字。"
                        "保留 VI 名或页号、精确数值的来源和作用、分支条件、调用关系、"
-                       "副作用与未核实项。区分声明与框图实证。\n").format(NOTE_CHARS)
+                       "位宽、高低位来源、输出字段顺序、副作用与未核实项。区分声明与框图实证。\n").format(NOTE_CHARS)
         while records:
             text = "".join("\n\n" + label + "\n" + detail for label, detail in records)
             size = encoded_text_chars(text)

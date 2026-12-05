@@ -89,8 +89,10 @@ def truediv(a, b):
 def _float_divide_scalar(a: float, b: float) -> float:
     a, b = float(a), float(b)
     if b == 0.0:
-        if a == 0.0 or _math.isnan(a):
-            return _math.nan
+        if _math.isnan(a):
+            return a + a
+        if a == 0.0:
+            return _math.copysign(_math.nan, -1.0)
         sign = _math.copysign(1.0, a) * _math.copysign(1.0, b)
         return _math.copysign(_math.inf, sign)
     return a / b

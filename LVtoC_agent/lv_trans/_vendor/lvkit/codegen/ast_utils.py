@@ -316,18 +316,11 @@ def result_field_names(
     outputs: list[Terminal], off_pane_outputs: list[Terminal]
 ) -> dict[str, str]:
     """Terminal id -> result field name of each non-error-cluster indicator.
-    Connector-pane fields keep ``result_field_name`` (callers read them by it);
-    an off-pane indicator's field is made distinct from every earlier one."""
-    pane = [t for t in outputs if not t.is_error_cluster]
-    names = {t.id: result_field_name(t.name or "output") for t in pane}
-    taken = list(names.values())
-    for t in off_pane_outputs:
-        if t.is_error_cluster:
-            continue
-        name = unique_names([*taken, result_field_name(t.name or "output")])[-1]
-        taken.append(name)
-        names[t.id] = name
-    return names
+    Assign connector-pane fields first so off-pane labels cannot displace
+    a public result. Distinct saved terminals can share a normalized label."""
+    terms = [t for t in (*outputs, *off_pane_outputs) if not t.is_error_cluster]
+    names = unique_names([result_field_name(t.name or "output") for t in terms])
+    return {term.id: name for term, name in strict_zip(terms, names)}
 
 
 # Builtin names a generated variable must not shadow.

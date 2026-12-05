@@ -27,6 +27,47 @@ GOOD_PSEUDO = (
 )
 
 
+def test_saved_corpus_inventory_retains_unreadable_sources(tmp_path):
+    from scripts.run_ni_lvkit_validation import saved_diagram_evidence
+
+    real = Path(__file__).parent / "fixtures" / "e2e_real" / "inout.vi"
+    evidence = saved_diagram_evidence(real)
+    assert evidence["status"] == "heap_present" and evidence["heaps"] == ["BDHb"]
+    broken = tmp_path / "broken.vi"
+    broken.write_bytes(b"RSRC")
+    assert saved_diagram_evidence(broken)["status"] == "directory_unreadable"
+    assert saved_diagram_evidence(tmp_path / "missing.vi")["status"] == "source_unreadable"
+
+
+def test_saved_corpus_blocker_counts_shared_dependency_once_per_root():
+    from scripts.run_ni_lvkit_validation import blocker_impact
+
+    issue = {"code": "GRAPH_LOWERING_FAILED", "path": "shared.vi"}
+    rows = [{"vi": name, "generated": False, "closure": "failed", "failure_code": "GRAPH_DEPENDENCY_FAILED",
+             "diagnostics": [issue, issue]} for name in ("A.vi", "B.vi")]
+    rows.append({"vi": "C.vi", "generated": True, "closure": "passed"})
+    assert blocker_impact(rows) == [{"code": issue["code"], "source": "shared.vi", "count": 2,
+                                     "roots": ["A.vi", "B.vi"]}]
+
+
+def test_saved_corpus_resume_includes_completed_groups_and_rejects_version_changes(tmp_path):
+    import json
+    from scripts.run_ni_lvkit_validation import read_checkpoint
+
+    version = {"parser": "parser1", "runner": "runner1"}
+    report = {"schema_version": 1, "version": version, "examples_root": str(tmp_path),
+              "vilib_root": str(tmp_path), "group_size": 2, "rows": [{"vi": "A.vi"}]}
+    (tmp_path / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    group_dir = tmp_path / "groups"
+    group_dir.mkdir()
+    (group_dir / "g1.json").write_text(json.dumps({"version": version, "rows": [{"vi": "B.vi"}]}), encoding="utf-8")
+    assert set(read_checkpoint(tmp_path, tmp_path, tmp_path, 2, version=version)) == {"A.vi", "B.vi"}
+    with pytest.raises(ValueError, match="different parser"):
+        read_checkpoint(tmp_path, tmp_path, tmp_path, 2, version={"parser": "parser2"})
+    with pytest.raises(ValueError, match="different inputs"):
+        read_checkpoint(tmp_path, tmp_path, tmp_path, 2, extra_vilib_root=tmp_path, version=version)
+
+
 class FakeClient:
     def __init__(self, *, labview_output: float = 32.0):
         self.close_calls = 0

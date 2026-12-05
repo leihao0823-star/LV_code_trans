@@ -300,6 +300,46 @@ def test_saved_callee_uses_unambiguous_library_or_reports_binding(tmp_path, monk
         assert reference in error.value.diagnostic["detail"]
 
 
+def test_saved_reader_resolves_extra_vilib_only_from_unique_explicit_root(tmp_path, monkeypatch):
+    from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
+    from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
+
+    caller = tmp_path / "Main.vi"
+    selected = tmp_path / "v1" / "ExtraVILib"
+    other = tmp_path / "v2" / "ExtraVILib"
+    selected.mkdir(parents=True)
+    other.mkdir(parents=True)
+    result = []
+
+    def build(frontend, path):
+        for tail in (["Channels", "Write.vi"], ["..", "Write.vi"]):
+            result.append(frontend.saved_reference_path(path, ["<extravilib>"] + tail))
+        if frontend.library_roots.get("<extravilib>") == selected:
+            first = selected / "Tag-bool" / "Write.vi"
+            second = selected / "Accumulator Tag-dbl" / "Write.vi"
+            frontend._bind_module(str(first), "Write")
+            frontend._bind_module(str(second), "Write")
+            relocated = DirectGraphFrontend(library_roots={"<extravilib>": other})
+            assert frontend._module_entry(first, "Write") == relocated._module_entry(other / "Tag-bool" / "Write.vi", "Write")
+            assert frontend._module_entry(first, "Write") != frontend._module_entry(second, "Write")
+        raise StopIteration
+
+    monkeypatch.setattr(DirectGraphFrontend, "build", build)
+    request = {"vi_path": str(caller), "cache": str(tmp_path), "allowed_roots": [str(tmp_path)]}
+    with pytest.raises(StopIteration):
+        read_saved_graph(request)
+    assert result == [None, None]
+    result.clear()
+    request["allowed_roots"].append(str(selected))
+    with pytest.raises(StopIteration):
+        read_saved_graph(request)
+    assert result == [selected / "Channels" / "Write.vi", None]
+    request["allowed_roots"].append(str(other))
+    with pytest.raises(GraphFrontendError) as failure:
+        read_saved_graph(request)
+    assert failure.value.diagnostic["code"] == "AMBIGUOUS_EXTRA_VILIB"
+
+
 def test_saved_reader_requests_exact_vi_before_reading_its_connector(tmp_path, monkeypatch):
     from lv_trans.saved_graph.direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
     from lv_trans.saved_graph.saved_graph_reader import read_saved_graph
@@ -586,7 +626,7 @@ def test_saved_graph_cache_is_detached_source_checked_and_cancel_aware(owned, mo
     assert session.extract(request).errors[0]["code"] == "CANCELED"
 
 
-def graph_replies(sources, calls, *, failed=()):
+def graph_replies(sources, calls, *, failed=(), entries=None):
     """Finite saved graph fixture with independently chosen failed dependencies."""
     replies = {}
     for source in sources:
@@ -596,14 +636,15 @@ def graph_replies(sources, calls, *, failed=()):
             continue
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
         program = ast.parse("from typing import NamedTuple\nclass Result(NamedTuple):\n    value: int\ndef fixture():\n    return Result(value=7)\n")
-        program.body[-1].name = source.stem.lower()
+        entry = (entries or {}).get(source, source.stem.lower())
+        program.body[-1].name = entry
         for child in calls.get(source.name, []):
             name = child.stem.lower()
             program.body.insert(1, ast.parse("from .{} import {} as call_{}".format(name, name, name)).body[0])
             program.body[-1].body.insert(0, ast.parse("call_{}()".format(name)).body[0])
         pane = [{"arg_name": "value", "direction": "output", "slot": 0,
                  "type": ["numeric", "NumInt32"]}]
-        graph = {"sha256": digest, "module": source.stem.lower(),
+        graph = {"sha256": digest, "module": entry,
                  "calls": [{"callee": str(p), "frame_scope": "enabled"} for p in calls.get(source.name, [])]}
         module = build_saved_graph_module(str(source), graph, program, pane, source_sha256=digest)
         replies[str(source)] = {"protocol": 1, "ok": True, "ir": module_to_dict(module),
@@ -611,8 +652,8 @@ def graph_replies(sources, calls, *, failed=()):
     return replies
 
 
-def graph_worker(provider, sources, calls, monkeypatch, *, failed=()):
-    replies = graph_replies(sources, calls, failed=failed)
+def graph_worker(provider, sources, calls, monkeypatch, *, failed=(), entries=None):
+    replies = graph_replies(sources, calls, failed=failed, entries=entries)
     reply_file = provider.workspace.path / "fixture-replies.json"
     reply_file.write_text(json.dumps(replies), encoding="utf-8")
     code = """import json, sys
@@ -663,6 +704,45 @@ def test_saved_graph_partial_tree_keeps_diagnostics_when_paged(owned, monkeypatc
     page = registry.execute("read_vi_section", {"vi_path": str(root), "offset": 0})
     assert page["ok"] and page["degraded"] and page["diagnostics"][0]["code"] == "UNSUPPORTED_NODE"
     assert published[-1].status == "degraded"
+
+
+@pytest.mark.parametrize("tool", ["inspect_vi", "read_vi_section"])
+def test_frame_followup_uses_current_tree_reports(owned, monkeypatch, tool):
+    from types import SimpleNamespace
+    from lv_trans.agent.runtime import RuntimeCore
+    from lv_trans.composition.agent_host import legacy_host_ports
+
+    provider, root, workspace = owned
+    frame, helper, failed = [root.with_name(name + ".vi") for name in ("Frame46", "CaseInput", "Missing")]
+    for child in (frame, helper, failed):
+        child.write_bytes(child.name.encode())
+    graph_worker(provider, [root, frame, helper, failed], {root.name: [frame, failed], frame.name: [helper]},
+                 monkeypatch, failed=[failed.name])
+    registry, _ = saved_workbench(provider, root, workspace)
+    host = legacy_host_ports(registry)
+    result = host.executor.execute(tool, {"vi_path": str(root)})
+    runtime = SimpleNamespace(host=host, profile=SimpleNamespace(max_input_chars=24000))
+
+    def plan(question):
+        return RuntimeCore._focused_saved_graph_plan(runtime, result, [], question)
+
+    followup = plan("完善各帧的详细逻辑")
+    jobs = {job.vi_path: job for job in followup.jobs}
+    assert set(jobs) == {str(root), str(frame), str(helper)}
+    assert jobs[str(frame)].child_paths == [str(helper)] and jobs[str(helper)].depth == 2
+    assert json.loads(jobs[str(helper)].pseudo_code)["ir"]["vi_path"] == str(helper)
+    assert followup.unavailable_count == 1
+    limited = plan("只解析主 VI")
+    assert limited is None or [job.vi_path for job in limited.jobs] == [str(root)]
+    assert plan("查看原始框图") is None
+
+    helper.write_bytes(b"changed")
+    tree_path = result.get("logic_tree_file") or result["logic_tree"]["logic_tree_file"]
+    tree = json.loads(Path(tree_path).read_bytes())
+    Path(tree["nodes_by_path"][str(frame).lower()]["ir_artifact"]["path"]).write_text("tampered")
+    rejected = plan("完善各帧的详细逻辑")
+    assert [job.vi_path for job in rejected.jobs] == [str(root)]
+    assert rejected.unavailable_count == 3
 
 
 def test_saved_graph_batch_keeps_request_identity_when_callee_reports_failure(owned, monkeypatch):
@@ -1397,6 +1477,21 @@ def test_typed_ir_uses_existing_single_consumer_without_advisor(owned, monkeypat
     assert not provider.resource_observation().pending
 
 
+def test_distinct_saved_entries_with_same_public_c_name_cannot_overwrite(owned, monkeypatch):
+    from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
+    from lv_trans.saved_graph.saved_graph_session import SavedGraphSession
+
+    provider, first, workspace = owned
+    second = first.parent / "other" / first.name
+    second.parent.mkdir()
+    second.write_bytes(b"other")
+    graph_worker(provider, [first, second], {}, monkeypatch, entries={first: "member_one", second: "member_two"})
+    batch = SavedGraphBatchConverter(session=SavedGraphSession(provider))
+    result = batch.convert_paths([first, second], TargetLanguage.C)
+    assert len(result.items) == 2
+    assert all(item.error_kind == "GRAPH_C_SYMBOL_COLLISION" and not item.source_file for item in result.items)
+
+
 def test_saved_graph_c_batch_delivers_native_artifact(owned, monkeypatch):
     from lv_trans.saved_graph.saved_graph_batch import SavedGraphBatchConverter
     from lv_trans.saved_graph.saved_graph_checkpoint import SavedGraphCheckpoint
@@ -1513,12 +1608,21 @@ def test_graph_failure_preserves_node_and_saved_path(owned, monkeypatch):
     provider, source, _ = owned
     code = ("import json,sys;from pathlib import Path;r=json.loads(Path(sys.argv[1]).read_text());"
             "print(json.dumps(dict(protocol=1,request_id=r['request_id'],ok=False,"
-            "diagnostic=dict(code='GRAPH_LOWERING_FAILED',path=r['vi_path'],node='783',detail='unknown conversion'))))")
+            "diagnostic=dict(code='GRAPH_LOWERING_FAILED',path=r['vi_path'],node='783',detail='unknown conversion',"
+            "execution_intent=dict(kind='numeric_primitive',vi=r['vi_path'],node='783',input='x',output='y',formula='exp(x)')))))")
     command(provider, monkeypatch, code)
     result = provider.extract(ExtractionRequest(source))
     assert result.errors[0]["node"] == "783"
     assert result.errors[0]["path"] == str(source)
     assert result.errors[0]["code"] == "GRAPH_LOWERING_FAILED"
+    assert result.errors[0]["execution_intent"]["formula"] == "exp(x)"
+    from lv_trans.agent.runtime import RuntimeCore
+    notice = RuntimeCore._inspection_failure_notice([{"diagnostics": result.errors, "errors": ["GRAPH_LOWERING_FAILED"]}])
+    assert "节点 783" in notice and "从端子 x 取 x，计算 exp(x)，写入端子 y" in notice
+    intent = result.errors[0]["execution_intent"]
+    intent.update(operation="exp", ports=[{"terminal": "x", "type": "[CDB]"}, {"terminal": "y", "type": "[CDB]"}])
+    notice = RuntimeCore._inspection_failure_notice([{"diagnostics": result.errors}])
+    assert "[CDB] → [CDB]" in notice and "exp(a)·(cos(b)+i·sin(b))" in notice
 
 
 def test_completed_owner_can_serve_next_independent_request(owned, monkeypatch):
@@ -1609,6 +1713,43 @@ def test_checkpoint_sharing_failure_is_bounded_and_preserves_cancellation(owned,
             assert outcome.targets[0].status == "failed"
             assert outcome.diagnostics[0].code == "GRAPH_CHECKPOINT_WRITE_FAILED"
     assert not provider.resource_observation().pending
+
+
+def test_staging_release_does_not_wait_for_another_claim(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from lv_trans._vendor.lvkit import staging
+
+    old_cache = tmp_path / "old"
+    new_cache = tmp_path / "new"
+    old_dir = staging.work_dir(old_cache)
+    claiming = threading.Event()
+    allow_write = threading.Event()
+    claims = []
+    original = staging._claim_run
+
+    def delayed_write(cache):
+        claims.append(cache)
+        claiming.set()
+        assert allow_write.wait(10)
+        return original(cache)
+
+    monkeypatch.setattr(staging, "_claim_run", delayed_write)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(staging.work_dir, new_cache)
+            try:
+                assert claiming.wait(5)
+                second = pool.submit(staging.work_dir, new_cache)
+                pool.submit(staging.release_cache, old_cache).result(timeout=3)
+                assert not old_dir.exists()
+            finally:
+                allow_write.set()
+            left, right = first.result(), second.result()
+            assert left.parent == right.parent and left != right
+            assert left.is_dir() and right.is_dir() and claims == [new_cache]
+    finally:
+        staging.release_cache(new_cache)
+        staging.release_cache(old_cache)
 
 
 def test_timeout_releases_previous_worker_before_new_request(owned, monkeypatch):
@@ -1726,6 +1867,47 @@ def test_parallel_workbench_cache_revalidates_sources_dependencies_and_targets(o
     rebuilt, _ = convert(TargetLanguage.C)
     assert (rebuilt["source_hits"], rebuilt["emission_hits"]) == (3, 0)
     assert rebuilt["diagnostics"] == ["GRAPH_EMISSION_CACHE_REJECTED"]
+
+
+def test_model_logic_cache_across_requests_and_source_revisions(owned, monkeypatch):
+    from lv_trans.agent import report_pages
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
+    from lv_trans.composition.agent_host import legacy_host_ports
+
+    original, source, first = owned
+    storage = first.storage
+    renders = []
+    render = report_pages.analysis_logic
+
+    def counted(*args):
+        renders.append(args[0])
+        return render(*args)
+
+    monkeypatch.setattr(report_pages, "analysis_logic", counted)
+    def inspect():
+        unit = storage.begin("model-logic-regression")
+        provider = original.fork(unit)
+        successful_worker(provider, source, monkeypatch)
+        registry, _ = saved_workbench(provider, source, unit)
+        registry._saved_cache = registry.session.persistent_sources = True
+        host = legacy_host_ports(registry)
+        result = host.executor.execute("inspect_vi", {"vi_path": str(source)})
+        assert result["ok"]
+        job = SubVIAnalysisJob(str(source), host.materials.read(str(source)).pseudo)
+        view = host.materials.logic_view(job)
+        assert "连接板原文对照" in view[1] and "直接调用的 VI" in view[1]
+        storage.finish(unit.unit_id)
+        return unit
+
+    cold = inspect()
+    inspect()
+    assert len(renders) == 1
+    next((cold.path / "reports").glob("logic-*.json")).write_bytes(b"changed")
+    inspect()
+    assert len(renders) == 2
+    source.write_bytes(b"new source")
+    inspect()
+    assert len(renders) == 3
 
 
 def test_source_cache_retains_earlier_roots_and_shared_children(owned, monkeypatch):

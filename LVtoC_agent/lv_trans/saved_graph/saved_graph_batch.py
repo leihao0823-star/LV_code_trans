@@ -160,6 +160,15 @@ class SavedGraphBatchConverter(BatchConverter):
             self.shared_sdk = SavedGraphSharedSDK(self.session, self._application.context)
             self.shared_sdk.load(artifacts)
         all_paths = [Path(a.vi_path) for a in artifacts.values()]
+        c_collisions = set()
+        if target == TargetLanguage.C:
+            public_names = {}
+            for artifact in artifacts.values():
+                if artifact.ok:
+                    path = Path(artifact.vi_path)
+                    symbol = vi_to_function_name(path, target).casefold()
+                    public_names.setdefault(symbol, []).append(str(path).lower())
+            c_collisions = {key for keys in public_names.values() if len(keys) > 1 for key in keys}
         index = ViIndex(Path(result.root), {str(p).lower(): p for p in all_paths})
         cyclic = set()
         for component in find_scc_partition(DependencyGraph(tree.edges), index):
@@ -190,7 +199,7 @@ class SavedGraphBatchConverter(BatchConverter):
                         for path in group:
                             key = str(path).lower()
                             artifact = artifacts[key]
-                            if self._failure_code(key, artifact, tree, cyclic, failed):
+                            if self._failure_code(key, artifact, tree, cyclic, failed, c_collisions):
                                 continue
                             try:
                                 pipeline = self._new_pipeline(artifact, runtime, emission_keys.get(key))
@@ -203,7 +212,7 @@ class SavedGraphBatchConverter(BatchConverter):
                         fingerprint = (checkpoint.fingerprint(artifact,
                             [fingerprints.get(child, "failed") for child in tree.edges[key]]) if artifact.ok else "")
                         fingerprints[key] = fingerprint
-                        code = self._failure_code(key, artifact, tree, cyclic, failed)
+                        code = self._failure_code(key, artifact, tree, cyclic, failed, c_collisions)
                         item = BatchItemResult(str(path), "FAILED", vi_name=path.name,
                             extraction_source=self.session.name, producer="saved_graph", attempts=1,
                             capability_strategy="saved-graph-python-v1")
@@ -334,12 +343,14 @@ class SavedGraphBatchConverter(BatchConverter):
         pipeline._application.bind_context(self._application.context.child())
         return pipeline
 
-    def _failure_code(self, key, artifact, tree, cyclic, failed):
+    def _failure_code(self, key, artifact, tree, cyclic, failed, c_collisions=()):
         code = ""
         if self.session.cancelled:
             code = "CANCELED"
         elif not artifact.ok:
             code = artifact.errors[0]["code"]
+        elif key in c_collisions:
+            code = "GRAPH_C_SYMBOL_COLLISION"
         elif key in cyclic:
             code = "GRAPH_CYCLE_UNQUALIFIED"
         elif tree.truncated_reason:

@@ -68,6 +68,8 @@ def saved_type(shape):
     result = LvType(category)
     if name and (name.startswith(("Num", "Unit")) or name == "FixedPoint"):
         result.numeric_format = {"encoding": name}
+        if name == "FixedPoint" and isinstance(shape, dict) and shape.get("saved_fixed_format"):
+            result.numeric_format.update(shape["saved_fixed_format"])
         width = re.search(r"(\d+)$", name)
         if width:
             result.numeric_format["width"] = int(width.group(1))
@@ -296,6 +298,8 @@ def build_saved_graph_module(vi_path, graph_record, lowered_tree, connector_pane
                 terminals.append(terminal)
             bindings.append({"name": name, "public_name": pin["arg_name"], "label": pin.get("label"), "direction": direction,
                              "slot": pin["slot"], "uid": pin.get("uid")})
+            if pin.get("wiring_rule") is not None:
+                bindings[-1]["wiring_rule"] = pin["wiring_rule"]
     imports = []
     for node in lowered_tree.body:
         if isinstance(node, (ast.Import, ast.ImportFrom)):

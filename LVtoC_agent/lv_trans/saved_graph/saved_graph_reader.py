@@ -4,6 +4,11 @@ import hashlib
 from pathlib import Path
 
 
+def extra_vilib_roots(roots):
+    return sorted({Path(root).resolve() for root in roots
+                   if Path(root).name.casefold() == "extravilib" and Path(root).is_dir()})
+
+
 def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None, authorize_dependency=None):
     from .direct_graph_frontend import DirectGraphFrontend, GraphFrontendError
     from .._vendor.lvkit.cache_paths import request_cache
@@ -12,11 +17,25 @@ def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None, 
     checkpoint()
     roots = [Path(p).resolve(strict=True) for p in request["allowed_roots"]]
     cache = Path(request["cache"]).resolve(strict=True)
+    extra_libraries = extra_vilib_roots(roots)
 
     def allowed(path):
         return any(path == root or root in path.parents for root in roots)
 
     class ScopedFrontend(DirectGraphFrontend):
+        def saved_reference_path(self, caller, tokens):
+            if tokens and tokens[0] == "<extravilib>" and extra_libraries:
+                if len(extra_libraries) != 1:
+                    raise GraphFrontendError("AMBIGUOUS_EXTRA_VILIB", caller, None,
+                                             "Multiple explicit ExtraVILib roots for " + "/".join(tokens))
+                if len(tokens) < 2 or any(not part or part in (".", "..") or Path(part).name != part
+                                          for part in tokens[1:]):
+                    return None
+                base = extra_libraries[0]
+                target = base.joinpath(*tokens[1:]).resolve()
+                return target if base in target.parents else None
+            return super().saved_reference_path(caller, tokens)
+
         def source_path(self, path):
             resolved = super().source_path(path)
             if not (allowed(resolved) or resolved == cache or cache in resolved.parents):
@@ -29,6 +48,8 @@ def read_saved_graph(request, connector_cache=None, *, checkpoint=lambda: None, 
 
     library = request.get("vilib_root")
     library_roots = {}
+    if len(extra_libraries) == 1:
+        library_roots["<extravilib>"] = extra_libraries[0]
     if library and Path(library).name.lower() == "vi.lib":
         install = Path(library).resolve().parent
         for marker, folder in (("<instrlib>", "instr.lib"), ("<userlib>", "user.lib"), ("<resource>", "resource")):

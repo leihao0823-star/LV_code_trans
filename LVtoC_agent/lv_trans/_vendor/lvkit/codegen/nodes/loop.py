@@ -16,6 +16,7 @@ from ..ast_utils import (
     to_var_name,
 )
 from ..context import CodeGenContext
+from ..elementwise import LV_IMPORT
 from ..errors import CodeGenError
 from ..fragment import CodeFragment
 
@@ -46,7 +47,7 @@ def _tunnel_is_input(outer_term_uid: str | None, term_by_id: dict) -> bool:
     return t is not None and t.direction == "input"
 
 
-def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
+def generate(node: LoopNode, ctx: CodeGenContext, *, indexed_default=None) -> CodeFragment:
     """Generate code for a loop structure."""
     loop_type = node.loop_type or "whileLoop"
     tunnels = ctx.tunnels(node)
@@ -80,6 +81,19 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
     # when nothing is wired in, so we don't need to trace data flow to
     # find a default value.
     term_by_id = {t.id: t for t in node.terminals}
+
+    while_index = None
+    while_reads: list[ast.stmt] = []
+    if loop_type == "whileLoop":
+        counter = next((t for t in node.terminals if t.direction == "output"
+                        and not isinstance(t, TunnelTerminal) and ctx.is_wired(t.id)), None)
+        indexed = any(t.tunnel_type == "lpTun" and t.mode == TunnelMode.INDEXING
+                      and _tunnel_is_input(t.outer_terminal_uid, term_by_id) for t in tunnels)
+        if indexed or counter is not None:
+            while_index = ctx.make_output_var("loop_iteration", node.id)
+            pre_loop_stmts.append(build_assign(while_index, ast.Constant(value=0)))
+            if counter is not None:
+                inner_ctx.bind(counter.id, while_index)
 
     # 1. Process INPUT tunnels (lSR, lpTun)
     for tunnel in tunnels:
@@ -148,11 +162,28 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
             # accumulator as an input array and drop its accumulation.
             outer_var = ctx.resolve(outer_term)
             if outer_var:
-                # While loops: pass the whole value through
-                # For loops: defer binding until we know enumerate vs range
-                if loop_type != "forLoop":
+                if loop_type == "whileLoop" and tunnel.mode == TunnelMode.INDEXING:
+                    array_type = term_by_id[outer_term].lv_type
+                    if array_type is None or array_type.kind != LVTypeKind.ARRAY:
+                        raise CodeGenError("While indexing tunnel lacks its saved array type", node)
+                    if (array_type.dimensions or 1) > 1:
+                        default = ast.List(elts=[], ctx=ast.Load())
+                    elif indexed_default is not None:
+                        default = indexed_default(array_type.element_type)
+                    else:
+                        default = default_value_expr(array_type.element_type)
+                    source = ctx.make_output_var("loop_array", node.id)
+                    item = ctx.make_output_var("loop_element", node.id)
+                    pre_loop_stmts.append(build_assign(source, parse_expr(outer_var)))
+                    while_reads.append(build_assign(item, ast.Call(
+                        func=parse_expr("_lv.index_array"),
+                        args=[parse_expr(source), parse_expr(while_index), default], keywords=[],
+                    )))
+                    inner_ctx.add_import(LV_IMPORT)
+                    inner_ctx.bind(inner_term, item)
+                elif loop_type == "whileLoop":
                     inner_ctx.bind(inner_term, outer_var)
-                # For forLoop lpTun, binding happens after we determine loop style
+                # For-loop bindings depend on the enumerate/range choice below.
 
     # 2. Process OUTPUT tunnels - set up accumulators for lpTun (For loops)
     # lMax is ALWAYS the N terminal (iteration count) -- corpus-verified
@@ -214,6 +245,10 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
                 seed = default_value_expr(
                     outer_sr_term.lv_type if outer_sr_term else None
                 )
+                if (indexed_default is not None and outer_sr_term and outer_sr_term.lv_type
+                        and outer_sr_term.lv_type.kind in ("array", "cluster")
+                        and isinstance(seed, ast.Constant) and seed.value is None):
+                    seed = indexed_default(outer_sr_term.lv_type)
                 pre_loop_stmts.append(build_assign(last_var, seed))
                 lastval_tunnels.append((tunnel, last_var))
                 bindings[outer_term] = last_var
@@ -452,7 +487,10 @@ def generate(node: LoopNode, ctx: CodeGenContext) -> CodeFragment:
     stop_condition_var: str | None = None
     loop_ast: ast.While | ast.For
     if loop_type == "whileLoop":
-        loop_ast, stop_condition_var = _build_while_loop(node, inner_stmts, inner_ctx)
+        loop_ast, stop_condition_var = _build_while_loop(node, while_reads + inner_stmts, inner_ctx)
+        if while_index is not None:
+            # Advance only after testing this iteration's saved stop condition.
+            loop_ast.body.append(build_assign(while_index, parse_expr(f"{while_index} + 1")))
     else:
         loop_ast = _build_for_loop(
             node, inner_stmts, inner_ctx, n_terminal_var, for_input_arrays

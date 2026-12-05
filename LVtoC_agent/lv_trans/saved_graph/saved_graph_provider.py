@@ -130,8 +130,10 @@ class _SavedGraphProvider(ResourceOwner):
                 raise ValueError("Worker envelope identity mismatch")
             if not reply["ok"]:
                 issue = reply["diagnostic"]
-                return self._failure(path, issue["code"], issue["detail"], "graph",
-                                     path=str(issue.get("path") or path), node=issue.get("node"))
+                details = {"path": str(issue.get("path") or path), "node": issue.get("node")}
+                if isinstance(issue.get("execution_intent"), dict):
+                    details["execution_intent"] = issue["execution_intent"]
+                return self._failure(path, issue["code"], issue["detail"], "graph", **details)
             module = module_from_dict(reply["ir"])
             if module.capability_strategy != PROFILE or Path(module.vi_path).resolve() != path:
                 raise ValueError("Worker IR profile or source mismatch")
@@ -153,8 +155,10 @@ class _SavedGraphProvider(ResourceOwner):
                 member = Path(member_path).resolve(strict=True)
                 archive = Path(origin["archive"]).resolve(strict=True)
                 relative = Path(origin["member"])
+                embedded = (archive == path and archive.suffix.lower() == ".vi" and len(relative.parts) == 1
+                            and self.workspace.path / "cache" / "vins" in member.parents)
                 if (self.workspace.path / "cache" not in member.parents or member.suffix.lower() != ".vi"
-                        or archive.suffix.lower() != ".llb" or relative.is_absolute()
+                        or (archive.suffix.lower() != ".llb" and not embedded) or relative.is_absolute()
                         or ".." in relative.parts or relative.name != member.name
                         or sources.get(str(member)) != origin["sha256"]
                         or sources.get(str(archive)) != origin["archive_sha256"]):

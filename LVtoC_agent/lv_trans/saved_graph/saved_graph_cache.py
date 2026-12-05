@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 from ..common.output import write_output_bytes
@@ -40,12 +41,14 @@ class SavedSources:
         self.session = session
         self.hits = 0
         from .._vendor.lvkit.text_encoding import labview_text_encoding
+        from .saved_graph_reader import extra_vilib_roots
 
         provider = session.provider
         if session._parser_implementation is None:
             session._parser_implementation = _digest([_implementation(), provider.parser_environment()])
         self.key = _digest([session._parser_implementation, provider.name, provider.vilib_root,
-                            provider.external_calls, labview_text_encoding()])
+                            provider.external_calls, labview_text_encoding(),
+                            [str(root) for root in extra_vilib_roots(provider.allowed_roots)]])
 
     def _name(self, identity):
         return "reports/vi-{}.json".format(_digest([self.key, identity]))
@@ -126,6 +129,39 @@ def borrow_saved_sources(session):
         yield None
         return
     yield cache
+
+
+def saved_logic_view(session, path, raw):
+    """Cache the complete verified model view, before question-specific excerpts."""
+    from ..agent.report_pages import analysis_logic
+
+    # The parser implementation includes generator code and the frozen backend.
+    # Version the projection separately when its representation changes.
+    # A sealed source hit may reorder JSON object keys. Array and instruction
+    # order remain significant, including connector slots and case arms.
+    try:
+        key = _digest(["analysis-logic-v6", session._parser_implementation, sys.version_info[:3],
+                       str(path), json.loads(raw)])
+    except (ValueError, TypeError):
+        return analysis_logic(str(path), raw)
+    name = "reports/logic-{}.json".format(key)
+    workspace = session.workspace
+    storage = workspace.storage
+    try:
+        with storage.borrow_latest(name, sealed=True) as pointer:
+            if pointer is not None:
+                doc = json.loads(storage.read_sealed_material(pointer, limit=_LIMIT))
+                if doc["key"] == key and all(isinstance(doc[k], str) and doc[k] for k in ("label", "logic")):
+                    return doc["label"], doc["logic"]
+    except (OSError, ValueError, KeyError, TypeError, WorkbenchError):
+        pass
+    label, logic = analysis_logic(str(path), raw)
+    if logic and logic != raw and not session.cancelled:
+        try:
+            _publish(workspace, name, {"key": key, "label": label, "logic": logic})
+        except (OSError, ValueError, WorkbenchError):
+            pass  # Optional cache. The validated view still serves this request.
+    return label, logic
 
 
 class SavedEmissionCache:

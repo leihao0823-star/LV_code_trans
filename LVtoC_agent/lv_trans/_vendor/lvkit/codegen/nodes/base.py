@@ -24,6 +24,23 @@ class RefInput:
     imports: set[str] = field(default_factory=set)
 
 
+def node_execution_intent(node: AnyGraphNode, ctx: CodeGenContext, kind: str) -> dict:
+    """Record saved terminal identities and the local dataflow of an unexecuted node."""
+    unique = len({t.id for t in node.terminals}) == len(node.terminals)
+    ports = []
+    for term in node.terminals:
+        peers = None
+        if ctx.graph is not None and unique and term.direction in ("input", "output"):
+            lookup = ctx.graph.incoming_edges if term.direction == "input" else ctx.graph.outgoing_edges
+            peers = [{"node": end.node_id, "terminal": end.terminal_id, "slot": end.index}
+                     for end in lookup(term.id)]
+        ports.append({"terminal": term.id, "slot": term.index, "direction": term.direction,
+                      "type": term.type_descriptor(), "error_cluster": term.is_error_cluster,
+                      "peers": peers})
+    return {"kind": kind, "vi": node.vi_path, "node": node.id, "parent": node.parent,
+            "frame": node.frame, "ports": ports}
+
+
 def resolve_ref_input(node: AnyGraphNode, ctx: CodeGenContext) -> RefInput:
     """Resolve the object reference input (terminal index 0) of a Property or
     Invoke Node.

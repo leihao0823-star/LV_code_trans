@@ -2273,7 +2273,18 @@ def _walk_path(data: bytes | memoryview) -> tuple[str | None, int]:
     if data[:4] != b"PTH0":
         return None, 0
     parts, idx = _decode_pth0_components(data, 0, len(data))
-    return (f'Path("{"/".join(parts)}")' if parts else None), idx
+    if not parts:
+        return None, idx
+    path_type = int.from_bytes(data[8:10], "big")
+    if path_type == 0 and re.fullmatch(r"[A-Za-z]", parts[0]):
+        text = parts[0] + ":/" + "/".join(parts[1:])
+    elif path_type == 1:
+        text = "/".join(part or ".." for part in parts)
+    elif path_type == 3:
+        text = "/".join(parts).replace("\\", "/")
+    else:
+        text = "/".join(parts)
+    return "Path({!r})".format(text), idx
 
 
 def _decode_path_default(data: bytes) -> str | None:

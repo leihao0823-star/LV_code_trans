@@ -123,6 +123,37 @@ DataVersion="1" DataEncoding="1" Field1E="16" Field20="1"/>
         SavedNumericTypes.read(main, diagram)
 
 
+def test_panel_fixed_type_format_follows_terminal_reference_and_nested_position(tmp_path):
+    from copy import deepcopy
+    from lv_trans.saved_graph.lvkit_numeric_codegen import enrich_panel_fixed_types
+    from lv_trans.saved_graph.saved_graph_ir import saved_type
+
+    main, bd, fp = (tmp_path / name for name in ("main.xml", "bd.xml", "fp.xml"))
+    main.write_text('''<RSRC><DTHP><Section><TypeDescSlice IndexShift="20"/></Section></DTHP>
+<VCTP><Section><TypeDesc Type="FixedPoint" DataVersion="1" DataEncoding="0" Field1E="64" Field20="16"/>
+<TypeDesc Type="TypeDef"><TypeDesc Type="Cluster"><TypeDesc TypeID="0"/></TypeDesc></TypeDesc>
+<TypeDesc Type="Array"><TypeDesc TypeID="1"/></TypeDesc>
+<TopLevel><TypeDesc Index="22" FlatTypeID="2"/></TopLevel></Section></VCTP></RSRC>''', encoding="utf-8")
+    bd.write_text('<heap><term class="fPTerm" uid="17"><dco uid="42"/></term></heap>', encoding="utf-8")
+    fp.write_text('<heap><dco class="fPDCO" uid="42"><typeDesc>TypeID(3)</typeDesc></dco></heap>', encoding="utf-8")
+    shape = {"kind": "array", "dimensions": 1, "element_type": {"kind": "cluster", "fields": [
+        {"name": "ticks", "type": {"kind": "numeric", "underlying_type": "FixedPoint"}}]}}
+    call_shape = deepcopy(shape)
+    resolved = enrich_panel_fixed_types([{"uid": "a.vi::17", "type": shape}], main, bd, fp,
+                                        [{"uid": "a.vi::51", "type": call_shape, "call_type_ref": "TypeID(3)"}])
+    assert resolved == {"a.vi::17": shape, "a.vi::51": call_shape}
+    assert call_shape == shape
+    fmt = saved_type(shape).element_type.fields[0][1].numeric_format
+    assert fmt == {"encoding": "FixedPoint", "width": 64, "integer_bits": 16, "signed": False}
+    other = {"kind": "numeric", "underlying_type": "FixedPoint"}
+    enrich_panel_fixed_types([{"uid": "a.vi::42", "type": other}], main, bd, fp)
+    assert saved_type(other).numeric_format == {"encoding": "FixedPoint"}
+    shape["element_type"]["fields"][0]["type"] = other
+    main.write_text(main.read_text(encoding="utf-8").replace('DataVersion="1"', 'DataVersion="2"'), encoding="utf-8")
+    enrich_panel_fixed_types([{"uid": "a.vi::17", "type": shape}], main, bd, fp)
+    assert saved_type(other).numeric_format == {"encoding": "FixedPoint"}
+
+
 def test_generator_hooks_restore_after_exception_and_reject_missing_evidence(monkeypatch):
     """Exercise the parser hooks without importing the optional worker dependencies."""
     import sys

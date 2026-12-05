@@ -16,9 +16,9 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 from lv_trans.agent.policy import AgentMode, mode_instruction
 from lv_trans.agent.intent import (
     analysis_request_text, analysis_reset_requested, extract_vi_folder_paths,
-    extract_vi_paths, inspection_refresh_requested, project_analysis_history,
+    extract_vi_paths, frame_analysis_request, inspection_refresh_requested, interface_request, project_analysis_history,
     requested_conversion_target, tool_result_text,
-    recursive_vi_analysis_enabled,
+    recursive_vi_analysis_enabled, continues_analysis, saved_analysis_roots,
 )
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
@@ -113,8 +113,8 @@ TOOL_SYSTEM_INSTRUCTION = """你运行在 LV Agent 桌面宿主中。
 宿主会自动读取用户明确给出的本地 VI，并可能提供“本地工具结果”。
 文本中识别到的路径只有通过桌面审批后才可读取；审批被拒绝时不得调用工具或声称已读取。
 这些结果来自实际 LabVIEW 提取/转换框架，不是用户的描述；请直接据此回答。
-上下文中的“LV Agent 本地工具记忆”同样来自真实工具且已持久化；文件未修改时直接复用，
-不要再次调用 inspect_vi。用户明确要求转换时，宿主可以直接执行 convert_vi，无需先重复读取。
+上下文中的“LV Agent 本地工具记忆”保留历史目标与摘要。追问保存图时，优先使用本轮已核验的逻辑材料；
+如果问题需要的框图尚未随本轮提交，使用已知 VI 路径检查目标或读取原文。用户明确要求转换时，宿主可以直接执行 convert_vi。
 需要进一步执行时使用对应的单 VI、按路径列表批量（inspect_vi_batch/convert_vi_batch）或文件夹批量工具，
 禁止编造工具结果或要求用户手工描述已成功读取的 VI。用户给出多个分散 .vi 路径时优先 inspect_vi_batch，
 而非逐个 inspect_vi——批处理共享串行提取会话，目标不可重试时记录失败，会话失效时跳过后续读取。
@@ -368,7 +368,8 @@ _VI_SUMMARY_ORGANIZATION_RULES = (
     "- 顶层输入输出：允许简要说明主 VI 接收的主要输入以及形成的主要输出或外部副作用；"
     "不要把未参与主流程的控件、簇字段或端子抄成清单。\n"
     "- 实际数据流：按数据依赖和处理目的归并为少量语义阶段，说明输入来源、关键变换和"
-    "输出/回写去向；不得把每条伪代码或每个节点翻译成独立步骤。\n"
+    "输出/回写去向；不得把每条伪代码或每个节点翻译成独立步骤。涉及帧打包时，保留字段顺序、"
+    "宽度、高低位来源和条件。\n"
     "- LabVIEW 并行路径按并行、汇合和依赖关系说明；只有存在真实数据依赖时才描述先后，"
     "不得把框图或提取节点顺序臆造成统一串行流程。\n"
     "- 关键控制与状态：只展开会改变路径、状态、结果或外部作用的 Case、For、While、"
@@ -689,8 +690,15 @@ def persisted_tool_memory(
         "degraded": bool(result.get("degraded")),
         "subvi_paths": subvi_paths,
         "logic_tree_paths": logic_tree_paths,
-        "logic_tree_file": str(logic_tree.get("logic_tree_file") or ""),
+        "logic_tree_file": str(logic_tree.get("logic_tree_file") or result.get("logic_tree_file") or ""),
     }
+    if name in ("inspect_vi", "read_vi_section", "inspect_vi_batch", "inspect_vi_folder"):
+        rows = result.get("results", [result])
+        if isinstance(rows, list) and not result.get("canceled"):
+            roots = [str(row["vi_path"]) for row in rows if isinstance(row, dict)
+                     and row.get("vi_path") and row.get("representation") == "saved-graph-ir-json"]
+            if roots:
+                memory["analysis_roots"] = list(dict.fromkeys(roots))
     for key in (
         "cached",
         "vi_name",
@@ -724,12 +732,9 @@ def upsert_persisted_tool_memory(
     matches = [index for index, message in enumerate(messages)
                if key and isinstance(message, dict) and message.get('kind') == 'tool_memory'
                and str(message.get('memory_key') or '') == key]
-    if matches:
-        messages[matches[0]] = dict(memory)
-        for index in reversed(matches[1:]):
-            del messages[index]
-    else:
-        messages.append(dict(memory))
+    for index in reversed(matches):
+        del messages[index]
+    messages.append(dict(memory))
 
 
 def remembered_subvi_paths(
@@ -1337,41 +1342,92 @@ class RuntimeCore(SubtaskCoordinator):
             raise pending_error
 
     def _focused_saved_graph_plan(self, result, work, question) -> Optional[JointVIAnalysis]:
-        if not result or result.get("ok") is not True or result.get("canceled"):
-            return None
-        if result.get("representation") != "saved-graph-ir-json":
-            return None
         # Keep explicit original-report questions on the authorized paging path.
         if re.search(r"原始框图|原始接线|保存图原文|原始\s*IR|raw\s+(?:IR|saved.graph)", question, re.I):
             return None
-        total = result.get("pseudo_total_chars", result.get("total_chars"))
-        if type(total) is not int or total <= 0:
-            return None
-        if total <= self.profile.max_input_chars and (
-                result.get("tool") != "inspect_vi" or result.get("degraded") or total <= 2400):
-            return None
-        path = str(result.get("vi_path") or "")
-        if not path:
-            return None
-        material = self.host.materials.read(path)
-        if len(material.pseudo) != total or not self.host.analysis_state.accepts(path):
-            return None
-        view = None
-        if total <= self.profile.max_input_chars:
-            view = analysis_logic(path, material.pseudo)
-            if not view[1] or view[1] == material.pseudo:
+        results = result if isinstance(result, list) else [result]
+        jobs = {}
+        statuses = {}
+        references = {}
+        trees = {}
+        for item in results:
+            if (not item or item.get("ok") is not True or item.get("canceled")
+                    or item.get("representation") != "saved-graph-ir-json"):
                 return None
-        self.host.analysis_state.begin((path,))
+            total = item.get("pseudo_total_chars", item.get("total_chars"))
+            path = str(item.get("vi_path") or "")
+            if not path or type(total) is not int or total <= 0:
+                return None
+            material = self.host.materials.read(path)
+            if len(material.pseudo) != total or not self.host.analysis_state.accepts(path):
+                return None
+            degraded = bool(item.get("degraded"))
+            jobs[Path(path)] = SubVIAnalysisJob(vi_path=path, vi_name=Path(path).name, depth=0,
+                                                pseudo_code=material.pseudo, parse_degraded=degraded)
+            if degraded:
+                statuses[path] = "（解析降级）"
+            if item.get("ir_file"):
+                references[path] = item["ir_file"]
+            tree_file = item.get("logic_tree_file") or (item.get("logic_tree") or {}).get("logic_tree_file")
+            if tree_file:
+                trees[path] = tree_file
+        if not jobs or (len(results) > 1 and len(jobs) < 2):
+            return None
+        unavailable = set()
+        truncated = False
+        if trees and recursive_vi_analysis_enabled(question):
+            for root_path, tree_file in trees.items():
+                tree = self.host.materials.read_tree(tree_file)
+                if (tree.get("representation") != "saved-graph-ir"
+                        or Path(tree.get("root_path") or "") != Path(root_path)):
+                    return None
+                truncated = truncated or bool(tree.get("truncated_reason"))
+                for node in tree["nodes_by_path"].values():
+                    path = node["vi_path"]
+                    key = Path(path)
+                    if key not in jobs:
+                        if node["status"] not in ("succeeded", "degraded"):
+                            unavailable.add(key)
+                            continue
+                        material = self.host.materials.read(path)
+                        if not material.pseudo or not self.host.analysis_state.accepts(path):
+                            unavailable.add(key)
+                            continue
+                        jobs[key] = SubVIAnalysisJob(
+                            vi_path=path, vi_name=key.name, depth=node["depth"],
+                            pseudo_code=material.pseudo, parse_degraded=node["status"] == "degraded")
+                        if jobs[key].parse_degraded:
+                            statuses[path] = "（解析降级）"
+                    job = jobs[key]
+                    if (key == Path(root_path) and job.parse_degraded and node["status"] == "succeeded"
+                            and not node.get("diagnostics")):
+                        job.parse_degraded = False
+                        statuses[path] = "（本 VI 解析成功，调用树有诊断）"
+                    job.depth = min(job.depth, node["depth"])
+                    job.child_paths = list(node["resolved_children"])
+        view = None
+        if len(jobs) == 1 and not unavailable and not truncated:
+            job = next(iter(jobs.values()))
+            total = len(job.pseudo_code)
+            if total <= self.profile.max_input_chars and not interface_request(question):
+                if results[0].get("tool") != "inspect_vi" or job.parse_degraded or total <= 2400:
+                    return None
+                read_view = getattr(self.host.materials, "logic_view", None)
+                view = (read_view(job) if read_view else None) or analysis_logic(job.vi_path, job.pseudo_code)
+                if not view[1] or view[1] == job.pseudo_code:
+                    return None
+        self.host.analysis_state.begin(tuple(job.vi_path for job in jobs.values()))
         previous = next((str(message["content"]) for message in reversed(work)
                          if message.get("role") == "assistant" and message.get("kind", "message") == "message"
                          and not message.get("tool_calls") and message.get("content")), "")
         prior_answer = _trim_middle(previous, min(1800, self.profile.max_input_chars // 12))
-        job = SubVIAnalysisJob(vi_path=path, vi_name=Path(path).name, depth=0,
-                               pseudo_code=material.pseudo, parse_degraded=bool(result.get("degraded")))
-        statuses = {path: "（解析降级）"} if result.get("degraded") else {}
-        reference = "原始框图对照（保存图 IR）：{}\n".format(result["ir_file"]) if result.get("ir_file") else ""
-        return JointVIAnalysis([job], statuses, self.host.analysis_state.accepts, tree_scope=reference,
-                               prior_answer=prior_answer, focused_view=view)
+        reference = "".join("原始框图对照（保存图 IR）：{}\n".format(path)
+                            for path in references.values())
+        if truncated:
+            reference += "调用树已截断。\n"
+        return JointVIAnalysis(list(jobs.values()), statuses, self.host.analysis_state.accepts,
+                               tree_scope=reference, prior_answer=prior_answer, focused_view=view,
+                               unavailable_count=len(unavailable.difference(jobs)))
 
     def _run_turns(
         self,
@@ -1536,6 +1592,7 @@ class RuntimeCore(SubtaskCoordinator):
         local_action_completed = False
         conversion_receipt = None
         focused_inspection = None
+        resume_analysis = False
         reported_blockers = set()
         if latest_user is not None:
             latest_content = str(latest_user.get("content", ""))
@@ -1546,6 +1603,15 @@ class RuntimeCore(SubtaskCoordinator):
             remembered_subvis = intent.remembered_subvis
             paths = intent.paths
             folders = intent.folders
+            if not target and not folders and not latest_user.get("quoted_message"):
+                if paths:
+                    known = {Path(path) for item in work for path in saved_analysis_roots(item)}
+                    resume_analysis = all(Path(path) in known for path in paths)
+                elif continues_analysis(latest_content) and not re.search(r"\.vi(?![a-z0-9_])", latest_content, re.I):
+                    history = work[:work.index(latest_user)]
+                    start = next((i for i in reversed(range(len(history))) if history[i].get("role") == "user"), 0)
+                    paths = list(dict.fromkeys(p for item in history[start:] for p in saved_analysis_roots(item)))
+                    resume_analysis = bool(paths)
             # 多历史 + 转换指令下自动复用了最近一个，需给用户一个透明提示，
             # 避免它在不知情下转错了对象。单历史复用足够确定，不加提示。
             recent_vi_note_needed = (
@@ -1601,6 +1667,9 @@ class RuntimeCore(SubtaskCoordinator):
                     self._notify_tool(on_tool, "start", batch_tool, batch_arguments)
                     batch_report = execute_turn_tool(batch_tool, batch_arguments)
                     self._notify_tool(on_tool, "done", batch_tool, batch_report)
+                    if not target and any(row.get("representation") == "saved-graph-ir-json"
+                                          for row in self._full_batch_results(batch_report)):
+                        remember_tool_result(batch_tool, batch_report)
                     batch_reports.append(batch_report)
             elif paths:
                 vi_path = paths[0]
@@ -1609,7 +1678,8 @@ class RuntimeCore(SubtaskCoordinator):
                     arguments = {"vi_path": vi_path, "target": target}
                     local_result_label = "本地 VI 转换"
                 elif (
-                    _has_reusable_inspection_memory(work, vi_path, require_recursive=recursive_analysis_enabled)
+                    not resume_analysis
+                    and _has_reusable_inspection_memory(work, vi_path, require_recursive=recursive_analysis_enabled)
                     and not _explicit_refresh_requested(latest_content)
                 ):
                     local_tool = ""
@@ -1692,9 +1762,20 @@ class RuntimeCore(SubtaskCoordinator):
                         "inspect_vi_folder",
                         report,
                     )
+                    if any(row.get("representation") == "saved-graph-ir-json"
+                           for row in self._full_batch_results(report)):
+                        remember_tool_result("inspect_vi_folder", report)
                 batch_reports.append(report)
 
             if batch_reports:
+                if not target and not complete_analysis_requested:
+                    items = [row for report in batch_reports for row in self._full_batch_results(report)]
+                    have_trees = items and all(row.get("logic_tree") for row in items)
+                    plan = (self._focused_saved_graph_plan(items, work, latest_request_text)
+                            if have_trees or resume_analysis else None)
+                    if plan:
+                        yield from stream_joint_analysis(self, plan, latest_request_text, stop_event, on_reasoning)
+                        return
                 yield from self._stream_batch_reports(
                     batch_reports,
                     latest_content,
@@ -1730,7 +1811,9 @@ class RuntimeCore(SubtaskCoordinator):
             yield from self.stream(work, stop_event, on_reasoning=on_reasoning)
             return
 
-        if not dependency_analysis_requested and not turn_tools.state.circuit_reason:
+        prefer_saved_logic = bool(interface_request(latest_request_text) or frame_analysis_request(latest_request_text))
+        if (not dependency_analysis_requested or (resume_analysis and not complete_analysis_requested)
+                or prefer_saved_logic) and not current_target and not turn_tools.state.circuit_reason:
             focused_plan = self._focused_saved_graph_plan(focused_inspection, work, latest_request_text)
             if focused_plan is not None:
                 yield from stream_joint_analysis(self, focused_plan, latest_request_text, stop_event, on_reasoning)
@@ -2085,7 +2168,7 @@ class RuntimeCore(SubtaskCoordinator):
             turn_tools.begin_model_round()
             budget_reached = False
             subvi_inputs_changed = False
-            focused_inspection = None
+            focused_inspections = []
             for call in calls:
                 if stop_event.is_set():
                     return
@@ -2143,10 +2226,17 @@ class RuntimeCore(SubtaskCoordinator):
                     and bool(result.get("ok"))
                 ):
                     subvi_inputs_changed = True
-                if len(calls) == 1 and call.name in ("inspect_vi", "read_vi_section"):
-                    focused_inspection = result
-            if not current_target and not dependency_analysis_requested and not turn_tools.state.circuit_reason:
-                focused_plan = self._focused_saved_graph_plan(focused_inspection, work, latest_request_text)
+                if call.name in ("inspect_vi", "read_vi_section"):
+                    focused_inspections.append([result])
+                elif call.name in ("inspect_vi_batch", "inspect_vi_folder") and result.get("ok") and not result.get("canceled"):
+                    rows = self._full_batch_results(result)
+                    if rows:
+                        focused_inspections.append(rows)
+            if (focused_inspections and len(focused_inspections) == len(calls)
+                    and not current_target and (not dependency_analysis_requested or prefer_saved_logic)
+                    and not turn_tools.state.circuit_reason):
+                rows = [item for group in focused_inspections for item in group]
+                focused_plan = self._focused_saved_graph_plan(rows, work, latest_request_text)
                 if focused_plan is not None:
                     yield from stream_joint_analysis(self, focused_plan, latest_request_text, stop_event, on_reasoning)
                     return
@@ -2258,6 +2348,48 @@ class RuntimeCore(SubtaskCoordinator):
         ))
         if diagnostic_hints:
             hint = "\n".join(filter(None, diagnostic_hints + ([hint] if blockers or tool_failure else [])))
+        intent_lines = []
+        for result in failures:
+            for issue in result.get("diagnostics") or []:
+                intent = issue.get("execution_intent") if isinstance(issue, dict) else None
+                if not isinstance(intent, dict):
+                    continue
+                if intent.get("kind") == "property_node":
+                    uid = intent.get("bound_control_uid")
+                    target = ("控件 UID " + str(uid)) if uid else (
+                        "对象引用端子 " + str(intent.get("reference_input") or "待确认"))
+                    actions = {"read": "读取", "write": "写入"}
+                    steps = " → ".join(actions.get(row.get("action"), "方向待确认") + " " +
+                                      (row.get("property") or "未命名属性") for row in intent.get("rows", []))
+                    operation = target + "，依次" + steps
+                elif intent.get("kind") == "call_library_function":
+                    operation = "调用库 {} 中的符号 {}".format(intent.get("library") or "待确认",
+                                                               intent.get("symbol") or "待确认")
+                elif intent.get("kind") == "numeric_primitive":
+                    operation = "从端子 {} 取 x，计算 {}，写入端子 {}".format(
+                        intent.get("input"), intent.get("formula"), intent.get("output"))
+                    port_types = {port["terminal"]: port.get("type") for port in intent.get("ports", [])
+                                  if isinstance(port, dict) and "terminal" in port}
+                    source_type = port_types.get(intent.get("input"))
+                    if source_type:
+                        operation += "，保存类型 {} → {}".format(
+                            source_type, port_types.get(intent.get("output")) or "待确认")
+                        if intent.get("operation") == "exp" and source_type.strip("[]") in ("CDB", "CSG", "CXT"):
+                            operation += "，每个复数 a+bi 的目标值为 exp(a)·(cos(b)+i·sin(b))"
+                else:
+                    continue
+                uid = str(intent.get("node") or "?").rsplit("::", 1)[-1]
+                location = "{}，节点 {}".format(Path(intent.get("vi") or "").name, uid)
+                if intent.get("parent") is not None:
+                    location += "，所属结构 {}".format(str(intent["parent"]).rsplit("::", 1)[-1])
+                if intent.get("frame") is not None:
+                    location += "，帧 {}".format(intent["frame"])
+                line = location + "，" + operation
+                if line not in intent_lines:
+                    intent_lines.append(line)
+        if intent_lines:
+            reasons.append("已从保存框图还原以下节点目标及局部执行顺序，运行实现仍待验证。")
+            reasons.extend(intent_lines)
         return ("\nVI 读取失败或跳过 {} 项。\n{}\n{}\n").format(
             len(failures), "\n".join("- " + reason for reason in reasons), hint)
 
@@ -2400,7 +2532,7 @@ class RuntimeCore(SubtaskCoordinator):
                                                     parse_degraded=bool(item.get("degraded")))
                 statuses[path] = "（解析降级）" if item.get("degraded") else "（解析成功）"
             plan = JointVIAnalysis(list(batch_jobs.values()), statuses)
-            if needs_joint_analysis(self, plan.jobs):
+            if needs_joint_analysis(self, plan.jobs, user_request):
                 self.host.analysis_state.begin(tuple(batch_jobs))
                 plan.accepts = self.host.analysis_state.accepts
                 yield from stream_joint_analysis(self, plan, user_request, stop_event, on_reasoning)

@@ -193,6 +193,9 @@ def generate(emitter):
     scoped = metadata["saved_graph"].get("saved_execution_scope", False)
 
     def body_call(arguments):
+        chain_name = metadata["saved_graph"].get("call_chain_name")
+        if chain_name:
+            return "_front.run_named_saved_vi({})".format(", ".join([repr(chain_name), body_name] + list(arguments)))
         if scoped:
             return "_front.run_saved_vi({})".format(", ".join([body_name] + list(arguments)))
         return "{}({})".format(body_name, ", ".join(arguments))

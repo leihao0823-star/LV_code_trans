@@ -100,6 +100,7 @@ class _Run:
 
 _runs: dict[Path, _Run] = {}
 _runs_lock = threading.Lock()
+_claim_lock = threading.Lock()
 
 
 def staging_root(cache_root: Path) -> Path:
@@ -139,9 +140,17 @@ def _claim_run(cache_root: Path) -> _Run:
 def _run_for(cache_root: Path) -> _Run:
     with _runs_lock:
         run = _runs.get(cache_root)
-        # A forked child inherits the parent's entry but not ownership of it.
-        if run is None or run.pid != os.getpid():
-            run = _claim_run(cache_root)
+        if run is not None and run.pid == os.getpid():
+            return run
+    # Claiming writes through the managed store. Its cleanup can call _release
+    # while holding the store lock, so never hold the registry lock across I/O.
+    with _claim_lock:
+        with _runs_lock:
+            run = _runs.get(cache_root)
+            if run is not None and run.pid == os.getpid():
+                return run
+        run = _claim_run(cache_root)
+        with _runs_lock:
             _runs[cache_root] = run
         return run
 
@@ -188,7 +197,9 @@ def release_cache(cache_root: Path) -> None:
 def release_all() -> None:
     """Release every staging directory this process holds (normal exit does this
     automatically; exposed for callers that switch cache roots mid-process)."""
-    for cache_root in list(_runs):
+    with _runs_lock:
+        cache_roots = list(_runs)
+    for cache_root in cache_roots:
         _release(cache_root)
 
 

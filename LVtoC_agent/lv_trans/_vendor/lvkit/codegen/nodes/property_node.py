@@ -12,7 +12,7 @@ from ..ast_utils import parse_expr, to_var_name
 from ..context import CodeGenContext
 from ..errors import CodeGenError
 from ..fragment import CodeFragment
-from .base import resolve_ref_input
+from .base import node_execution_intent, resolve_ref_input
 
 
 def _attribute_chain(
@@ -31,7 +31,36 @@ def _attribute_chain(
     return expr
 
 
+def _execution_intent(node: PrimitiveNode, ctx: CodeGenContext) -> dict:
+    """Describe the local dataflow even when the host cannot execute the property."""
+    value_ids = node.property_value_terminal_ids
+    intent = node_execution_intent(node, ctx, "property_node")
+    ports = intent["ports"]
+    unique = len({p["terminal"] for p in ports}) == len(ports)
+    rows = []
+    for i, (prop, term) in enumerate(correlate_property_terminals(node.properties, node.terminals, value_ids)):
+        identity = value_ids[i] if i < len(value_ids) else None
+        direction = term.direction if term and unique and value_ids.count(identity) == 1 else None
+        rows.append({"action": {"input": "write", "output": "read"}.get(direction, "unresolved"),
+                     "property": prop.name, "codes": [seg.code for seg in prop.segments],
+                     "terminal": identity})
+    reference = next((p for p in ports if p["slot"] == 0 and p["direction"] == "input"
+                      and p["terminal"] not in value_ids), None)
+    intent.update({"class": node.object_name, "bound_control_uid": node.bound_control_uid,
+                   "reference_input": reference["terminal"] if reference and unique else None,
+                   "rows": rows})
+    return intent
+
+
 def generate(node: PrimitiveNode, ctx: CodeGenContext) -> CodeFragment:
+    try:
+        return _generate(node, ctx)
+    except CodeGenError as error:
+        error.execution_intent = _execution_intent(node, ctx)
+        raise
+
+
+def _generate(node: PrimitiveNode, ctx: CodeGenContext) -> CodeFragment:
     """Use saved dcoList identities and order, separately from fixed ports.
 
     The caller supplies an object implementing the named Python attributes; a

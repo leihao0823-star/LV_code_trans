@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 from lv_trans.agent.subtask_contracts import ChildAnalysisSummary, SubVIAnalysisJob
 from lv_trans.agent.host_ports import AgentHostPorts
 from lv_trans.agent.joint_analysis import JointVIAnalysis, needs_joint_analysis
+from lv_trans.agent.turn import IntentResolver
 from lv_trans.agent.contracts import freeze, thaw
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import resolve_model_descriptor
@@ -465,7 +466,17 @@ class SubtaskCoordinator:
         if stop_event.is_set() or not complete_analysis_requested:
             return ""
         tree_file = _latest_logic_tree_file(work)
-        if tree_file:
+        # A fresh inspection in this turn already built the authorized tree.
+        # Historical tree locations remain hints for the host's restore path.
+        current_tree = False
+        for message in reversed(work):
+            if message.get("role") == "user":
+                break
+            if (message.get("kind") == "tool_memory" and message.get("analysis_roots")
+                    and message.get("logic_tree_file") == tree_file):
+                current_tree = True
+                break
+        if tree_file and not current_tree:
             tool_registry.analysis_state.restore(tree_file)
         if not agent_may_analyze_discovered_subvis(tool_registry):
             return ""
@@ -491,7 +502,7 @@ class SubtaskCoordinator:
 
             self._publish_event(AgentEvent('phase', data={'phase': 'analyze_subvi'}))
             tool_registry.analysis_state.begin(tuple(job.vi_path for job in jobs))
-            if needs_joint_analysis(self, jobs):
+            if needs_joint_analysis(self, jobs, IntentResolver.latest_request_text(work)):
                 tree = tool_registry.materials.read_tree(tree_file) if tree_file else {}
                 nodes = tree.get("nodes_by_path") or {}
                 statuses = {job.vi_path: "（解析降级）" for job in jobs

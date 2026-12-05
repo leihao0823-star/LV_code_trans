@@ -97,7 +97,20 @@ static inline sg_value *sg_at(sg_ctx *c,sg_value *v,int64_t n) {
     return v->items[n];
 }
 static inline sg_value *sg_field(sg_ctx *c,sg_value *v,const char *name) {
-    size_t i;if(v && v->names)for(i=0;i<v->length;i++)if(!strcmp(v->names[i],name))return v->items[i];
+    size_t i;
+    if (v && v->kind == SG_MAP && !v->names) {
+        /* Map literals store alternating keys and values. The last duplicate wins. */
+        size_t length = strlen(name);
+        if (v->length % 2) return sg_fail(c, SG_TYPE, "incomplete map entry");
+        for (i = v->length; i > 0; i -= 2) {
+            sg_value *key = v->items[i - 2];
+            if (key && key->kind == SG_STRING && key->length == length &&
+                !memcmp(key->text, name, length)) return v->items[i - 1];
+        }
+    }
+    if (v && v->names)
+        for (i = 0; i < v->length; i++)
+            if (v->names[i] && !strcmp(v->names[i], name)) return v->items[i];
     return sg_fail(c,SG_TYPE,"missing named field");
 }
 static inline sg_value *sg_copy(sg_ctx *c,sg_value *v) {
@@ -193,7 +206,7 @@ static inline sg_value *sg_narrow(sg_ctx *c,sg_value *v,int width,int sign) {
     uint64_t bits,mask;size_t i;sg_value *r;
     if(width<1||width>64)return sg_fail(c,SG_TYPE,"integer width");
     if(sg_sequence(v)){r=sg_seq(c,SG_ARRAY,v->length,NULL,NULL);if(!r||c->status)return NULL;for(i=0;i<v->length;i++)r->items[i]=sg_narrow(c,v->items[i],width,sign);return r;}
-    if(v&&v->kind==SG_REAL) {double x=sg_round_even(v->real),lo=sign?-ldexp(1.0,width-1):0,hi=ldexp(1.0,width-sign)-1;if(isnan(x))x=0;if(x<lo)x=lo;if(x>hi)x=hi;
+    if(v&&v->kind==SG_REAL) {double x=sg_round_even(v->real),lo=sign?-ldexp(1.0,width-1):0,hi=ldexp(1.0,width-sign)-1;if(isnan(x))x=width==32&&!sign?hi:0;if(x<lo)x=lo;if(x>hi)x=hi;
         if(x>=ldexp(1.0,63))return sg_fail(c,SG_UNSUPPORTED,"unsigned 64-bit real conversion");return sg_int(c,(int64_t)x);}
     bits=(uint64_t)sg_i(v);mask=width==64?UINT64_MAX:((UINT64_C(1)<<width)-1);bits&=mask;
     if(sign&&width<64&&(bits&(UINT64_C(1)<<(width-1))))bits|=~mask;return sg_int(c,(int64_t)bits);

@@ -1,5 +1,65 @@
 #ifndef LV_SAVED_GRAPH_BUILTINS_V1
 #define LV_SAVED_GRAPH_BUILTINS_V1
+static inline size_t sg_json_char(char *out, unsigned char ch) {
+    const char *hex = "0123456789abcdef";
+    char escape;
+    switch (ch) {
+        case '"': case '\\': escape = (char)ch; break;
+        case '\b': escape = 'b'; break;
+        case '\f': escape = 'f'; break;
+        case '\n': escape = 'n'; break;
+        case '\r': escape = 'r'; break;
+        case '\t': escape = 't'; break;
+        default:
+            if (ch < 32) {
+                if (out) { memcpy(out, "\\u00", 4); out[4] = hex[ch >> 4]; out[5] = hex[ch & 15]; }
+                return 6;
+            }
+            if (out) *out = (char)ch;
+            return 1;
+    }
+    if (out) { out[0] = '\\'; out[1] = escape; }
+    return 2;
+}
+
+static inline sg_value *sg_flatten_string_array_json(sg_ctx *c, sg_value *array) {
+    size_t i, j, size = 2;
+    sg_value *result;
+    char *buffer, *out;
+    if (!array || array->kind != SG_ARRAY)
+        return sg_fail(c, SG_TYPE, "Flatten JSON requires a string array");
+    for (i = 0; i < array->length; ++i) {
+        sg_value *value = array->items[i];
+        if (!value || value->kind != SG_STRING)
+            return sg_fail(c, SG_TYPE, "Flatten JSON requires string elements");
+        if (size > SIZE_MAX - 4) return sg_fail(c, SG_BUDGET, "JSON size overflow");
+        size += 2 + (i != 0);
+        for (j = 0; j < value->length; ++j) {
+            size_t n = sg_json_char(NULL, (unsigned char)value->text[j]);
+            if (n >= SIZE_MAX - size) return sg_fail(c, SG_BUDGET, "JSON size overflow");
+            size += n;
+        }
+    }
+    result = sg_new(c, SG_STRING);
+    buffer = (char *)sg_alloc(c, size + 1);
+    if (!result || !buffer) return NULL;
+    out = buffer;
+    *out++ = '[';
+    for (i = 0; i < array->length; ++i) {
+        sg_value *value = array->items[i];
+        if (i) *out++ = ',';
+        *out++ = '"';
+        for (j = 0; j < value->length; ++j)
+            out += sg_json_char(out, (unsigned char)value->text[j]);
+        *out++ = '"';
+    }
+    *out++ = ']';
+    *out = 0;
+    result->text = buffer;
+    result->length = size;
+    return result;
+}
+
 static inline sg_value *sg_pair(sg_ctx *c,sg_value *a,sg_value *b) {sg_value *v[]={a,b};return sg_seq(c,SG_CLUSTER,2,v,NULL);}
 static inline sg_value *sg_triplet(sg_ctx *c,sg_value *a,sg_value *b,sg_value *d) {sg_value *v[]={a,b,d};return sg_seq(c,SG_CLUSTER,3,v,NULL);}
 static inline sg_value *sg_error(sg_ctx *c,int code) {sg_value *v[]={sg_bool(c,code!=0),sg_int(c,code),sg_string(c,code?"Unflatten From String":"",code?21:0)};const char *names[]={"status","code","source"};return sg_seq(c,SG_CLUSTER,3,v,names);}
@@ -9,7 +69,13 @@ static inline sg_value *sg_pos_field(sg_ctx *c,sg_value *v,int64_t i,const char 
 static inline sg_value *sg_shape(sg_ctx *c,sg_value *v,sg_value *schema) {
     sg_value *kind=sg_at(c,schema,0),*detail=sg_at(c,schema,1),*r;size_t i;
     if(sg_is(kind,"cluster")) {r=sg_seq(c,SG_CLUSTER,detail->length,NULL,NULL);if(!r||c->status)return NULL;r->names=(const char **)sg_alloc(c,r->length*sizeof(char *));
-        for(i=0;i<r->length&&!c->status;i++){sg_value *pair=detail->items[i];r->names[i]=sg_text(sg_at(c,pair,0));r->items[i]=sg_shape(c,sg_pos_field(c,v,(int64_t)i,r->names[i]),sg_at(c,pair,1));}return r;}
+        for(i=0;i<r->length&&!c->status;i++){
+            sg_value *pair=detail->items[i];
+            const char *target_name=sg_text(sg_at(c,pair,0));
+            const char *source_name=pair->length==3?sg_text(sg_at(c,pair,2)):target_name;
+            r->names[i]=target_name;
+            r->items[i]=sg_shape(c,sg_pos_field(c,v,(int64_t)i,source_name),sg_at(c,pair,1));
+        }return r;}
     if(sg_is(kind,"array")){if(!sg_sequence(v))return sg_fail(c,SG_TYPE,"array coercion");r=sg_seq(c,SG_ARRAY,v->length,NULL,NULL);if(!r||c->status)return NULL;for(i=0;i<v->length;i++)r->items[i]=sg_shape(c,v->items[i],detail);return r;}
     if(!strncmp(sg_text(detail),"NumInt",6))return sg_narrow(c,v,atoi(sg_text(detail)+6),1);
     if(!strncmp(sg_text(detail),"NumUInt",7))return sg_narrow(c,v,atoi(sg_text(detail)+7),0);
@@ -127,6 +193,11 @@ static inline sg_value *sg_numeric_unary(sg_ctx *c, const char *op, sg_value *va
     else if (!strcmp(op, "abs")) number = fabs(number);
     else if (!strcmp(op, "log2")) number = log2(number);
     else if (!strcmp(op, "reciprocal")) number = number == 0.0 ? copysign(INFINITY, number) : 1.0 / number;
+    else if (!strcmp(op, "log")) number = log(number);
+    else if (!strcmp(op, "log1p")) number = log1p(number);
+    else if (!strcmp(op, "exp")) number = exp(number);
+    else if (!strcmp(op, "expm1")) number = expm1(number);
+    else if (!strcmp(op, "pow10")) number = pow(10.0, number);
     else if (strcmp(op, "to_double")) return sg_fail(c, SG_UNSUPPORTED, "unknown unary operation");
     if (!strcmp(encoding, "NumFloat32")) number = (float)number;
     return sg_real(c, number);
@@ -185,7 +256,10 @@ static inline sg_value *sg_elementwise(sg_ctx *c, sg_value *a, sg_value *b, cons
     }
     if (!strcmp(operation, "float_divide")) {
         double x = sg_d(a), y = sg_d(b);
-        return sg_real(c, y == 0 ? (x == 0 ? NAN : copysign(INFINITY, signbit(x) != signbit(y) ? -1.0 : 1.0)) : x / y);
+        if (y != 0.0) return sg_real(c, x / y);
+        if (isnan(x)) return sg_real(c, x + x);
+        if (x == 0.0) return sg_real(c, copysign(NAN, -1.0));
+        return sg_real(c, copysign(INFINITY, signbit(x) != signbit(y) ? -1.0 : 1.0));
     }
     return sg_binary(c, operation, a, b);
 }
@@ -298,6 +372,32 @@ static inline sg_value *sg_special_matrix(sg_ctx *c, int64_t mode, int64_t n, sg
     return sg_pair(c, matrix, sg_int(c, 0));
 }
 
+static inline sg_value *sg_scan_decimal_u8(sg_ctx *c, sg_value *text, sg_value *prefix,
+                                           sg_value *suffix, sg_value *fallback) {
+    size_t pos, start;
+    uint32_t value = 0, limit;
+    int negative;
+    if (!text || !prefix || !suffix || !fallback || text->kind != SG_STRING ||
+        prefix->kind != SG_STRING || suffix->kind != SG_STRING)
+        return sg_fail(c, SG_TYPE, "Scan From String arguments");
+    if (prefix->length > text->length || memcmp(text->text, prefix->text, prefix->length))
+        return fallback;
+    pos = prefix->length;
+    while (pos < text->length && text->text[pos] && strchr(" \t\r\n\v\f", text->text[pos])) pos++;
+    negative = pos < text->length && text->text[pos] == '-';
+    if (negative || (pos < text->length && text->text[pos] == '+')) pos++;
+    limit = negative ? UINT32_C(2147483648) : INT32_MAX;
+    start = pos;
+    while (pos < text->length && text->text[pos] >= '0' && text->text[pos] <= '9') {
+        unsigned digit = (unsigned)(text->text[pos++] - '0');
+        if (value > (limit - digit) / 10) return fallback;
+        value = value * 10 + digit;
+    }
+    if (pos == start || suffix->length > text->length - pos ||
+        memcmp(text->text + pos, suffix->text, suffix->length)) return fallback;
+    return sg_int(c, negative ? 0 : (value > 255 ? 255 : value));
+}
+
 static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_arg *args) {
     sg_value *a=n?args[0].value:NULL,*b=n>1?args[1].value:NULL,*d=n>2?args[2].value:NULL,*e=n>3?args[3].value:NULL,*r;
     size_t i,j;int64_t k,offset;const char *fn=name;
@@ -305,6 +405,20 @@ static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_
     if(!strcmp(fn,"_analysis.special_matrix") && n==4) return sg_special_matrix(c,sg_i(a),sg_i(b),d,e);
     if(!strcmp(fn,"_analysis.ramp_pattern") && n==5) return sg_ramp_pattern(c,sg_i(a),sg_d(b),sg_d(d),sg_truth(e),sg_i(args[4].value));
     if(!strcmp(fn,"transpose_matrix")) return sg_transpose_matrix(c,a);
+    if(!strcmp(fn,"decimate_lane") && n==3) return sg_decimate_lane(c,a,sg_i(b),sg_i(d));
+    if(!strcmp(fn,"interleave_arrays") && n==1) return sg_interleave_arrays(c,a);
+    if(!strcmp(fn,"array_cluster") && n==3) {
+        if(!a || a->kind!=SG_ARRAY || !b || b->kind!=SG_ARRAY) return sg_fail(c,SG_TYPE,"Array To Cluster schema");
+        r=sg_seq(c,SG_CLUSTER,b->length,NULL,NULL);
+        if(!r || c->status) return NULL;
+        r->names=(const char **)sg_alloc(c,r->length*sizeof(char *));
+        if(c->status) return NULL;
+        for(i=0;i<r->length && sg_tick(c);i++) {
+            r->items[i]=i<a->length ? a->items[i] : d;
+            r->names[i]=sg_text(b->items[i]);
+        }
+        return r;
+    }
     if(!strcmp(fn,"quotient_i32") || !strcmp(fn,"remainder_i32")) return sg_elementwise(c,a,b,fn);
     if(!strcmp(fn,"insert_columns")) return sg_insert_columns(c,a,sg_i(b),d,e ? e : sg_int(c,0));
     if(!strcmp(fn,"array_subset_nd")) return sg_subset_axes(c,a,b,0);
@@ -412,11 +526,14 @@ static inline sg_value *sg_builtin(sg_ctx *c,const char *name,size_t n,const sg_
     if(!strcmp(fn,"mul"))return sg_elementwise(c,a,b,"*");
     if(!strcmp(fn,"neg"))return sg_elementwise(c,sg_real(c,-1.0),a,"*");
     if(!strcmp(fn,"bytes")){char *s;if(a&&a->kind==SG_STRING)return a;if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"bytes input");s=(char *)sg_alloc(c,a->length+1);if(!s)return NULL;for(i=0;i<a->length;i++){k=sg_i(a->items[i]);if(k<0||k>255)return sg_fail(c,SG_TYPE,"byte out of range");s[i]=(char)k;}return sg_string(c,s,a->length);}
+    if(!strcmp(fn,"scan_decimal_u8") && n == 4)
+        return sg_scan_decimal_u8(c, a, b, d, args[3].value);
     if(!strcmp(fn,"decimal_number")||!strcmp(fn,"fractional_number")){char *end;double value;int fraction=!strcmp(fn,"fractional_number");offset=sg_i(b);if(offset<0)offset=0;
         if(a&&a->kind==SG_ARRAY){sg_arg nested[5];sg_value *last=sg_int(c,offset);if(n>5)return sg_fail(c,SG_ARGUMENT,"number conversion arguments");memcpy(nested,args,n*sizeof(sg_arg));r=sg_seq(c,SG_ARRAY,a->length,NULL,NULL);if(c->status)return NULL;for(i=0;i<a->length&&!c->status;i++){sg_value *pair;nested[0].value=a->items[i];pair=sg_builtin(c,name,n,nested);r->items[i]=sg_at(c,pair,0);last=sg_at(c,pair,1);}return sg_pair(c,r,last);}
         if(!a||a->kind!=SG_STRING)return sg_fail(c,SG_TYPE,"number text");if((uint64_t)offset>a->length)offset=(int64_t)a->length;value=fraction?strtod(a->text+offset,&end):(double)strtoll(a->text+offset,&end,10);if(end==a->text+offset)return sg_pair(c,d?d:(fraction?sg_real(c,0):sg_int(c,0)),sg_int(c,offset));r=fraction?sg_real(c,value):sg_narrow(c,sg_real(c,value),e?(int)sg_i(e):32,n>4?sg_truth(args[4].value):1);return sg_pair(c,r,sg_int(c,(int64_t)(end-a->text)));}
     if(!strcmp(fn,"flatten_u8")){char byte=(char)sg_i(sg_narrow(c,a,8,0));r=b?b:sg_error(c,0);return sg_pair(c,r,sg_truth(sg_pos_field(c,r,0,"status"))?sg_string(c,"",0):sg_string(c,&byte,1));}
     if(!strcmp(fn,"merge_errors")){sg_value *warning=NULL;if(!sg_sequence(a))return sg_fail(c,SG_TYPE,"merge errors input");for(i=0;i<a->length;i++){sg_value *x=a->items[i];if(!x)continue;if(sg_truth(sg_pos_field(c,x,0,"status")))return x;if(!warning&&sg_i(sg_pos_field(c,x,1,"code")))warning=x;}return warning?warning:sg_error(c,0);}
+    if(!strcmp(fn,"flatten_string_array_json")) return sg_flatten_string_array_json(c,a);
     if(!strcmp(fn,"flatten_i32_json")){r=sg_string(c,"[",1);if(!a||a->kind!=SG_ARRAY)return sg_fail(c,SG_TYPE,"Flatten JSON requires I32 array");for(i=0;i<a->length&&!c->status;i++){sg_value *v=a->items[i];if(!v||v->kind!=SG_INT||v->integer<INT32_MIN||v->integer>INT32_MAX)return sg_fail(c,SG_TYPE,"Flatten JSON requires I32 elements");if(i)r=sg_concat(c,r,sg_string(c,",",1));r=sg_concat(c,r,sg_repr(c,v));}return sg_concat(c,r,sg_string(c,"]",1));}
     if(!strcmp(fn,"hls_preprocess")){if(!c->external)return sg_fail(c,SG_EXTERNAL,"HLS external callback is not configured");return c->external(c,"hls_preprocess",n,args,c->user);}
     return sg_fail(c,SG_UNSUPPORTED,name);

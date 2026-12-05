@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import operator
 import os
 import re
@@ -16,6 +17,8 @@ from types import SimpleNamespace
 _vi_reference_provider = ContextVar("labview_vi_reference_provider", default=None)
 _saved_state = ContextVar("labview_saved_state", default=None)
 _saved_call_path = ContextVar("labview_saved_call_path", default=())
+_saved_vi_names = ContextVar("labview_saved_vi_names", default=())
+_saved_clone_name_provider = ContextVar("labview_saved_clone_names", default=None)
 
 
 @contextmanager
@@ -52,6 +55,51 @@ def run_saved_vi(body, /, *args):
         return body(*args)
     with saved_execution():
         return body(*args)
+
+
+def run_named_saved_vi(qualified_name, body, /, *args):
+    provider = _saved_clone_name_provider.get()
+    if provider is not None:
+        actual = provider(qualified_name, _saved_call_path.get())
+        if actual is not None:
+            if actual != qualified_name and not re.fullmatch(re.escape(qualified_name) + r":[0-9]+", actual):
+                raise ValueError("Clone name does not identify " + qualified_name)
+            qualified_name = actual
+    token = _saved_vi_names.set((qualified_name,) + _saved_vi_names.get())
+    try:
+        return run_saved_vi(body, *args)
+    finally:
+        _saved_vi_names.reset(token)
+
+
+def call_chain():
+    """Return saved qualified VI names from the current VI to its top-level caller."""
+    return list(_saved_vi_names.get())
+
+
+@contextmanager
+def use_saved_call_context(clone_names=None, *, callers=()):
+    """Supply a native caller chain and host-assigned instance names at saved call sites."""
+    token = _saved_clone_name_provider.set(clone_names)
+    names = _saved_vi_names.set(tuple(callers) + _saved_vi_names.get())
+    try:
+        yield
+    finally:
+        _saved_vi_names.reset(names)
+        _saved_clone_name_provider.reset(token)
+
+
+def replace_first_literal(text, search, replacement, error):
+    if error is None:
+        error = make_cluster((False, 0, ""), ("status", "code", "source"))
+    if field(error, 0, "status"):
+        return text, 0, -1, error
+    if any("\x00" in value for value in (text, search, replacement)):
+        raise ValueError("Search and Replace String requires native error handling for NUL bytes")
+    start = text.find(search)
+    if start < 0:
+        return text, 0, -1, error
+    return text[:start] + replacement + text[start + len(search):], 1, start + len(replacement), error
 
 
 def call_saved_vi(body, call_site, /, **kwargs):
@@ -261,6 +309,10 @@ def cluster_array(value, names):
     return [field(value, i, name) for i, name in enumerate(names)]
 
 
+def array_cluster(value, names, default):
+    return make_cluster([value[i] if i < len(value) else default for i in range(len(names))], names)
+
+
 def complex_numeric(operation, operands, ranks, encoding, position):
     rank = max(ranks)
     if rank:
@@ -287,6 +339,12 @@ def complex_numeric(operation, operands, ranks, encoding, position):
     if encoding == "NumComplex64":
         return complex(sgl(value.real), sgl(value.imag))
     return sgl(value) if encoding == "NumFloat32" else value
+
+
+def insert_string_set(values, element):
+    """Return the prior membership flag and an independently updated set."""
+    prior = frozenset(values)
+    return element in prior, prior.union((element,))
 
 
 def concatenate(parts, rank=1, default=None):
@@ -372,7 +430,7 @@ def integer_convert(value, width, signed):
     high = (1 << (width - int(signed))) - 1
     if isinstance(value, float):
         if math.isnan(value):
-            return 0
+            return high if width == 32 and not signed else 0
         if math.isinf(value):
             return high if value > 0 else low
         return min(high, max(low, round(value)))
@@ -386,6 +444,21 @@ def fractional_number(text, offset=0, default=0.0):
     offset = max(0, offset)
     match = re.match(r"\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|Inf|NaN)", text[offset:])
     return (float(match.group()), offset + match.end()) if match else (default, offset)
+
+
+def scan_decimal_u8(text, prefix, suffix, default):
+    """Scan a single literal-delimited %d into a saved U8 argument."""
+    if not text.startswith(prefix):
+        return default
+    match = re.match(r"[ \t\r\n\v\f]*([+-]?)([0-9]+)", text[len(prefix):])
+    if match is None or not text.startswith(suffix, len(prefix) + match.end()):
+        return default
+    digits = match.group(2).lstrip("0") or "0"
+    negative = match.group(1) == "-"
+    limit = "2147483648" if negative else "2147483647"
+    if len(digits) > 10 or (len(digits) == 10 and digits > limit):
+        return default
+    return 0 if negative else min(int(digits), 255)
 
 
 def decimal_number(text, offset=0, default=0, width=32, signed=True):
@@ -471,6 +544,61 @@ def index_cell(value, row, column, default):
     return copy.deepcopy(default)
 
 
+def decimate_lane(values, lane, count):
+    if count <= 0 or not 0 <= lane < count:
+        raise ValueError("Invalid Decimate 1D Array lane")
+    end = len(values) - len(values) % count
+    return list(values[lane:end:count])
+
+
+def interleave_arrays(lanes):
+    if not lanes:
+        raise ValueError("Interleave 1D Arrays requires at least one input")
+    return [value for group in zip(*lanes) for value in group]
+
+
+def complex_real_divide(value, divisor):
+    if divisor:
+        return value / divisor
+    def divide_part(part):
+        if part == 0 or math.isnan(part):
+            return math.nan
+        return math.copysign(math.inf, part * math.copysign(1, divisor))
+    return complex(divide_part(value.real), divide_part(value.imag))
+
+
+def numeric_exp(value, schema):
+    """Apply exp to each saved numeric component, preserving cluster boundaries."""
+    if isinstance(schema, (tuple, list)):
+        if schema[0] == "array":
+            _, rank, child = schema
+            element = child if rank == 1 else ("array", rank - 1, child)
+            return [numeric_exp(v, element) for v in value]
+        names = [name for name, _ in schema[1]]
+        return Cluster([numeric_exp(field(value, i, name), child)
+                        for i, (name, child) in enumerate(schema[1])], names)
+    if schema in ("NumFloat32", "NumFloat64"):
+        return numeric_unary("exp", value, schema)
+    import cmath
+    from .numeric_semantics import sgl
+
+    z = complex(value)
+    try:
+        result = cmath.exp(z)
+    except OverflowError:
+        # Compute the components separately: a small sine or cosine can
+        # still yield a finite component after the real exponential overflows.
+        def component(factor):
+            if factor == 0:
+                return factor
+            magnitude = numeric_unary("exp", z.real + math.log(abs(factor)), "NumFloat64")
+            return math.copysign(magnitude, factor)
+        result = complex(component(math.cos(z.imag)), component(math.sin(z.imag)))
+    except ValueError:
+        result = complex(math.nan, math.nan)
+    return complex(sgl(result.real), sgl(result.imag)) if schema == "NumComplex64" else result
+
+
 def numeric_unary(operation, value, encoding):
     if isinstance(value, (list, tuple)):
         return [numeric_unary(operation, item, encoding) for item in value]
@@ -479,7 +607,9 @@ def numeric_unary(operation, value, encoding):
         result = value * value if operation == "square" else abs(value)
         return integer_coerce(result, int(encoding[6 if signed else 7:]), signed)
     value = float(value)
-    if operation == "square":
+    if operation == "negate":
+        result = -value
+    elif operation == "square":
         result = value * value
     elif operation == "sqrt":
         result = math.sqrt(value) if value >= 0 else float("nan")
@@ -489,6 +619,20 @@ def numeric_unary(operation, value, encoding):
         result = abs(value)
     elif operation == "log2":
         result = math.log2(value) if value > 0 else -math.inf if value == 0 else math.nan
+    elif operation == "log":
+        result = math.log(value) if value > 0 else -math.inf if value == 0 else math.nan
+    elif operation == "log1p":
+        result = math.log1p(value) if value > -1 else -math.inf if value == -1 else math.nan
+    elif operation in ("exp", "expm1", "pow10"):
+        try:
+            if operation == "exp":
+                result = math.exp(value)
+            elif operation == "expm1":
+                result = math.expm1(value)
+            else:
+                result = math.pow(10.0, value)
+        except OverflowError:
+            result = math.inf
     elif operation == "to_double":
         return value
     elif operation == "reciprocal":
@@ -508,9 +652,16 @@ def search_array(value, element, start=0):
 
 def coerce_shape(value, schema):
     kind, detail = schema
+    if kind == "fields":
+        return replace_fields(value, [([(i, name)], coerce_shape(field(value, i, name), child))
+                                      for i, name, child in detail])
     if kind == "cluster":
-        return Cluster([coerce_shape(field(value, i, name), child)
-                        for i, (name, child) in enumerate(detail)], [n for n, _ in detail])
+        values = []
+        for i, entry in enumerate(detail):
+            target_name, child = entry[:2]
+            source_name = entry[2] if len(entry) == 3 else target_name
+            values.append(coerce_shape(field(value, i, source_name), child))
+        return Cluster(values, [entry[0] for entry in detail])
     if kind == "array":
         return [coerce_shape(v, detail) for v in value]
     if detail and detail.startswith(("NumInt", "NumUInt")):
@@ -519,6 +670,8 @@ def coerce_shape(value, schema):
     if detail == "NumFloat32":
         from .numeric_semantics import sgl
         return sgl(value)
+    if detail == "NumFloat64":
+        return float(value)
     return value
 
 
@@ -540,6 +693,12 @@ def replace_substring(text, substring, offset=0, length=None):
     offset = min(len(text), max(0, offset))
     length = len(substring) if length is None else max(0, length)
     return text[offset:offset + length], text[:offset] + substring + text[offset + length:]
+
+
+def flatten_string_array_json(value):
+    if not isinstance(value, (list, tuple)) or any(not isinstance(item, str) for item in value):
+        raise TypeError("Flatten To JSON requires a one-dimensional string array")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def flatten_u8(value, error=None):

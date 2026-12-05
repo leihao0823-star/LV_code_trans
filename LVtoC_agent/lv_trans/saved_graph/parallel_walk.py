@@ -26,6 +26,22 @@ def _relocate(value, aliases):
     return value
 
 
+def _relocate_ir(ir, aliases):
+    from .saved_graph_ir import _digest
+
+    relocated = _relocate(ir, aliases)
+    if aliases and isinstance(ir, dict):
+        for original, moved in zip(ir.get("body", []), relocated.get("body", [])):
+            before = original.get("attrs", {})
+            after = moved.get("attrs", {})
+            graph = before.get("saved_graph")
+            if graph is not None and graph != after["saved_graph"]:
+                if before.get("graph_sha256") != _digest(graph):
+                    raise ValueError("Saved graph digest mismatch before archive member relocation")
+                after["graph_sha256"] = _digest(after["saved_graph"])
+    return relocated
+
+
 def _admit(session, provider, artifact):
     if not artifact.ok:
         return artifact
@@ -35,7 +51,8 @@ def _admit(session, provider, artifact):
         for raw, origin in artifact.diagnostics["derived_members"].items():
             member = Path(raw).resolve(strict=True)
             relative = member.relative_to(provider.workspace.path)
-            if relative.parts[:2] != ("cache", "llb"):
+            kind = "vins" if Path(origin["archive"]).suffix.lower() == ".vi" else "llb"
+            if relative.parts[:2] != ("cache", kind):
                 raise ValueError("Invalid derived member location")
             archive = Path(origin["archive"]).resolve(strict=True)
             if sha256(archive.read_bytes()).hexdigest() != origin["archive_sha256"]:
@@ -52,7 +69,7 @@ def _admit(session, provider, artifact):
                 write_output_bytes(destination, content)
             aliases[str(member).lower()] = str(destination)
             origins[_key(destination)] = origin
-        updated = replace(artifact, vi_path=_relocate(artifact.vi_path, aliases), ir=_relocate(artifact.ir, aliases),
+        updated = replace(artifact, vi_path=_relocate(artifact.vi_path, aliases), ir=_relocate_ir(artifact.ir, aliases),
                           diagnostics=_relocate(artifact.diagnostics, aliases))
         for path, digest in updated.diagnostics["sources"].items():
             if sha256(Path(path).read_bytes()).hexdigest() != digest:
