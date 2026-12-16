@@ -5,17 +5,13 @@ import json
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 from typing import Any, Dict
 
 from .model_settings import canonical_fields, chat_catalog
 from .errors import WorkbenchError
 from ..llm.defaults import _is_internal_forwarding_base_url
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+from ..llm.http_session import NoModelRedirect as _NoRedirect
 
 
 def discover_models(fields: Dict[str, Any], key: str) -> Dict[str, Any]:
@@ -23,7 +19,9 @@ def discover_models(fields: Dict[str, Any], key: str) -> Dict[str, Any]:
     fallback = [m for m in chat_catalog()["models"] if m["provider"] == fields["provider"]]
     headers = {"Accept": "application/json"}
     if fields["protocol"] == "anthropic":
-        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+        headers["anthropic-version"] = "2023-06-01"
+        if key:
+            headers["x-api-key"] = key
     elif key:
         headers["Authorization"] = "Bearer " + key
     notice = "模型列表返回格式不可用，已保留内置目录和自定义模型入口。"

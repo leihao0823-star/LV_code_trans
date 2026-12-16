@@ -384,3 +384,28 @@ def test_tool_result_contract_static_references_reject_unknown_values(field):
     next(item for item in declaration.elts[0].keywords if item.arg == field).value = ast.Constant("unknown")
     with pytest.raises(ValueError):
         docs.tool_definitions(tree, handlers)
+
+
+def test_developer_context_and_toolchain():
+    instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert len(instructions.encode("utf-8")) <= 70
+    assert not list(docs.links(instructions))
+    assert not (ROOT / "scripts/_tmp_check.py").exists()
+    assert not (ROOT / "tests/_tmp_test.py").exists()
+    assert 'requires-python = ">=3.8"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert docs.read_json(ROOT / "web/tsconfig.json")["compilerOptions"]["strict"] is True
+    commands = docs.read_json(ROOT / "web/package.json")["scripts"]
+    assert {"typecheck", "lint", "test", "contracts:check"} <= commands.keys()
+
+
+def test_latest_documentation_entry_is_dated_and_attributed():
+    from datetime import datetime
+    import re
+
+    log = (ROOT / "docs/项目更新文档.md").read_text(encoding="utf-8")
+    latest = log.split("\n## ", 2)[1]
+    timestamp = re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?[+-]\d\d:\d\d", latest)
+    assert timestamp and datetime.fromisoformat(timestamp.group()).tzinfo
+    assert re.search(r"修改人[：:\s]+\S+", latest)
+    assert "文档同步" in latest
+    assert "验证" in latest or "回归" in latest

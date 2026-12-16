@@ -94,6 +94,17 @@ def _strip_chat_completions_suffix(base_url: str) -> str:
     return value
 
 
+def is_loopback_model_url(base_url: str) -> bool:
+    """Recognize explicit HTTP(S) model endpoints on this machine."""
+    try:
+        parsed = urllib.parse.urlparse(base_url)
+        host = parsed.hostname or ""
+        return parsed.scheme in {"http", "https"} and (
+            host == "localhost" or ipaddress.ip_address(host).is_loopback)
+    except ValueError:
+        return False
+
+
 def _is_internal_forwarding_base_url(base_url: str) -> bool:
     """Return whether an explicit HTTP(S) endpoint targets this PC or a private IP."""
 

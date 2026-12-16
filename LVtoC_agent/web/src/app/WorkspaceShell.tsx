@@ -1,4 +1,5 @@
-import { Activity, PanelLeft } from "lucide-react";
+import { TaskStart } from "./TaskStart";
+import { PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Button } from "../components/Button";
 import { Drawer } from "../components/Drawer";
@@ -16,8 +17,6 @@ import type { JSX } from "react";
 export function WorkspaceShell(): JSX.Element {
   // Discovery must stay mounted when navigation collapses or becomes a closed drawer.
   useConversations();
-  const theme = useUiStore((state) => state.theme);
-  const density = useUiStore((state) => state.density);
   const rightOpen = useUiStore((state) => state.rightPaneOpen);
   const rightWidth = useUiStore((state) => state.rightPaneWidth);
   const toggleRight = useUiStore((state) => state.toggleRightPane);
@@ -37,10 +36,6 @@ export function WorkspaceShell(): JSX.Element {
   const sidebarInline = sidebarWanted && width >= 260 + 640 + (showRight && !detailDrawer ? rightWidth + 5 : 0);
   const activeRequestId = useRunsStore((state) => conversationId === null ? null : state.activeByConversation[conversationId] ?? null);
   const inspectId = selectedRunId ?? activeRequestId;
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.dataset.density = density;
-  }, [theme, density]);
   useEffect(() => {
     const resize = () => {
       setViewportWidth(window.innerWidth);
@@ -74,10 +69,7 @@ export function WorkspaceShell(): JSX.Element {
       <SidebarFooter compact />
     </aside>}
     {page === "settings" ? <SettingsRoute /> : <div className="wb-workspace">
-      {conversationId ? <ConversationView key={conversationId} conversationId={conversationId} /> : <main className="wb-main wb-main-empty">
-        <header className="wb-main-header"><h1 className="wb-main-title">LV Agent 工作台</h1></header>
-        <div className="wb-empty-state"><Activity className="wb-empty-symbol" aria-hidden /><h2>从一个 VI 或一个问题开始</h2><p>点击“新对话”，再选择附件或输入你的需求。</p><p className="wb-hint">例如：解析这个 VI 的数据流，或将算法转换为 Python。</p></div>
-      </main>}
+      {conversationId ? <ConversationView key={conversationId} conversationId={conversationId} /> : <TaskStart />}
     </div>}
     {showRight && !detailDrawer && <><PaneSeparator width={rightWidth} min={280} max={560}
       setWidth={(value) => { setWidth(value); persistWidth(); }} onResizeStart={startResize} label="调整右栏宽度" />{inspector}</>}

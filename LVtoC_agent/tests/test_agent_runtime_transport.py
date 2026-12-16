@@ -21,7 +21,7 @@ from lv_trans.desktop_tools import DesktopToolRegistry
 from lv_trans.llm.compatible_client import CompatibleChatClient as SingleCallClient
 from lv_trans.llm.contracts import LLMRequest, resolve_model_descriptor
 from lv_trans.llm.profiles import LLMProfile
-from lv_trans.llm.protocol import AssistantTurn
+from lv_trans.llm.protocol import AssistantTurn, MissingModelCredential
 from lv_trans.llm.transport import ProviderTransport
 
 
@@ -72,6 +72,51 @@ def tool_message(name='inspect_vi', args=None, call_id='call'):
     return {'role': 'assistant', 'content': '', 'tool_calls': [
         {'id': call_id, 'type': 'function', 'function': {
             'name': name, 'arguments': json.dumps(args or {'vi_path': 'D:/approved.vi'})}}]}
+
+
+
+@pytest.mark.parametrize("url,protocol", [
+    ("http://127.0.0.1:11434/v1", "openai"),
+    ("http://localhost:11434/v1", "openai"),
+    ("http://[::1]:11434/v1", "anthropic"),
+])
+def test_loopback_chat_without_key_opens_directly_without_credentials(monkeypatch, url, protocol):
+    import urllib.request
+    from lv_trans.llm.http_session import NoModelRedirect
+
+    sent = []
+    def build(*handlers):
+        assert len(handlers) == 2
+        assert isinstance(handlers[0], urllib.request.ProxyHandler) and handlers[0].proxies == {}
+        assert isinstance(handlers[1], NoModelRedirect)
+        assert handlers[1].redirect_request(None, None, 307, "", {}, "https://example.test") is None
+
+        def open_direct(request, *, timeout):
+            sent.append(request)
+            if protocol == "anthropic":
+                response = Response()
+                response.body = json.dumps({"content": [{"type": "text", "text": "Local reply"}]}).encode()
+                return response
+            return Response({"role": "assistant", "content": "Local reply"})
+
+        return SimpleNamespace(open=open_direct)
+
+    monkeypatch.setattr("urllib.request.build_opener", build)
+    client = AgentRuntime(ModelSettings(base_url=url, api_key="", api_protocol=protocol))
+    assert "".join(client.stream([{"role": "user", "content": "Hello"}], threading.Event())) == "Local reply"
+    request, = sent
+    assert request.full_url == url + ("/messages" if protocol == "anthropic" else "/chat/completions")
+    assert request.get_header("Authorization") is None
+    assert request.get_header("X-api-key") is None
+    assert request.get_header("Anthropic-version") == ("2023-06-01" if protocol == "anthropic" else None)
+
+
+@pytest.mark.parametrize("url", ["https://provider.example/v1", "http://192.168.1.10:8080/v1",
+                                 "http://localhost.example/v1"])
+def test_non_loopback_chat_still_requires_key(url):
+    client = AgentRuntime(ModelSettings(base_url=url, api_key=""))
+    with pytest.raises(MissingModelCredential):
+        list(client.stream([{"role": "user", "content": "Hello"}], threading.Event()))
 
 
 def test_parent_and_child_transport_retries_share_logical_and_actual_accounts(monkeypatch):
@@ -372,6 +417,7 @@ def test_joint_saved_graph_analysis_keeps_a_final_shared_call(monkeypatch, count
     assert len(sent) == ledger.observation()["model_call"]
     assert len(sent) + prior_http == ledger.observation()["http_attempt"] <= 5
     assert len(sent) <= limit and "现在回答用户问题" in sent[-1]
+    assert "输入来源 → 关键处理 → 输出去向" in sent[-1]
     assert len(sent) == 1 if lines == 1 or limit == 1 else len(sent) > 1
     if lines == 1:
         assert sent[0].index(jobs[0].vi_path) > sent[0].index(jobs[-1].vi_path)
@@ -974,8 +1020,256 @@ def test_frame_question_preserves_requested_scope():
 
     assert frame_analysis_request("帮我分析一下这个 VI 的逻辑。\n\n本轮选择的附件（路径数据）：\nMain.vi")
     assert frame_analysis_request("逐帧说明哪些字段参与计算")
+    assert frame_analysis_request(r"D:\Bench\Main.vi，解析vi，整理2040 Mapping及IP生成逻辑")
+    assert not frame_analysis_request("简要概览 Mapping 生成逻辑")
     assert not frame_analysis_request("请简要分析这个 VI")
     assert not frame_analysis_request("这个 VI 的输入端子有哪些？")
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("解析vi，整理2040 Mapping及IP生成逻辑", "general"),
+    ("分析一下这个 VI 的逻辑。\n\n本轮选择的附件（路径数据）：\n详细逐帧.vi", "general"),
+    ("简要概览 Mapping 生成逻辑", "brief"),
+    ("简要说明 write_ao_frame 的处理", ""),
+    ("不要逐帧，简述主要流程", "brief"),
+    ("简要概览后逐帧说明", ""),
+    ("逐个解释所有子 VI", ""),
+    ("核对 AO 的公式和高低位", ""),
+    ("详细分析这个 VI 的逻辑", ""),
+])
+def test_overview_respects_requested_depth(question, expected):
+    from lv_trans.agent.intent import logic_overview_request
+
+    assert logic_overview_request(question) == expected
+
+
+def test_logic_overview_requires_all_outputs_and_orders_frames_by_wiring():
+    from lv_trans.agent.logic_overview import LogicOverview
+
+    view = LogicOverview(("value", "error"), ("First", "Second"))
+    reply = {"主线": "输入经两次处理后输出。", "处理": ["检查范围", "超限则保留原值"],
+             "写帧": {"F2": "写出结果", "F1": "写入范围"}, "输出": {"error": "错误线", "value": "处理值"}}
+    text = json.dumps(reply, ensure_ascii=False)
+    answer = view.render(text)
+    assert answer.index("写入范围") < answer.index("写出结果")
+    assert answer.index("处理值") < answer.index("错误线")
+    assert not view.render(text.replace('"F1":', '"F2":'))
+    for key, bad in [("主线", "超" * 101), ("处理", []), ("处理", ["重复", "重复"]),
+                     ("处理", ["含\n换行"]), ("处理", [1]), ("写帧", {"F1": "缺帧"}),
+                     ("输出", {"value": "遗漏错误线"}), ("输出", {"value": "x", "error": " "})]:
+        assert view.render(json.dumps({**reply, key: bad})) is None
+
+
+def test_sentence_overview_rejects_protocol_and_retries_as_plain_text():
+    from lv_trans.agent.logic_overview import LogicOverview
+
+    view = LogicOverview((), (), mode="sentence")
+    for bad in ['{"主线":"未展开"}', "多行\n结果", "长" * 121, ""]:
+        assert view.render(bad) is None
+    assert "纯文本" in view.retry_instruction and "JSON" not in view.retry_instruction
+    assert view.render("合并通道后写出。") == "合并通道后写出。"
+
+
+def _overview_tree():
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
+
+    jobs = [SubVIAnalysisJob("Main.vi", "", depth=0, child_paths=["Alpha.vi", "Zulu.vi"]),
+            SubVIAnalysisJob("Alpha.vi", "", depth=1, child_paths=["Nested.vi"]),
+            SubVIAnalysisJob("Zulu.vi", "", depth=1),
+            SubVIAnalysisJob("Nested.vi", "", depth=2)]
+    root = ('# 入口：main\n# 接口声明 输入 连接板槽 1 "x" = NumInt32\n'
+            '# 接口声明 输出 连接板槽 0 "result" = Array[1D]<NumInt32>\n'
+            '# 直接调用的 VI：["Alpha.vi","Zulu.vi"]\n'
+            'def _lv_body_main(x):\n'
+            '    a = _front.call_saved_vi(call_zulu, "main:3", data=[x])\n'
+            '    b = _front.call_saved_vi(call_alpha, "main:8", data=a.result)\n'
+            '    return b.result\n')
+    views = {"Main.vi": ("精简框图逻辑", root)}
+    for job in jobs[1:]:
+        source = ('# 入口：writer\n# 接口声明 输入 连接板槽 1 "data" = Array[1D]<NumInt32>\n'
+                  '# 接口声明 输出 连接板槽 0 "result" = Array[1D]<NumInt32>\n'
+                  '# 直接调用的 VI：' + json.dumps(job.child_paths) + '\n'
+                  'def _lv_body_' + job.vi_name.lower() + '(data):\n' + '    saved = data\n' * 600
+                  + '    if data:\n        return data\n    else:\n        return []\n')
+        views[job.vi_path] = ("精简框图逻辑", source)
+    return jobs, views
+
+
+@pytest.mark.parametrize("outcome", ["valid", "repair", "missing", "truncated", "unconfirmed", "revoked", "cancel"])
+def test_large_logic_overview_one_call_or_bounded_repair(monkeypatch, outcome):
+    from lv_trans.agent import joint_analysis as joint
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.saved_graph.saved_graph_budget import saved_graph_budget_profile
+
+    jobs, views = _overview_tree()
+    sent, reports = [], []
+    stop = threading.Event()
+    client = AgentRuntime(ModelSettings(api_key="test-key", max_input_chars=16000),
+                          run_configuration=EffectiveRunConfig(agent_fields={"max_agent_rounds": 5}, api_key="test-key"))
+    client.bind_execution_context(ExecutionContext(TaskLedger("overview", finite_profile=saved_graph_budget_profile())))
+    client.host = SimpleNamespace(materials=SimpleNamespace(
+        logic_view=lambda job: views[job.vi_path],
+        save_interface_report=lambda paths, text: reports.append((paths, text)) or "logic.md"))
+    plan = joint.JointVIAnalysis(jobs, accepts=lambda path: outcome != "revoked" or not sent)
+
+    def respond(messages, stop_event, **kwargs):
+        sent.append(messages[-1]["content"])
+        assert not kwargs["emit_content"] and kwargs["output_char_limit"] < 2000
+        if outcome == "cancel":
+            stop_event.set()
+        rows = {"F1": "先写入输入值", "F2": "沿返回线继续写入"}
+        if outcome == "missing" or (outcome == "repair" and len(sent) == 1):
+            rows = {"F1": "不应展示的半份答复"}
+        yield from ()
+        return dict(content=json.dumps({"主线": "本轮主线", "处理": ["跟随数据流"],
+                                        "写帧": rows, "输出": {"result": "两步的结果"}}),
+                    finish_reason=None if outcome == "unconfirmed" else "stop", truncated=outcome == "truncated")
+
+    monkeypatch.setattr(client, "_stream_turn", respond)
+    output = "".join(joint.stream_joint_analysis(client, plan, "帮我分析一下这个 VI 的逻辑。", stop, None))
+    assert len(sent) == (2 if outcome in ("repair", "missing") else 1)
+    assert "不应展示" not in output
+    for prompt in sent:
+        assert len(prompt) < 16000
+        assert "data=a.result" in prompt and "return b.result" in prompt
+        assert prompt.count("return data") == 2 and prompt.count("return []") == 2
+        assert prompt.count("else:") == 2 and "材料组" not in prompt
+    if outcome in ("valid", "repair"):
+        assert output.index("Zulu") < output.index("Alpha")
+        assert "3 个 VI 提交执行体节选" in output and "1 个深层依赖未提交" in output
+        assert "logic.md" in output and len(output) < 450
+        assert len(reports) == 1 and len(reports[0][0]) == 4 and "_lv_body_nested" in reports[0][1]
+    else:
+        assert "本轮主线" not in output and not reports
+        if outcome == "cancel":
+            assert not output
+        else:
+            assert client.termination.reason == TerminationReason.FAILED and "未完成" in output
+
+
+@pytest.mark.parametrize("question,mode", [
+    ("一句话说清楚", "sentence"), ("简述这个 VI", "brief"), ("分析这个 VI 的逻辑", "general"),
+])
+@pytest.mark.parametrize("refusal", [False, True])
+def test_logic_overview_real_transport_scopes_and_hides_protocol(monkeypatch, question, mode, refusal):
+    from lv_trans.agent import joint_analysis as joint
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.saved_graph.saved_graph_budget import saved_graph_budget_profile
+
+    jobs, views = _overview_tree()
+    saved, requests = [], []
+    client = AgentRuntime(ModelSettings(api_key="test-key", max_input_chars=24000))
+    ledger = TaskLedger("overview-transport", finite_profile=saved_graph_budget_profile())
+    client.bind_execution_context(ExecutionContext(ledger))
+    client.host = SimpleNamespace(materials=SimpleNamespace(
+        logic_view=lambda job: views[job.vi_path],
+        save_interface_report=lambda paths, text: saved.append(paths) or "results.md"))
+
+    def send(request, **kwargs):
+        requests.append(json.loads(request.data))
+        if refusal and len(requests) == 1:
+            raise urllib.error.HTTPError(request.full_url, 400, "test", {}, BytesIO(b"context_length_exceeded"))
+        frames = {"F2": "取上一级结果", "F1": "读取输入数组"} if mode == "general" else {}
+        line = "输入经两级筛选后写入数组。"
+        content = line if mode == "sentence" else json.dumps(
+            {"主线": line, "处理": ["输入为空则返回空数组"], "写帧": frames, "输出": {"result": "第二级返回数组"}})
+        return Response({"role": "assistant", "content": content})
+
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    output = "".join(joint.stream_joint_analysis(
+        client, joint.JointVIAnalysis(jobs), question, threading.Event(), None))
+    assert "输入经两级筛选" in output and '"主线"' not in output and "F1" not in output
+    assert ("写帧逻辑" in output) == (mode == "general")
+    assert ("第二级返回数组" in output) == (mode != "sentence")
+    assert len(requests) == ledger.observation()["model_call"] == ledger.observation()["http_attempt"] == 1 + refusal
+    if refusal:
+        original, reduced = [r["messages"][-1]["content"] for r in requests]
+        assert len(reduced) < len(original)
+        assert "return b.result" in reduced
+        assert reduced.count("return data") == reduced.count("return []") == 2
+    assert len(saved) == 1 and len(saved[0]) == 4 and "results.md" in output
+
+
+@pytest.mark.parametrize("request_text,overview", [
+    ("分析这个 VI 的逻辑", True), ("逐项分析这个 VI 的逻辑", False),
+])
+def test_long_single_logic_keeps_explicit_detail(monkeypatch, request_text, overview):
+    from lv_trans.agent import joint_analysis as joint
+    from lv_trans.application.context import ExecutionContext, TaskLedger
+    from lv_trans.saved_graph.saved_graph_budget import saved_graph_budget_profile
+
+    jobs, _ = _overview_tree()
+    jobs[0].child_paths = []
+    source = ('# 入口：main\n# 接口声明 输入 连接板槽 1 "x" = NumInt32\n'
+              '# 接口声明 输出 连接板槽 0 "result" = NumInt32\n'
+              '# 直接调用的 VI：[]\n'
+              + '# 保留的说明\n' * 1800 + 'def _lv_body_main(x):\n    return x + 1\n')
+    client = AgentRuntime(ModelSettings(api_key="test-key", max_input_chars=48000))
+    client.bind_execution_context(ExecutionContext(TaskLedger("single", finite_profile=saved_graph_budget_profile())))
+    client.host = SimpleNamespace(materials=SimpleNamespace(logic_view=lambda job: ("精简框图逻辑", source)))
+    prompts = []
+
+    def respond(messages, stop_event, **kwargs):
+        prompts.append(messages[-1]["content"])
+        yield from ()
+        return dict(content=json.dumps({"主线": "输入加一。", "处理": ["计算增量"],
+                                        "写帧": {}, "输出": {"result": "计算结果"}}), finish_reason="stop")
+
+    monkeypatch.setattr(client, "_stream_turn", respond)
+    output = "".join(joint.stream_joint_analysis(
+        client, joint.JointVIAnalysis(jobs[:1]), request_text, threading.Event(), None))
+    assert prompts and ("只返回一个 JSON 对象，不加代码围栏" in prompts[0]) == overview
+    if overview:
+        assert len(prompts) == 1 and "return x + 1" in prompts[0] and "保留的说明" not in prompts[0]
+        assert "输入加一。" in output and "计算结果" in output
+
+
+@pytest.mark.parametrize("case", ["degraded", "unavailable", "truncated", "small", "missing_child"])
+def test_overview_declines_insufficient_or_ambiguous_material(case):
+    from lv_trans.agent import joint_analysis as joint
+
+    jobs, views = _overview_tree()
+    plan = joint.JointVIAnalysis(jobs)
+    if case == "degraded":
+        jobs[-1].parse_degraded = True
+    if case == "truncated":
+        plan.tree_scope = "调用树已截断。"
+    if case == "unavailable":
+        plan.unavailable_count = 1
+    if case == "missing_child":
+        jobs[-1].child_paths.append("absent.vi")
+    rows = [views[job.vi_path] for job in jobs]
+    stream = joint._stream_logic_overview(None, plan, jobs, rows, "general", None,
+                                         lambda guide: 200 if case == "small" else 96000, threading.Event(), None)
+    with pytest.raises(StopIteration) as stopped:
+        next(stream)
+    assert stopped.value.value is False
+
+
+def test_joint_report_keeps_full_verified_views_and_rechecks_scope():
+    from lv_trans.agent.joint_analysis import JointVIAnalysis, _save_tree_logic
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
+
+    jobs = [SubVIAnalysisJob(name + ".vi", "", depth=i) for i, name in enumerate(("root", "child", "failed"))]
+    jobs[-1].parse_degraded = True
+    views = [("精简框图逻辑", "root source"), ("精简框图逻辑", "if flag:\n    return 1\nelse:\n    return 2"),
+             ("解析原文", "unverified source")]
+    saved = []
+    def save(paths, report):
+        saved.append((paths, report))
+        return "reports/tree.md"
+    runtime = SimpleNamespace(host=SimpleNamespace(materials=SimpleNamespace(save_interface_report=save)))
+    plan = JointVIAnalysis(jobs, accepts=lambda path: True)
+    stop = threading.Event()
+    message = _save_tree_logic(runtime, plan, jobs, views, stop)
+    assert "2 个 VI" in message and "reports/tree.md" in message
+    paths, report = saved[0]
+    assert paths == ["root.vi", "child.vi"]
+    assert "return 2" in report and "unverified source" not in report
+    plan.accepts = lambda path: path != "child.vi"
+    assert "授权已变更" in _save_tree_logic(runtime, plan, jobs, views, stop)
+    stop.set()
+    assert not _save_tree_logic(runtime, plan, jobs, views, stop) and len(saved) == 1
 
 
 def test_frame_inputs_follow_field_to_sibling_producer():
@@ -1156,6 +1450,7 @@ def test_frame_sections_return_each_visible_turn_with_its_dependencies(monkeypat
         lambda instruction, count: 15000, lambda instruction, body: (instruction, body),
         threading.Event(), None))
     assert "负责 first。" in requests[0][0]
+    assert all("逐组未读材料清单" in instruction for instruction, _ in requests)
     assert all(value in requests[0][1] for value in ("本组接线依赖 helper.vi", "if selector == 2:",
                                                       "    return gain\n", "0.00030517578125 = 5/16384"))
     assert all(value in requests[0][1] for value in (dispatch, "def _lv_body_first", "def _lv_body_helper"))
@@ -1167,6 +1462,40 @@ def test_frame_sections_return_each_visible_turn_with_its_dependencies(monkeypat
         assert "本组接线依赖 helper.vi" not in requests[1][1]
         assert "def _lv_body_second" in requests[1][1]
         assert "section 1\n\nsection 2" in output and "4 个待分析 VI" in output
+
+
+def test_frame_group_keeps_caller_fields_when_optional_declarations_fill_window(monkeypatch):
+    from lv_trans.agent import joint_analysis as joint
+    from lv_trans.agent.context import encoded_text_chars
+    from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
+
+    root = ("def _lv_body_root(target, calibration):\n"
+            "    value_25565 = _front.field(target, 2, 'targetability')\n"
+            "    value_27904 = _front.field(calibration, 1, 'ao')\n"
+            "    frame = _front.call_saved_vi(call_writer, 'root:1', config=value_25565, ao=value_27904)\n")
+    program = "def _lv_body_writer(config, ao):\n    return config, ao"
+    field = "# 接口字段 config.字段[0] = NumInt32\n"
+    writer = field * 30 + program
+    jobs = [SubVIAnalysisJob("root.vi", "", depth=0), SubVIAnalysisJob("writer.vi", "", depth=1)]
+    views = [("精简框图逻辑", source) for source in (root, writer)]
+    bodies = []
+
+    def send(body, stop, **options):
+        bodies.append(body)
+        yield "ok"
+        return {"content": "ok", "finish_reason": "stop"}
+
+    dispatch = joint._frame_dispatch(root, {"call_writer"})
+    # Without space reserved for the input wires, all optional fields would fit.
+    room = encoded_text_chars(writer + dispatch) + 210
+    monkeypatch.setattr(joint, "available_calls", lambda runtime: 1)
+    list(joint._stream_frame_sections(
+        SimpleNamespace(_stream_turn=send), joint.JointVIAnalysis(jobs), jobs, views, {1: writer},
+        dispatch, set(), 1, lambda *args: room, lambda instruction, body: body, threading.Event(), None))
+    body, = bodies
+    assert "[root.vi 的帧输入来源]" in body and program in body
+    assert "'targetability'" in body and "'ao'" in body and dispatch in body
+    assert encoded_text_chars(body) <= room - 160
 
 
 def test_frame_group_keeps_nested_writer_body_ahead_of_upstream_providers(monkeypatch):
@@ -1572,6 +1901,7 @@ def test_frame_capacity_follows_runtime_field_and_rejects_rebound_sources():
     return table
 """
     assert _frame_capacity_note(source) == "数组 table 的初始化长度取自 target.hardwareio.ao。"
+    assert _frame_capacity_note(source.replace("table", "value_25565")) == "数组的初始化长度取自 target.hardwareio.ao。"
     assert not _frame_capacity_note(source.replace("    table =", "    n = 48\n    table ="))
     assert not _frame_capacity_note(source.replace("default if target is None else target", "other"))
     assert not _frame_capacity_note(source.replace("[n]", "[n, n]"))
@@ -3155,3 +3485,45 @@ def test_dependency_error_does_not_discard_usable_root_logic(root_status, expect
     plan = RuntimeCore._focused_saved_graph_plan(runtime, result, [], "帮我分析一下这个 VI 的逻辑。")
     assert plan.jobs[0].pseudo_code == raw and plan.jobs[0].parse_degraded is expected
     assert plan.unavailable_count == 1 and len(plan.jobs) == 1
+
+@pytest.mark.parametrize("code,detail,history,reject_twice", [
+    (400, "context_length_exceeded", True, False), (422, "prompt is too long", True, True),
+    (413, "maximum context length", False, False), (400, "invalid schema", True, False),
+    (403, "context_length_exceeded", True, False),
+])
+def test_context_refusal_only_retries_a_shorter_request(monkeypatch, code, detail, history, reject_twice):
+    from lv_trans.agent.context import ContextBudgetExceeded
+    from lv_trans.llm.protocol import ProviderRequestError
+
+    client = AgentRuntime(ModelSettings(api_key="test-key"))
+    sent = []
+
+    def send(request, **kwargs):
+        sent.append(json.loads(request.data))
+        if len(sent) == 1 or reject_twice:
+            raise urllib.error.HTTPError(request.full_url, code, "test", {}, BytesIO(detail.encode()))
+        return Response({"role": "assistant", "content": "ok"})
+
+    monkeypatch.setattr("urllib.request.urlopen", send)
+    old = [{"role": "user", "content": "旧问"}, {"role": "assistant", "content": "历史" * 1500}]
+    current = [{"role": "system", "content": "本轮必需规则"},
+               {"role": "user", "content": "本轮问题", "_current_task": True},
+               {"role": "assistant", "content": "", "tool_calls": [{"id": "a", "type": "function",
+                "function": {"name": "inspect_vi", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "a", "content": "原始材料", "coverage_note_pending": True}]
+    stream = client.stream((old if history else []) + current, threading.Event())
+    if code == 403 or "schema" in detail:
+        with pytest.raises(ProviderRequestError):
+            list(stream)
+        assert len(sent) == 1
+    elif reject_twice or not history:
+        with pytest.raises(ContextBudgetExceeded):
+            list(stream)
+        assert len(sent) == (2 if history else 1)
+    else:
+        assert "".join(stream) == "ok" and len(sent) == 2
+        assert len(str(sent[1])) < len(str(sent[0]))
+        assert "旧问" not in str(sent[1])
+        assert all(word in str(sent[1]) for word in ("本轮必需规则", "本轮问题", "原始材料"))
+        assert sent[1]["messages"][-2:] == sent[0]["messages"][-2:]
+        assert client.execution_context.ledger.observation()["http_attempt"] == 2

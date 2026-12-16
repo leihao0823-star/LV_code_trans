@@ -473,3 +473,25 @@ describe("设置代码的按需加载边界", () => {
     expect(screen.queryByText("工作台出现异常")).not.toBeInTheDocument();
   });
 });
+
+it("首页模板仅填入新对话草稿，保留原有草稿", async () => {
+  useUiStore.setState({ selectedConversationId: null });
+  server.use(
+    http.get(API + "/conversations/conv-new", () => HttpResponse.json({
+      id: "conv-new", title: "新对话", created_at: "2026-12-12", updated_at: "2026-12-12",
+      revision: 0, deleted: false, draft_text: "", agent_mode: "auto", vi_permission_mode: "ask",
+    })),
+    http.get(API + "/conversations/conv-new/messages", () => HttpResponse.json({
+      items: [], next_before_ordinal: null,
+    })),
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /逐帧追踪/ }));
+  const input = await screen.findByRole("textbox", { name: "消息输入" });
+  await waitFor(() => expect(input).toHaveValue("逐帧说明读哪些输入、做哪些转换、最后写到哪里"));
+  expect(screen.queryByRole("group", { name: "任务模板" })).not.toBeInTheDocument();
+  expect(useRunsStore.getState().activeByConversation["conv-new"]).toBeUndefined();
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(await screen.findByRole("button", { name: /分析 VI 逻辑/ }));
+  expect(input).toHaveValue("分析这个 VI 的逻辑");
+});

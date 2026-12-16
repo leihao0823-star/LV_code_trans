@@ -34,21 +34,38 @@ def _show_dialog(message, buttons):
 
     try:
         window.title("LabVIEW")
-        window.resizable(False, False)
-        body = ttk.Frame(window, padding=16)
+        window.resizable(True, True)
+        style = ttk.Style(window)
+        style.configure("Dialog.TFrame", background="#ffffff")
+        style.configure("Dialog.TLabel", background="#ffffff", foreground="#16233d",
+                        font=("Microsoft YaHei UI", 10))
+        style.configure("Dialog.TButton", padding=(12, 6))
+        body = ttk.Frame(window, padding=(22, 18), style="Dialog.TFrame")
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=message, wraplength=420, justify="left").pack(fill="x", pady=(0, 16))
-        controls = ttk.Frame(body)
-        controls.pack(anchor="e")
+        ttk.Label(body, text="LabVIEW", style="Dialog.TLabel", foreground="#2456ce",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(0, 10))
+        controls = ttk.Frame(body, style="Dialog.TFrame")
+        controls.pack(side="bottom", fill="x", pady=(16, 0))
+        if len(message) > 320 or message.count("\n") >= 8:
+            from tkinter.scrolledtext import ScrolledText
+            content = ScrolledText(body, width=56, height=12, padx=10, pady=10, wrap="word",
+                                   background="#f5f7fc", foreground="#16233d", relief="flat")
+            content.insert("1.0", message)
+            content.configure(state="disabled")
+            content.pack(fill="both", expand=True)
+        else:
+            ttk.Label(body, text=message, wraplength=420, justify="left", style="Dialog.TLabel").pack(fill="x")
+        controls.columnconfigure(0, weight=1)
         for index, label in enumerate(buttons):
-            button = ttk.Button(controls, text=label, command=lambda index=index: choose(index))
-            button.pack(side="left", padx=(6, 0))
+            button = ttk.Button(controls, text=label, style="Dialog.TButton", command=lambda index=index: choose(index))
+            button.grid(row=0, column=index + 1, padx=(6, 0))
             if index == 0:
                 button.focus_set()
         window.protocol("WM_DELETE_WINDOW", lambda: choose(len(buttons) - 1))
         window.bind("<Escape>", lambda event: choose(len(buttons) - 1))
         window.bind("<Return>", lambda event: choose(0))
         window.wait_visibility()
+        window.minsize(max(340, controls.winfo_reqwidth() + 44), min(240, window.winfo_reqheight()))
         window.grab_set()
         window.mainloop()
     finally:

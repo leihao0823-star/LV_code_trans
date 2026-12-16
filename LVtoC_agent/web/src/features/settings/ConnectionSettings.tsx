@@ -38,15 +38,15 @@ export function ConnectionSettings({ active, onBusy, onGuard }: { active: boolea
   return <section aria-labelledby="settings-chat">
     <h2 id="settings-chat" className="wb-visually-hidden">模型配置</h2>
     {edit === null ? <>
-      <section className="wb-settings-card">
+      <section className="wb-settings-card wb-model-summary">
         <h3><MessageSquare size={16} aria-hidden />当前聊天模型</h3>
         {current ? <div className="wb-current-model"><Cpu aria-hidden /><div><strong>{current.models.find((model) => model.wire_id === data.active_model)?.display_name || data.active_model}</strong>
           <small>{current.name} · {current.protocol === "openai" ? "OpenAI" : "Anthropic"} 兼容</small></div><span className="wb-connection-active">聊天使用中</span></div>
           : <p className="wb-hint">尚未选择聊天模型。</p>}
       </section>
-      <section className="wb-settings-card"><div className="wb-connection-heading"><h3>已保存配置</h3><Button variant="primary" onClick={() => { setNotice(""); setEdit({ connection: null, snapshot: data }); }}><Plus size={14} aria-hidden />添加配置</Button></div>
+      <section className="wb-settings-card"><div className="wb-connection-heading"><h3><Link2 size={16} aria-hidden />已保存配置</h3><Button variant="primary" onClick={() => { setNotice(""); setEdit({ connection: null, snapshot: data }); }}><Plus size={14} aria-hidden />添加配置</Button></div>
         {data.items.length === 0 && <p className="wb-hint">添加配置后，可在对话中选择模型。</p>}
-        {data.items.map((connection) => <section key={connection.id} className="wb-connection-card" aria-label={`${connection.name} 配置`}>
+        {data.items.map((connection) => <section key={connection.id} className="wb-connection-card" data-active={current?.id === connection.id} aria-label={`${connection.name} 配置`}>
           <div className="wb-connection-heading"><h3><Link2 size={16} aria-hidden />{connection.name}</h3>
             <Button onClick={() => setEdit({ connection, snapshot: data })}><Settings2 size={14} aria-hidden />编辑配置</Button></div>
           <dl className="wb-connection-facts">
@@ -142,12 +142,12 @@ function ConnectionEditor({ connection, snapshot, stale, active, onBusy, onSaved
       <label className="wb-settings-field">配置名称<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={80} disabled={busy} placeholder="例如：公司网关、个人账号" /></label>
       <label className="wb-settings-field">接口协议<select value={protocol} disabled={busy} onChange={(event) => changeEndpoint(baseUrl, event.target.value as SettingsProtocol)}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic 兼容</option></select></label>
       <label className="wb-settings-field">服务地址<input type="url" value={baseUrl} onChange={(event) => changeEndpoint(event.target.value, protocol)} required maxLength={2048} disabled={busy} placeholder="https://your-api.example/v1" /></label>
-    <label className="wb-settings-field">API Key<input type="password" autoComplete="new-password" value={secret} maxLength={8192} disabled={busy || clearSecret || !snapshot.secret_write} onChange={(event) => { setSecret(event.target.value); setPhase(validEndpoint(baseUrl) ? "waiting" : "idle"); }} placeholder={connection?.has_secret ? "留空保留已保存的密钥" : "输入 API Key；无鉴权的本地接口可留空"} /></label>
+    <label className="wb-settings-field">API Key<input type="password" autoComplete="new-password" value={secret} maxLength={8192} disabled={busy || clearSecret || !snapshot.secret_write} onChange={(event) => { setSecret(event.target.value); setPhase(validEndpoint(baseUrl) ? "waiting" : "idle"); }} placeholder={connection?.has_secret ? "留空保留已保存的密钥" : "无鉴权的本机回环接口可留空"} /></label>
     </div>
     {connection?.has_secret && <label className="wb-settings-check"><input type="checkbox" checked={clearSecret} disabled={busy || !snapshot.secret_write} onChange={(event) => { setClearSecret(event.target.checked); setSecret(""); setPhase(validEndpoint(baseUrl) ? "waiting" : "idle"); }} />清除此配置已保存的 API Key</label>}
     </section>
     <section className="wb-settings-card"><div className="wb-connection-heading"><h3><Cpu size={16} aria-hidden />选择要添加的模型</h3><Button variant="ghost" disabled={loading || busy || stale} onClick={() => { setPhase("waiting"); setRetry((value) => value + 1); }}>{phase === "error" ? "重试" : "重新获取"}</Button></div>
-    <p className="wb-hint" role="status">{phase === "idle" ? "填写地址与 API Key 后自动获取模型列表。" : loading ? "正在自动获取模型…" : fetchNotice}</p>
+    <p className="wb-hint" role="status">{phase === "idle" ? "填写服务地址后自动获取模型列表，按连接要求填写 API Key。" : loading ? "正在自动获取模型…" : fetchNotice}</p>
     {options.length > 0 && <div className="wb-connection-models">
       <div className="wb-connection-heading"><label className="wb-settings-check"><input type="checkbox" checked={selected.size === options.length} disabled={busy || loading} onChange={(event) => setSelected(new Set(event.target.checked ? options.map((model) => model.wire_id) : []))} />全选</label><span className="wb-hint">已选 {selected.size} / {options.length}</span></div>
       {options.map((model) => <label key={model.wire_id} className="wb-connection-model"><input type="checkbox" checked={selected.has(model.wire_id)} disabled={busy || loading} onChange={() => toggle(model.wire_id)} /><span>{model.display_name}<small>{model.wire_id}</small></span></label>)}

@@ -95,10 +95,37 @@ def frame_analysis_request(question: str) -> bool:
         return False
     if re.search(r"逐帧|各帧|每(?:一|个)?帧", value):
         return True
+    if (re.search(r"(?:解析|分析|整理|梳理|说明|解释)", value)
+            and re.search(r"(?:Mapping|映射|IP\s*(?:帧|生成)|帧生成)", value, re.I)
+            and re.search(r"逻辑|流程|调用顺序", value)):
+        return True
+    value = re.sub(r"(?:详细|逐项|完整)(?:地)?(?=分析|解析|说明|解释|梳理)", "", value)
     return bool(re.fullmatch(
         r"[\s请帮我]*(?:分析|解析|说明|解释|梳理)(?:一下)?[\s这个该此份的]*(?:VI|程序|代码)"
         r"(?:[\s的]*(?:逻辑|功能|工作原理|执行流程|调用流程))?[\s。.!！?？\"'`]*"
         r"|\s*(?:please\s+)?(?:analyze|explain)\s+(?:this|the)\s+vi[\s.!?]*", value, re.I))
+
+
+def logic_overview_request(question: str) -> str:
+    """Keep drill-down and evidence requests out of the short overview path."""
+    value = analysis_request_text(question)
+    for path in extract_vi_paths(value):
+        value = value.replace(path, " ")
+    value = re.sub(r"(?:不必|不要|无需)逐帧", "简要", value)
+    if re.search(r"详细|完整|逐|每(?:一|个)?帧|各帧|所有|核对|核验|定位|源码|伪代码|"
+                 r"依赖顺序|分支两侧|高低位|哨兵|公式|一览表|[a-z0-9]+_[a-z0-9]+|\b(?:detail\w*|full|each)\b", value, re.I):
+        return ""
+    if "一句话" in value:
+        return "sentence"
+    if re.search(r"简要|简述|概览|简短|概要|简明|几句话|\b(?:brief\w*|overview)\b", value, re.I):
+        return "brief"
+    if re.search(r"具体|为什么|如何|哪些|怎么|是否", value, re.I):
+        return ""
+    if frame_analysis_request(question) or re.fullmatch(
+            r"[\s请帮我]*(?:分析|解析|说明|解释|梳理|总结)(?:一下)?[\s这个该此份的]*(?:VI|程序|代码)?"
+            r"[\s的]*(?:整体|主要|核心)?(?:逻辑|流程|功能|数据流|工作原理)?[\s。.!！?？]*", value, re.I):
+        return "general"
+    return ""
 
 
 def interface_request(text: str) -> str:

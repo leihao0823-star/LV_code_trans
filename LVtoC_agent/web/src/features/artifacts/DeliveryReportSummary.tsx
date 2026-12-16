@@ -59,7 +59,7 @@ const states = { published: "报告记录已交付", partial: "部分交付", bl
 export function DeliveryReportSummary({ text, truncated }: { text: string; truncated: boolean }): JSX.Element | null {
   const report = useMemo(() => readReport(text, truncated), [text, truncated]);
   if (report === null) return null;
-  return <section aria-label="交付摘要">
+  return <section className="wb-report-section" aria-label="交付摘要">
     <h4>{states[report.delivery_status]}</h4>
     <p className="wb-hint">这是报告生成时的记录；当前可访问工件仍须重新核验。运行完成不代表各目标验证完成。</p>
     {report.units.length === 0 && <p>尚无组件交付记录。</p>}

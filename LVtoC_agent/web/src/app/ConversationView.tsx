@@ -1,3 +1,4 @@
+import { WorkspaceHeader } from "../components/WorkspaceHeader";
 /**
  * 中栏：会话详情 + 记录 + 输入区。
  * useRunStream 只登记身份，订阅由应用 RunRuntime 持有；busy 只对本会话生效。
@@ -66,14 +67,16 @@ export function ConversationView({ conversationId }: ConversationViewProps): JSX
     );
   }
 
+  const title = detail.data.title.startsWith("项目 · ") ? detail.data.title.slice(5) : detail.data.title;
   return (
-    <div className="wb-main">
-      <header className="wb-main-header">
-        <div className="wb-location">{detail.data.project_id ? <Folder size={16} aria-hidden /> : <MessageSquare size={16} aria-hidden />}{detail.data.project_id ? "项目工作区" : "工作台"}<span>/</span>对话</div>
+    <main className="wb-main">
+      <WorkspaceHeader title={title} location={detail.data.project_id
+        ? <><Folder size={16} aria-hidden />项目工作区</>
+        : <><MessageSquare size={16} aria-hidden />工作台</>}>
+        {busy && <span className="wb-header-running"><span className="wb-spinner" aria-hidden />处理中</span>}
         <Button variant="ghost" aria-label={rightOpen ? "收起详情面板" : "展开详情面板"} aria-expanded={rightOpen} onClick={() => toggleRight(!rightOpen)}><PanelRight size={18} aria-hidden /></Button>
-      </header>
+      </WorkspaceHeader>
       <div className="wb-main-body">
-        <div className="wb-conversation-title"><span className="wb-eyebrow">Conversation</span><h1>{detail.data.title.startsWith("项目 · ") ? detail.data.title.slice(5) : detail.data.title}</h1></div>
         <Transcript conversationId={conversationId} activeRequestId={activeRequestId} />
         <Composer
           conversation={detail.data}
@@ -83,6 +86,6 @@ export function ConversationView({ conversationId }: ConversationViewProps): JSX
           onRevision={onRevision}
         />
       </div>
-    </div>
+    </main>
   );
 }

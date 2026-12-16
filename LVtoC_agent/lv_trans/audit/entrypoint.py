@@ -140,93 +140,84 @@ class AuditGui:
         self.running = False
 
         root.title("VI 可重入审计（只读）")
-        root.geometry("860x600")
-        root.minsize(680, 460)
+        root.geometry("920x680")
+        root.minsize(720, 560)
+        root.configure(background="#f4f6fb")
+        style = ttk.Style(root)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+        style.configure("TFrame", background="#ffffff")
+        style.configure("TLabel", background="#ffffff", foreground="#16233d", font=("Microsoft YaHei UI", 10))
+        style.configure("Hint.TLabel", foreground="#53647e", font=("Microsoft YaHei UI", 9))
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 15, "bold"))
+        style.configure("Section.TLabel", font=("Microsoft YaHei UI", 10, "bold"))
+        style.configure("TCheckbutton", background="#ffffff", foreground="#16233d")
+        style.configure("TButton", padding=(10, 5), background="#f5f7fc", bordercolor="#b8c6dc", foreground="#16233d")
+        style.configure("Primary.TButton", background="#2456ce", foreground="#ffffff", padding=(16, 7))
+        style.map("Primary.TButton", background=[("disabled", "#dfe5ef"), ("active", "#1742af")],
+                  foreground=[("disabled", "#53647e")])
+        style.configure("Horizontal.TProgressbar", background="#2456ce", troughcolor="#e1eaff",
+                        borderwidth=0, thickness=7)
+        header = ttk.Frame(root, padding=(20, 14))
+        header.pack(fill="x")
+        ttk.Label(header, text="VI 可重入审计", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="只读扫描，不运行、保存或修改 VI", style="Hint.TLabel").pack(side="right")
 
-        body = ttk.Frame(root, padding=(12, 10))
-        body.pack(fill="both", expand=True)
+        form = ttk.Frame(root, padding=(18, 12))
+        form.pack(fill="x", padx=16, pady=(12, 0))
+        form.columnconfigure(1, weight=1)
+        for row, label in enumerate(("扫描目标", "报告目录", "探测上限")):
+            ttk.Label(form, text=label, style="Section.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 16))
+        self.target_var = tk.StringVar(master=root)
+        self.target_entry = ttk.Entry(form, textvariable=self.target_var, state="readonly")
+        self.target_entry.grid(row=0, column=1, sticky="ew", pady=5)
+        self.folder_btn = ttk.Button(form, text="选择文件夹…", command=self._pick_folder)
+        self.folder_btn.grid(row=0, column=2, padx=8)
+        self.file_btn = ttk.Button(form, text="选择 VI 文件…", command=self._pick_file)
+        self.file_btn.grid(row=0, column=3)
+        self.out_var = tk.StringVar(master=root)
+        self.output_entry = ttk.Entry(form, textvariable=self.out_var)
+        self.output_entry.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 8), pady=6)
+        self.out_btn = ttk.Button(form, text="浏览…", command=self._pick_output)
+        self.out_btn.grid(row=1, column=3, sticky="ew")
 
-        target_frame = ttk.LabelFrame(body, text="扫描目标", padding=(10, 8))
-        target_frame.pack(fill="x")
-        self.folder_btn = ttk.Button(target_frame, text="选择文件夹…", command=self._pick_folder)
-        self.folder_btn.pack(side="left")
-        self.file_btn = ttk.Button(target_frame, text="选择 VI 文件…", command=self._pick_file)
-        self.file_btn.pack(side="left", padx=(8, 0))
-        self.target_var = tk.StringVar()
-        self.target_entry = ttk.Entry(target_frame, textvariable=self.target_var, state="readonly")
-        self.target_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        options = ttk.Frame(form)
+        options.grid(row=2, column=1, columnspan=3, sticky="ew", pady=5)
+        self.maxvis_var = tk.IntVar(master=root, value=DEFAULT_MAX_VIS)
+        self.limit = ttk.Spinbox(options, from_=1, to=1_000_000, textvariable=self.maxvis_var, width=9)
+        self.limit.pack(side="left")
+        self.probe_external_var = tk.BooleanVar(master=root, value=True)
+        self.probe = ttk.Checkbutton(options, text="探测安装目录依赖（vi.lib 等）", variable=self.probe_external_var)
+        self.probe.pack(side="left", padx=16)
+        hint = f"留空时输出到 …\\{_default_output_root().name}，生成 Excel 和 JSON。NI 核心库仅用于判定。"
+        ttk.Label(form, text=hint, style="Hint.TLabel", wraplength=520).grid(
+            row=3, column=1, columnspan=3, sticky="w", pady=(4, 0))
 
-        option_frame = ttk.LabelFrame(body, text="输出与选项", padding=(10, 8))
-        option_frame.pack(fill="x", pady=(8, 0))
-        # 每行独立 Frame 垂直堆叠：不要把 side="left" 的行内件直接排进
-        # LabelFrame——与后续 side="top" 的行混用会把它们挤到右侧而非下方
-        # （曾导致 max-vis 行/探测复选框被截断不可见）。
-        out_row = ttk.Frame(option_frame)
-        out_row.pack(fill="x")
-        self.out_var = tk.StringVar()
-        ttk.Entry(out_row, textvariable=self.out_var).pack(side="left", fill="x", expand=True)
-        # 省略显示：默认根目录只以 "...\目录名" 提示，避免长路径占满界面。
-        default_root = _default_output_root()
-        ttk.Label(
-            out_row,
-            text=f"留空 = 默认 ...\\{default_root.name}",
-            foreground="#888",
-        ).pack(side="left", padx=(8, 0))
-        self.out_btn = ttk.Button(out_row, text="浏览…", command=self._pick_output)
-        self.out_btn.pack(side="left", padx=(8, 0))
-        max_row = ttk.Frame(option_frame)
-        max_row.pack(fill="x", pady=(6, 0))
-        ttk.Label(max_row, text="最多探测 VI 数:").pack(side="left")
-        self.maxvis_var = tk.IntVar(value=DEFAULT_MAX_VIS)
-        ttk.Spinbox(
-            max_row,
-            from_=1,
-            to=1_000_000,
-            textvariable=self.maxvis_var,
-            width=10,
-        ).pack(side="left", padx=(6, 0))
-        ttk.Label(
-            max_row,
-            text="（大型工程默认即可；报告为 Excel + JSON）",
-            foreground="#666",
-        ).pack(side="left", padx=(10, 0))
-        # 独立一行：与 max-vis 同行会超出默认窗口宽度，复选框被截断不可见
-        probe_row = ttk.Frame(option_frame)
-        probe_row.pack(fill="x", pady=(6, 0))
-        self.probe_external_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            probe_row,
-            text="探测安装目录依赖（vi.lib 等）",
-            variable=self.probe_external_var,
-        ).pack(side="left")
-        ttk.Label(
-            probe_row,
-            text="（默认勾选；NI 核心库仅作判定触发源，不进候选表）",
-            foreground="#666",
-        ).pack(side="left", padx=(8, 0))
+        run = ttk.Frame(root, padding=(18, 10))
+        run.pack(fill="x", padx=16, pady=(2, 0))
+        self.start_btn = ttk.Button(run, text="开始扫描", style="Primary.TButton", command=self._start)
+        self.start_btn.pack(side="right", padx=(12, 0))
+        self.status_var = tk.StringVar(master=root, value="就绪，请选择文件夹或 VI 文件")
+        ttk.Label(run, textvariable=self.status_var).pack(anchor="w")
+        self.progress = ttk.Progressbar(run, mode="determinate")
+        self.progress.pack(fill="x", pady=(6, 0))
 
-        run_row = ttk.Frame(body)
-        run_row.pack(fill="x", pady=(10, 0))
-        self.start_btn = ttk.Button(run_row, text="开始扫描", command=self._start)
-        self.start_btn.pack(side="left")
-        self.status_var = tk.StringVar(value="就绪。只读扫描：不运行、不保存、不修改任何 VI。")
-        ttk.Label(run_row, textvariable=self.status_var).pack(side="left", padx=(12, 0))
+        self.result_frame = ttk.Frame(root, padding=(18, 10))
+        self.excel_var = tk.StringVar(master=root)
+        actions = ttk.Frame(self.result_frame)
+        actions.pack(side="right")
+        ttk.Button(actions, text="打开 Excel", command=self._open_excel).pack(side="left", padx=8)
+        ttk.Button(actions, text="打开报告目录", command=self._open_folder).pack(side="left")
+        ttk.Label(self.result_frame, textvariable=self.excel_var, style="Section.TLabel").pack(side="left")
 
-        self.progress = ttk.Progressbar(body, mode="determinate")
-        self.progress.pack(fill="x", pady=(8, 0))
-
-        self.log = scrolledtext.ScrolledText(body, wrap="word", state="disabled", height=10)
+        log_panel = ttk.Frame(root, padding=(18, 12))
+        log_panel.pack(fill="both", expand=True, padx=16, pady=12)
+        self.log_panel = log_panel
+        ttk.Label(log_panel, text="扫描记录", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
+        self.log = scrolledtext.ScrolledText(
+            log_panel, wrap="word", state="disabled", height=6, width=36, padx=12, pady=10,
+            background="#f5f7fc", foreground="#16233d", borderwidth=0, font=("Microsoft YaHei UI", 9))
         self.log.pack(fill="both", expand=True)
-
-        self.result_frame = ttk.LabelFrame(body, text="报告", padding=(10, 8))
-        self.excel_var = tk.StringVar(value="")
-        ttk.Label(self.result_frame, textvariable=self.excel_var, wraplength=760).pack(
-            anchor="w", fill="x"
-        )
-        button_row = ttk.Frame(self.result_frame)
-        button_row.pack(anchor="w", pady=(6, 0))
-        ttk.Button(button_row, text="打开 Excel", command=self._open_excel).pack(side="left")
-        ttk.Button(button_row, text="打开报告目录", command=self._open_folder).pack(side="left", padx=(8, 0))
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -273,10 +264,15 @@ class AuditGui:
         try:
             max_vis = int(self.maxvis_var.get())
         except Exception:  # noqa: BLE001 - IntVar 可能被清空
-            return "“最多探测 VI 数”必须是正整数。"
+            return "“探测上限”必须是正整数。"
         if max_vis <= 0:
-            return "“最多探测 VI 数”必须是正整数。"
+            return "“探测上限”必须是正整数。"
         return None
+
+    def _set_controls_enabled(self, enabled: bool) -> None:
+        for control in (self.start_btn, self.folder_btn, self.file_btn, self.out_btn,
+                        self.output_entry, self.limit, self.probe):
+            control.configure(state="normal" if enabled else "disabled")
 
     def _start(self) -> None:
         from tkinter import messagebox
@@ -294,10 +290,7 @@ class AuditGui:
         self.running = True
         self.done.clear()
         self.events = queue.Queue()
-        self.start_btn.configure(state="disabled")
-        self.folder_btn.configure(state="disabled")
-        self.file_btn.configure(state="disabled")
-        self.out_btn.configure(state="disabled")
+        self._set_controls_enabled(False)
         self.result_frame.pack_forget()
         self.progress.configure(value=0)
         self.status_var.set("扫描中…（只读：不运行、不保存、不修改任何 VI）")
@@ -346,10 +339,8 @@ class AuditGui:
         from tkinter import messagebox
 
         self.running = False
-        self.start_btn.configure(state="normal", text="再次扫描")
-        self.folder_btn.configure(state="normal")
-        self.file_btn.configure(state="normal")
-        self.out_btn.configure(state="normal")
+        self._set_controls_enabled(True)
+        self.start_btn.configure(text="再次扫描")
 
         result = self.done.get("result")
         if result is not None:
@@ -367,8 +358,8 @@ class AuditGui:
             ]
             for line in lines:
                 self._append_log(line)
-            self.excel_var.set(f"报告: {result.xlsx_path}")
-            self.result_frame.pack(fill="x", pady=(8, 0))
+            self.excel_var.set(f"待评估 {len(result.candidates)} 项    人工复核 {len(result.manual_review)} 项")
+            self.result_frame.pack(fill="x", padx=16, pady=(10, 0), before=self.log_panel)
             if result.status == "OK":
                 messagebox.showinfo("审计完成", "\n".join(lines), parent=self.root)
             else:

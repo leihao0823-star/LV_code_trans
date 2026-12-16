@@ -30,7 +30,7 @@ export function RunDiagnosticsPanel({ conversationId, requestId }: { conversatio
     if (terminal) void queryClient.invalidateQueries({ queryKey: ["run-diagnostics", conversationId, requestId] });
   }, [terminal, conversationId, requestId, queryClient]);
   const data = !query.isError && !query.isFetching ? query.data : undefined;
-  return <section aria-label="运行诊断">
+  return <section className="wb-report-section" aria-label="运行诊断">
     <h4>运行诊断</h4>
     <StageRetryPanel key={`${conversationId}/${requestId}`} conversationId={conversationId} requestId={requestId} />
     {query.isFetching && <p role="status" className="wb-hint">正在核对当前运行诊断…</p>}

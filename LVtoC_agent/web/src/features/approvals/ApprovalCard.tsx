@@ -5,7 +5,7 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { Check, X } from "lucide-react";
+import { Check, ShieldCheck, X } from "lucide-react";
 import { api } from "../../transport/client";
 import { errorMessage } from "../../transport/errors";
 import { Button } from "../../components/Button";
@@ -36,8 +36,9 @@ export function ApprovalCard({ approval }: ApprovalCardProps): JSX.Element {
       aria-label="待审批操作"
     >
       <header className="wb-approval-head">
+        <ShieldCheck size={18} aria-hidden />
+        <strong className="wb-approval-tool">{activityLabel(approval.tool_name)}</strong>
         <span className="wb-approval-kind">{approval.kind}</span>
-        <span className="wb-approval-tool">{activityLabel(approval.tool_name)}</span>
       </header>
       <dl className="wb-approval-summary">
         {Object.entries(approval.summary).map(([key, value]) => (
@@ -51,6 +52,7 @@ export function ApprovalCard({ approval }: ApprovalCardProps): JSX.Element {
         <footer className="wb-approval-actions">
           <Button
             variant="primary"
+            disabled={decision.isPending}
             busy={decision.isPending && decision.variables === "approved"}
             onClick={() => {
               decision.mutate("approved");
@@ -61,6 +63,7 @@ export function ApprovalCard({ approval }: ApprovalCardProps): JSX.Element {
           </Button>
           <Button
             variant="danger"
+            disabled={decision.isPending}
             busy={decision.isPending && decision.variables === "denied"}
             onClick={() => {
               decision.mutate("denied");

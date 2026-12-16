@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type JSX } from "react";
+import { HardDrive, SlidersHorizontal } from "lucide-react";
 import { Button } from "../../components/Button";
 import type { StoragePolicyDto } from "../../contracts/api";
 import { api } from "../../transport/client";
@@ -45,7 +46,7 @@ export function StorageSettings({ active, onGuard }: {
   };
   const totalBytes = Object.keys(labels).reduce((sum, key) => sum + (query.data?.groups[key]?.bytes ?? 0), 0);
   return <section aria-labelledby="settings-storage">
-    <section className="wb-settings-card"><div className="wb-connection-heading"><div><h2 id="settings-storage">受管文件占用</h2>
+    <section className="wb-settings-card"><div className="wb-connection-heading"><div><h2 id="settings-storage"><HardDrive size={17} aria-hidden />受管文件占用</h2>
       {query.data && <strong className="wb-storage-total">{size(totalBytes)}</strong>}</div>
       <Button disabled={busy} onClick={() => { void query.refetch(); }}>刷新占用</Button></div>
     <p className="wb-hint">解析、转换任务优先；缓存文件在任务空闲后回收。聊天记录、密钥、历史产物与已保留结果不会随缓存清理删除。</p>
@@ -55,13 +56,13 @@ export function StorageSettings({ active, onGuard }: {
       <span key={key} data-group={key} style={{ flexGrow: query.data.groups[key]?.bytes ?? 0 }} />)}</div>}
     {query.data && <dl className="wb-storage-facts">{Object.entries(labels).map(([key, label]) => {
       const group = query.data.groups[key as keyof typeof labels] ?? { bytes: 0, files: 0 };
-      return <div key={key}><dt>{label}</dt><dd>{size(group.bytes)} · {group.files} 个文件</dd></div>;
+      return <div key={key} data-group={key}><dt>{label}</dt><dd>{size(group.bytes)} · {group.files} 个文件</dd></div>;
     })}</dl>}
     {query.data?.cleanup_failed && <p role="status">部分文件暂时无法回收，后台会继续重试；可先关闭占用文件的程序。</p>}
     <Button disabled={busy || !query.data || draft !== null} onClick={() => { void clean(); }}>清理解析缓存</Button>
     </section>
     {policy && <form className="wb-settings-card" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <h3>缓存策略</h3><div className="wb-quota-grid">
+      <h3><SlidersHorizontal size={17} aria-hidden />缓存策略</h3><div className="wb-quota-grid">
       <label className="wb-settings-field">缓存容量上限（MiB）<input type="number" min="1" step="1" required disabled={busy}
         value={policy.cache_max_bytes / MIB} onChange={(event) => change("cache_max_bytes", Number(event.target.value) * MIB)} /></label>
       <label className="wb-settings-field">缓存文件数上限<input type="number" min="1" step="1" required disabled={busy}

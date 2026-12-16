@@ -1,51 +1,28 @@
-/* -- 审批 ---------------------------------------------------------------------------- */
-
 .wb-approval-card {
-  border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--status-warning);
-  border-radius: var(--radius-md);
+  --decision: var(--status-warning);
+  --tone: var(--surface-warning);
+  container: approval / inline-size;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
   background: var(--surface-panel);
-  padding: var(--space-3);
-}
-
-.wb-approval-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
-}
-
-.wb-approval-kind {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--status-warning);
-}
-
-.wb-approval-summary {
-  margin: 0 0 var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.wb-approval-row {
-  display: flex;
-  gap: var(--space-2);
-  font-size: 13px;
-}
-
-.wb-approval-row dt {
-  color: var(--text-secondary);
-  min-width: 96px;
-}
-
-.wb-approval-row dd {
-  margin: 0;
   overflow-wrap: anywhere;
+  margin-block: 8px;
 }
-
-.wb-approval-actions {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
+.wb-approval-card[data-state="approved"] { --decision: var(--status-success); --tone: var(--surface-success); }
+.wb-approval-card[data-state="denied"] { --decision: var(--status-error); --tone: var(--surface-error); }
+.wb-approval-head, .wb-approval-actions { display: flex; align-items: center; gap: 8px; padding: 12px; flex-wrap: wrap; }
+.wb-approval-head { background: var(--tone); color: var(--decision); border-radius: 12px 12px 0 0; }
+.wb-approval-kind { font: 12px var(--font-mono); margin-left: auto; }
+.wb-approval-summary { margin: 0; padding: 4px 12px; max-height: 42vh; overflow: auto; }
+.wb-approval-row { display: grid; gap: 6px; grid-template-columns: minmax(90px, 28%) minmax(0, 1fr); font-size: 13px; padding: 8px 0; }
+.wb-approval-row + .wb-approval-row { border-top: 1px solid var(--border-subtle); }
+.wb-approval-row dt { color: var(--text-secondary); }
+.wb-approval-row dd { margin: 0; white-space: pre-wrap; }
+.wb-approval-actions { border-top: 1px solid var(--border-subtle); }
+.wb-approval-card > [role="alert"] { margin: 12px; }
+@container approval (max-width: 380px) {
+  .wb-approval-row { grid-template-columns: minmax(0,1fr); }
+  .wb-approval-actions .wb-button { flex: 1; }
 }
+.wb-approval-panel[data-pending="false"] { order: 1; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.wb-approval-panel[data-pending="true"] .wb-panel-title { color: var(--status-warning); }

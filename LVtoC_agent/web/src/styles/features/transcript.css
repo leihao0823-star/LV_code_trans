@@ -19,11 +19,6 @@
   scrollbar-gutter: stable;
 }
 
-.wb-transcript-empty {
-  margin: auto;
-  color: var(--text-secondary);
-}
-
 .wb-message {
   max-width: 100%;
   min-width: 0;
@@ -220,3 +215,16 @@
   cursor: pointer;
   z-index: 5;
 }
+
+.wb-transcript { padding-block: var(--space-5); gap: calc(var(--wb-message-gap) + 6px); }
+.wb-transcript .wb-message-role { font-size: 13px; }
+.wb-transcript .wb-message-role > svg { width: 24px; height: 24px; padding: 4px; }
+.wb-message-role .wb-run-link { padding-inline: 8px; border-radius: 6px; }
+.wb-message-role .wb-run-link:hover { background: var(--surface-tinted); color: var(--action-primary); }
+.wb-message[data-role="assistant"] .wb-message-body { overflow-wrap: anywhere; }
+.wb-message-body .wb-markdown { line-height: 1.8; }
+.wb-markdown th { background: var(--surface-inset); }
+.wb-markdown a { text-underline-offset: 3px; }
+.wb-active-run .wb-completed-activity, .wb-reasoning { border-radius: var(--radius-md); background: var(--surface-inset); }
+.wb-transcript .wb-run-terminal[role="alert"], .wb-connection-notice { padding: 12px; border-radius: var(--radius-md); background: var(--surface-error); color: var(--status-error); }
+.wb-main .wb-new-content-pill { box-shadow: var(--shadow-popover); }

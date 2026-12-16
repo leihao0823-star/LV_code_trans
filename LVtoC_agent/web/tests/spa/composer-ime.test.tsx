@@ -16,6 +16,15 @@ import { initialProjection, useRunsStore } from "../../src/stores/runs";
 import { server } from "./msw";
 import { http, HttpResponse } from "msw";
 
+function mockCancellationSnapshot() {
+  return vi.spyOn(api, "getRun").mockResolvedValue({
+    request_id: "run-1", conversation_id: "conv-1", status: "canceling", phase: "",
+    idempotency_key: "synthetic", request_digest: "synthetic", config_summary: {},
+    last_sequence: 2, high_water: 2, created_at: "", updated_at: "", terminal_at: null,
+    projection: { ...initialProjection(), status: "canceling", cancel_requested: true, last_sequence: 2 },
+  });
+}
+
 const CONVERSATION: ConversationDetailDto = {
   id: "conv-1",
   title: "会话一",
@@ -183,11 +192,13 @@ describe("Composer IME/Enter 语义", () => {
 
   it("normal cancel never escalates automatically to force cancellation", async () => {
     const cancel = vi.spyOn(api, "cancelRun").mockResolvedValue({ status: "canceling" });
+    const get = mockCancellationSnapshot();
     const force = vi.spyOn(api, "forceCancel").mockResolvedValue({ accepted: true });
     const challenge = vi.spyOn(api, "forceChallenge");
     renderHarness({ busy: true, activeRequestId: "run-1" });
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("conv-1", "run-1"));
+    await waitFor(() => expect(get).toHaveBeenCalledWith("conv-1", "run-1"));
     expect(challenge).not.toHaveBeenCalled();
     expect(force).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "强制停止" })).toBeDisabled();
@@ -226,6 +237,7 @@ describe("Composer IME/Enter 语义", () => {
     const challenge = vi.spyOn(api, "forceChallenge");
     const force = vi.spyOn(api, "forceCancel");
     const cancel = vi.spyOn(api, "cancelRun").mockResolvedValue({ status: "canceling" });
+    const get = mockCancellationSnapshot();
     const data = await api.capabilities();
     const capability = vi.spyOn(api, "capabilities");
     if (state === "pending") capability.mockImplementation(() => new Promise(() => undefined));
@@ -238,6 +250,7 @@ describe("Composer IME/Enter 语义", () => {
     fireEvent.click(screen.getByRole("button", { name: "强制停止" }));
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("conv-1", "run-1"));
+    await waitFor(() => expect(get).toHaveBeenCalledWith("conv-1", "run-1"));
     expect(challenge).not.toHaveBeenCalled();
     expect(force).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

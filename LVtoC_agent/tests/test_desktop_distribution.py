@@ -54,12 +54,12 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const source = fs.readFileSync(process.argv[1], 'utf8');
-let selected, options, permission, preferences, backendArgs, userData;
+let selected, options, permission, preferences, backendArgs, userData, contents;
 const packaged = process.argv[3] === 'true';
 const memory = { setPermissionRequestHandler(callback) { permission = callback; } };
 const sessions = { fromPartition(name, values) { selected = name; options = values; return memory; } };
 Object.defineProperty(sessions, 'defaultSession', { get() { throw new Error('persistent default session used'); } });
-const app = new EventEmitter();
+const app = new EventEmitter(), ipcMain = new EventEmitter();
 Object.assign(app, { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
   getPath: () => process.argv[2], isPackaged: packaged,
   setPath(name, value) { assert.equal(name, 'userData'); userData = value; } });
@@ -68,12 +68,14 @@ child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {};
 child.stderr = { resume() {} }; child.stdin = { write() {} };
 class Window extends EventEmitter {
   constructor(values) { super(); preferences = values.webPreferences;
-    this.webContents = new EventEmitter(); this.webContents.setWindowOpenHandler = () => {}; }
+    this.webContents = contents = new EventEmitter();
+    contents.setWindowOpenHandler = () => {};
+    contents.mainFrame = { url: 'http://127.0.0.1:8312/' }; }
   loadURL() { return Promise.resolve(); }
 }
-const electron = { app, session: sessions, BrowserWindow: Window, Menu: { setApplicationMenu() {} }, dialog: {} };
+const electron = { app, ipcMain, session: sessions, BrowserWindow: Window, Menu: { setApplicationMenu() {} }, dialog: {} };
 const dependencies = { electron, 'node:child_process': { spawn: (_exe, args) => { backendArgs = args; return child; } },
-  'node:fs': { mkdirSync() {} }, 'node:path': path };
+  'node:crypto': require('node:crypto'), 'node:fs': fs, 'node:path': path };
 vm.runInNewContext(source, { require: (name) => dependencies[name],
   process: { env: { LV_AGENT_BACKEND_EXE: '/owned/python.exe',
     LV_AGENT_BACKEND_ARGS: '["-B","-m","lv_trans.saved_graph.saved_graph_app"]',
@@ -90,6 +92,31 @@ vm.runInNewContext(source, { require: (name) => dependencies[name],
   assert.equal(preferences.session, memory);
   assert.equal(preferences.sandbox, true);
   assert.equal(preferences.nodeIntegration, false);
+  assert.equal(preferences.preload, path.join('/owned/app', 'preload.cjs'));
+  const send = (operation, frame = contents.mainFrame, value) => {
+    const event = { sender: contents, senderFrame: frame };
+    let replies = 0, returned;
+    Object.defineProperty(event, 'returnValue', { set(value) {
+      assert.equal(replies++, 0, 'sendSync must reply only once');
+      returned = value;
+    } });
+    ipcMain.emit('lvagent:theme:' + operation, event, value);
+    assert.equal(replies, 1);
+    return returned;
+  };
+  assert.equal(send('read'), null);
+  assert.equal(send('write', contents.mainFrame, '/arbitrary/path'), false);
+  assert.equal(send('write', { url: contents.mainFrame.url }, 'light'), false);
+  assert.equal(send('write', contents.mainFrame, 'dark'), true);
+  assert.equal(fs.readFileSync(path.join(process.argv[2], 'workbench-theme'), 'utf8'), 'dark\n');
+  assert.equal(send('read'), 'dark');
+  contents.mainFrame.url = 'http://127.0.0.1:8313/';
+  assert.equal(send('read'), null);
+  assert.equal(send('write', contents.mainFrame, 'light'), false);
+  contents.mainFrame.url = 'http://127.0.0.1:8312/';
+  assert.equal(send('read'), 'dark');
+  assert.equal(send('write', contents.mainFrame, 'system'), true);
+  assert.equal(send('read'), 'system');
   let allowed = true; permission(null, 'clipboard-read', (value) => { allowed = value; });
   assert.equal(allowed, false);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
@@ -308,10 +335,11 @@ async function check(started, closing, title) {
     constructor() { super(); window = this; this.webContents = new EventEmitter(); this.webContents.setWindowOpenHandler = () => {}; }
     loadURL() { return Promise.resolve(); } isDestroyed() { return false; } destroy() {}
   }
-  const dependencies = { electron: { app, BrowserWindow: Window, Menu: { setApplicationMenu() {} },
+  const dependencies = { electron: { app, ipcMain: new EventEmitter(), BrowserWindow: Window, Menu: { setApplicationMenu() {} },
     session: { fromPartition() { return { setPermissionRequestHandler() {} }; } },
     dialog: { showErrorBox(title, message) { errors.push([title, message]); } } },
-    'node:child_process': { spawn: () => child }, 'node:fs': { mkdirSync() {} }, 'node:path': path };
+    'node:child_process': { spawn: () => child }, 'node:crypto': require('node:crypto'),
+    'node:fs': { mkdirSync() {} }, 'node:path': path };
   vm.runInNewContext(source, { require: (name) => dependencies[name], process: { env: {}, resourcesPath: '/resources' },
     __dirname: '/app', URL });
   await Promise.resolve();

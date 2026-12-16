@@ -418,3 +418,38 @@ def test_skill_tool_order_is_independent_of_schema_presentation_order():
         'inspect_vi', 'convert_vi', 'inspect_vi_folder', 'read_vi_section',
         'convert_vi_folder', 'inspect_vi_batch', 'convert_vi_batch',
     ]
+
+def test_history_budget_is_independent_of_large_windows_and_keeps_tool_pairs():
+    config = EffectiveRunConfig(agent_fields={"context_budget_chars": 96000})
+    source = []
+    for i in range(50):
+        source.extend([{"role": "user", "content": "问题" + str(i)},
+                       {"role": "assistant", "reasoning_content": "过往推理" * 500,
+                        "tool_calls": [{"id": str(i)}], "content": ""},
+                       {"role": "tool", "tool_call_id": str(i), "content": "此前返回" * 300},
+                       {"role": "system", "kind": "tool_memory", "memory_key": str(i), "content": "工具" * 450}])
+    active = [{"role": "user", "content": "本轮", "_current_task": True},
+              {"role": "assistant", "reasoning_content": "当前推理", "tool_calls": [{"id": "latest"}]},
+              {"role": "tool", "tool_call_id": "latest", "content": "待核验" * 4000, "coverage_note_pending": True}]
+    engine = ContextEngine()
+    compiled = PromptCompiler().compile(config)
+    base = engine.prepare(active, [], compiled, config, model_input_cap_chars=96000)
+    result = engine.prepare(source + active, [], compiled, config, model_input_cap_chars=96000)
+    assert 0 < result.estimated_chars - base.estimated_chars < 12200
+    assert "older_tool_memory" in result.omissions and "older_complete_turns" in result.omissions
+    assert result.messages[-2:] == active[-2:]
+    assert "过往推理" not in str(result.messages) and source[1]["reasoning_content"]
+    ids = [m["tool_calls"][0]["id"] for m in result.messages if m.get("tool_calls")]
+    assert ids == [m["tool_call_id"] for m in result.messages if m.get("role") == "tool"]
+    assert ids[-2:] == ["49", "latest"]
+
+def test_long_previous_turn_does_not_expose_an_older_unrelated_answer():
+    config = EffectiveRunConfig()
+    source = [{"role": "user", "content": "更早的目标"},
+              {"role": "assistant", "content": "无关答案"},
+              {"role": "user", "content": "新目标"},
+              {"role": "assistant", "content": "长材料" * 5000},
+              {"role": "user", "content": "这个结果如何计算？"}]
+    result = ContextEngine().prepare(source, [], PromptCompiler().compile(config), config)
+    assert [m for m in result.messages if m["role"] != "system"] == [source[-1]]
+    assert "older_complete_turns" in result.omissions

@@ -216,10 +216,10 @@
 
 .wb-sidebar-head { min-height: 42px; padding: 8px 14px 4px; gap: 3px; }
 .wb-brand { display: flex; align-items: center; flex: 1; gap: 10px; font-size: 19px; font-weight: 700; line-height: 1.2; }
-.wb-brand > svg, .wb-empty-symbol { width: 36px; height: 36px; padding: 6px; border-radius: 9px; background: #173f32; color: #d7f7ba; }
+.wb-brand > svg { width: 36px; height: 36px; padding: 6px; border-radius: 9px; background: var(--action-primary); color: var(--action-primary-text); }
 .wb-brand small { display: block; margin-top: 2px; color: var(--text-secondary); font: 10px var(--font-mono); letter-spacing: .12em; }
-.wb-sidebar .wb-sidebar-head { padding: 22px 12px 18px; }
-.wb-new-chat.wb-button, .wb-search-trigger { margin: 0 12px 6px; justify-content: flex-start; min-height: 36px; padding-inline: 12px; flex: none; }
+.wb-sidebar .wb-sidebar-head { padding: 19px 15px; }
+.wb-new-chat.wb-button, .wb-search-trigger { margin: 0 12px 6px; justify-content: flex-start; min-height: 40px; padding-inline: 14px; flex: none; }
 .wb-search-trigger { display: flex; align-items: center; gap: 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; }
 .wb-search-trigger:hover { background: var(--surface-hover); }
 .wb-sidebar-heading-action, .wb-sidebar-section-head > button:first-child, .wb-sidebar-section-head > button:last-child {
@@ -228,7 +228,7 @@
   color: var(--text-secondary); cursor: pointer;
 }
 .wb-sidebar-heading-action { width: 26px; height: 26px; }
-.wb-sidebar-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 10px 5px; font-size: 11px; color: var(--text-secondary); }
+.wb-sidebar-section-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 10px 5px; font-size: 12px; color: var(--text-secondary); }
 .wb-sidebar-section-head > button:first-child { padding: 3px 0; }
 .wb-sidebar-section-head > button:last-child:not(:first-child) { width: 26px; min-height: 26px; padding: 0; }
 .wb-sidebar-section-head .wb-sidebar-new.wb-button { flex: none; width: 26px; min-height: 26px; padding: 0; border: 0; background: transparent; }
@@ -244,11 +244,11 @@
 .wb-sidebar-project-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-sidebar-project .wb-sidebar-item { margin-left: 19px; }
 .wb-sidebar-item { min-height: 32px; border: 0; }
-.wb-sidebar-item[data-selected="true"] { border: 0; background: var(--surface-selected); color: var(--text-primary); }
-.wb-sidebar-select { min-height: 31px; font-size: 12px; }
+.wb-sidebar-item[data-selected="true"] { border: 0; background: var(--surface-selected); color: var(--action-primary); }
+.wb-sidebar-select { min-height: var(--control-height); font-size: 13px; }
 .wb-sidebar-select .wb-sidebar-conversation-icon { width: 13px; height: 13px; }
 .wb-sidebar .wb-settings-link.wb-button { border: 0; background: transparent; }
-.wb-sidebar-footer { margin: 0 10px; width: auto; padding: 8px 0 0; }
+.wb-sidebar-footer { margin: auto 10px 0; width: auto; padding: 8px 0 0; }
 .wb-project-dialog { border-radius: 18px; }
 .wb-project-dialog .wb-dialog-header { padding: 19px 20px 12px; border-bottom: 0; }
 .wb-project-dialog .wb-dialog-title { font-size: 18px; }
@@ -276,3 +276,16 @@
 .wb-rename-dialog .wb-dialog-footer { flex-wrap: wrap; padding: 12px 20px; }
 .wb-rename-dialog [role="alert"] { margin: 10px 0 0; overflow-wrap: anywhere; }
 .wb-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.wb-sidebar .wb-new-chat { border-radius: 10px; gap: 10px; }
+.wb-sidebar .wb-search-trigger { font-size: 13px; gap: 10px; }
+.wb-search-trigger svg:last-child { margin-left: auto; }
+.wb-search-trigger[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.wb-sidebar-section-head { font-weight: 600; }
+.wb-sidebar-list .wb-hint { padding: 6px 8px; line-height: 1.7; }
+.wb-sidebar-project .wb-sidebar-item { margin-inline-start: 14px; }
+.wb-sidebar-project { min-width: 0; }
+.wb-sidebar .wb-sidebar-footer { margin-top: auto; padding-block: 10px; }
+.wb-sidebar .wb-settings-link.wb-button:is(:hover, [aria-current="page"]) { background: var(--surface-selected); color: var(--action-primary); }
+.wb-project-folder { border-style: dashed; background: var(--surface-inset); padding: 12px; }
+.wb-project-form-actions { flex-wrap: wrap; }

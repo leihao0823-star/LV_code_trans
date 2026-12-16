@@ -1,5 +1,6 @@
 """Managed runtime files: real isolated disk/catalog, no COM/model/profile IO."""
 
+import ast
 from dataclasses import replace
 from pathlib import Path
 import threading
@@ -58,6 +59,55 @@ def test_shared_output_port_budgets_workers_binary_and_atomic_guards(tmp_path):
         assert target.read_text(encoding="utf-8") == "worker"
         legacy = tmp_path / "legacy.txt"
         assert write_output_text(legacy, "legacy", encoding="utf-8") == 6
+    finally:
+        service.close()
+
+
+def test_worker_writes_account_for_each_file_and_reject_late_commits(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+
+    from lv_trans.common.atomic import atomic_write_text
+    from lv_trans.common.output import write_output_bytes
+
+    service = storage(tmp_path, workspace_max_bytes=8192)
+    try:
+        unit = service.begin("workers")
+        before = service.snapshot()["groups"]["active"]
+
+        def publish(index):
+            target = unit.path / str(index)
+            data = bytes([index]) * 64
+            assert write_output_bytes(target, data) == len(data)
+            assert target.read_bytes() == data
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(publish, range(32)))
+        after = service.snapshot()["groups"]["active"]
+        assert after["files"] == before["files"] + 32
+        assert after["bytes"] == before["bytes"] + 32 * 64
+        target = unit.path / "1"
+        original = target.read_bytes()
+        entered = []
+
+        @contextmanager
+        def guard():
+            entered.append(True)
+            assert target.read_bytes() == original
+            assert any(p.read_bytes() == b"new" for p in unit.path.glob("*.tmp"))
+            yield
+            assert target.read_bytes() == b"new"
+
+        with pytest.raises(WorkbenchError) as blocked:
+            atomic_write_text(target, "x" * 8192, commit_guard=guard)
+        assert blocked.value.code == WorkbenchErrorCode.storage_quota
+        assert not entered
+        atomic_write_text(target, "new", commit_guard=guard)
+        assert entered == [True]
+        service.finish(unit.unit_id)
+        with pytest.raises(OSError):
+            write_output_bytes(target, b"late")
+        assert target.read_bytes() == b"new"
     finally:
         service.close()
 
@@ -508,24 +558,68 @@ def test_existing_runtime_moves_with_its_catalog_and_old_references(tmp_path, mo
         lock.release()
 
 
+def _direct_write(node: ast.Call) -> bool:
+    if isinstance(node.func, ast.Name) and node.func.id == "open":
+        position = 1
+    elif isinstance(node.func, ast.Attribute):
+        if node.func.attr in ("write_text", "write_bytes"):
+            return True
+        if node.func.attr != "open":
+            return False
+        position = 0
+        if isinstance(node.func.value, ast.Name) and node.func.value.id in ("io", "builtins", "Path"):
+            position = 1
+    else:
+        return False
+    mode = next((item.value for item in node.keywords if item.arg == "mode"), None)
+    if len(node.args) > position:
+        mode = node.args[position]
+    return (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+            and any(flag in mode.value for flag in "wax+"))
+
+
+@pytest.mark.parametrize("source,expected", [
+    ('open(path, "ab")', True), ('path.open("wb")', True),
+    ('path.open(mode="r+b")', True), ('io.open(path, "x")', True),
+    ('Path.open(path, "w")', True), ('path.write_bytes(data)', True),
+    ('path.open("rb")', False), ('open(path)', False),
+])
+def test_output_lint_modes(source, expected):
+    assert _direct_write(ast.parse(source, mode="eval").body) is expected
+
+
 def test_producer_modules_do_not_bypass_the_shared_output_port():
-    import ast
     root = Path(__file__).resolve().parents[1] / "lv_trans"
+    # Separate publication stores own their locks, projections and exports.
+    owned = {
+        ("delivery/bundle_store.py", "create", "xb+"),
+        ("delivery/runtime_store.py", "create", "xb+"),
+        ("delivery/runtime_store.py", "open_owned", "rb+"),
+        ("delivery/runtime_store.py", "create_projection", "xb"),
+        ("delivery/publication.py", "export_bundle", "xb"),
+        ("delivery/publication.py", "safe_report_file", "x"),
+    }
     bypasses = []
     for path in root.rglob("*.py"):
-        if any(part in path.relative_to(root).parts for part in ("workbench", "llm", "desktop", "common")):
+        relative = path.relative_to(root)
+        if any(part in relative.parts for part in ("workbench", "llm", "desktop", "common")):
             continue
         if path.name in ("desktop_client.py", "desktop_tools.py", "desktop_secrets.py"):
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not _direct_write(node):
                 continue
-            if isinstance(node.func, ast.Attribute) and node.func.attr in ("write_text", "write_bytes"):
-                bypasses.append((str(path.relative_to(root)), node.lineno))
-            if isinstance(node.func, ast.Name) and node.func.id == "open":
-                mode = node.args[1] if len(node.args) > 1 else next((item.value for item in node.keywords if item.arg == "mode"), None)
-                if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(flag in mode.value for flag in "wax+"):
-                    bypasses.append((str(path.relative_to(root)), node.lineno))
+            if (isinstance(node.func, ast.Attribute) and node.func.attr == "open"
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "path"
+                    and node.args and isinstance(node.args[0], ast.Constant)):
+                owner = next((fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                              and fn.lineno <= node.lineno <= fn.end_lineno), None)
+                key = (relative.as_posix(), owner, node.args[0].value)
+                if key in owned:
+                    owned.remove(key)
+                    continue
+            bypasses.append((str(relative), node.lineno))
     assert not bypasses, "Generated files must use common.output/atomic: {}".format(bypasses)
 
 

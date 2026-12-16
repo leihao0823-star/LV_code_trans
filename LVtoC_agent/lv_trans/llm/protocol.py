@@ -32,6 +32,10 @@ class ProviderRequestError(RuntimeError):
         super().__init__(message or "模型服务返回 HTTP {}：{}".format(status_code, self.detail))
 
 
+class ProviderContextError(ProviderRequestError):
+    """The endpoint explicitly refused the prompt before returning a stream."""
+
+
 def _native_tools_unsupported(error: BaseException, tools: Any) -> bool:
     if not tools or not isinstance(error, ProviderRequestError):
         return False

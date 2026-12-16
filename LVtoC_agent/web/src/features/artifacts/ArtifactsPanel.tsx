@@ -55,8 +55,7 @@ export function ArtifactsPanel({ conversationId, requestId, artifactIds }: Artif
     return code;
   };
   return <section className="wb-panel" aria-label="工件">
-    <h3 className="wb-panel-title">工件</h3>
-    {conversationId !== null && requestId !== null && <RunDiagnosticsPanel conversationId={conversationId} requestId={requestId} />}
+    <h3 className="wb-panel-title">工件<span aria-hidden>{items.length}</span></h3>
     {artifacts.isPending && requestId && <p role="status" className="wb-hint">加载工件…</p>}
     {artifacts.isError && <p role="alert">工件读取失败：{errorMessage(artifacts.error)} <Button onClick={() => { void artifacts.refetch(); }}>重试</Button></p>}
     {!artifacts.isPending && !artifacts.isError && items.length === 0 && <p className="wb-hint">本轮还没有登记工件。</p>}
@@ -88,5 +87,6 @@ export function ArtifactsPanel({ conversationId, requestId, artifactIds }: Artif
     {preview.isError && <p className="wb-error-text" role="alert">预览失败：{errorMessage(preview.error)}</p>}
     {reveal.isError && <p className="wb-error-text" role="alert">打开目录失败：{errorMessage(reveal.error)}</p>}
     {retain.isError && <p className="wb-error-text" role="alert">保留结果失败：{errorMessage(retain.error)}</p>}
+    {conversationId !== null && requestId !== null && <RunDiagnosticsPanel conversationId={conversationId} requestId={requestId} />}
   </section>;
 }

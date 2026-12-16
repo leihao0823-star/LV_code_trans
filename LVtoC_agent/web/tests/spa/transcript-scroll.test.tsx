@@ -7,6 +7,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
+import { ApprovalCard } from "../../src/features/approvals/ApprovalCard";
+import { ReplyBody } from "../../src/features/transcript/ReplyBody";
 import { Transcript } from "../../src/features/transcript/Transcript";
 import { useRunsStore } from "../../src/stores/runs";
 import { useUiStore } from "../../src/stores/ui";
@@ -160,4 +162,52 @@ describe("Transcript 滚动与“有新内容”", () => {
     await screen.findByText("第一段");
     expect(container.querySelector(".wb-active-run")).not.toBeNull();
   });
+});
+
+describe("长回复阅读", () => {
+  it("超多短行也限制首尾预览", () => {
+    const { container } = render(<ReplyBody text={Array.from({ length: 120 }, (_, i) => "行" + i).join("\n")} />);
+    expect(container).toHaveTextContent("行119");
+    expect(container).not.toHaveTextContent("行66");
+    expect(screen.getByRole("button", { name: /展开完整回复/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("首尾预览不解析截断的 Markdown，展开后显示中段和最新结尾", () => {
+    const text = "开始" + "开头".repeat(700) + "\n\n**关键分支**\n\n" + "结尾".repeat(1300);
+    const { rerender, container } = render(<ReplyBody text={text} streaming />);
+    expect(container.querySelector(".wb-markdown")).toBeNull();
+    expect(screen.queryByText("关键分支")).toBeNull();
+    expect(screen.getByText(/开始/)).toBeInTheDocument();
+    rerender(<ReplyBody text={text + "最新结论"} />);
+    expect(screen.getByText(/最新结论/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /展开完整回复/ }));
+    expect(screen.getByText("关键分支").tagName).toBe("STRONG");
+    fireEvent.click(screen.getByRole("button", { name: /收起长回复/ }));
+    expect(screen.queryByText("关键分支")).toBeNull();
+  });
+});
+
+it("审批提交期间同时禁用两个决定，避免在等待响应时误点相反操作", async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  server.use(http.post(API + "/approvals/approval-test/decision", async () => {
+    await waiting;
+    return HttpResponse.json({}, { status: 409 });
+  }));
+  render(<QueryClientProvider client={makeClient()}><ApprovalCard approval={{
+    approval_id: "approval-test", conversation_id: "conv-1", request_id: "run-1",
+    tool_name: "inspect_vi", kind: "read", summary: { target: "sample.vi" },
+    state: "pending", created_at: "2026-12-12",
+  }} /></QueryClientProvider>);
+  const approve = screen.getByRole("button", { name: "允许" });
+  const deny = screen.getByRole("button", { name: "拒绝" });
+  fireEvent.click(approve);
+  try {
+    await waitFor(() => expect(approve).toBeDisabled());
+    expect(deny).toBeDisabled();
+  } finally {
+    release();
+  }
+  expect(await screen.findByRole("alert")).toHaveTextContent("决策提交失败");
+  expect(deny).toBeEnabled();
 });

@@ -13,10 +13,11 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
 
 from lv_trans.common.logger import log_event
 from lv_trans.llm.contracts import EffortLevel, ProviderType, TokenUsage, resolve_model_descriptor
+from lv_trans.llm.defaults import is_loopback_model_url
 from lv_trans.llm.providers import get_provider_adapter
 from lv_trans.llm.message_context import (_MAX_TOOL_ARGUMENT_CHARS, _trim_middle,
     _output_truncated_notice, compact_messages)
-from lv_trans.llm.protocol import (_RequestCanceled, MissingModelCredential, ProviderRequestError,
+from lv_trans.llm.protocol import (_RequestCanceled, MissingModelCredential, ProviderContextError, ProviderRequestError,
     normalize_chat_endpoint, normalize_anthropic_endpoint, _anthropic_messages,
     _anthropic_tool_schemas, assistant_message_from_payload, AssistantTurn)
 from lv_trans.llm.gateway import ModelEvent
@@ -216,18 +217,18 @@ class ChatWireProfile:
         return payload
 
     def _request(self, payload: Dict[str, object], accept: str) -> urllib.request.Request:
-        if not self.settings.api_key:
+        key = self.settings.api_key
+        if not key and not is_loopback_model_url(self.settings.base_url):
             raise MissingModelCredential("请先在模型设置中填写 API Key")
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": accept,
-            "Authorization": "Bearer " + self.settings.api_key,
-        }
+        headers = {"Content-Type": "application/json", "Accept": accept}
+        if key:
+            headers["Authorization"] = "Bearer " + key
         endpoint = normalize_chat_endpoint(self.settings.base_url)
         if self._uses_anthropic():
             endpoint = normalize_anthropic_endpoint(self.settings.base_url)
             headers["anthropic-version"] = "2023-06-01"
-            headers['x-api-key'] = self.settings.api_key
+            if key:
+                headers["x-api-key"] = key
         return urllib.request.Request(
             endpoint,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -235,7 +236,7 @@ class ChatWireProfile:
             method="POST",
         )
 
-    def _provider_error(self, exc: urllib.error.HTTPError) -> ProviderRequestError:
+    def _provider_error(self, exc: urllib.error.HTTPError, *, opening=False) -> ProviderRequestError:
         detail = exc.read(4096).decode("utf-8", errors="replace")[:800]
         message = "模型服务返回 HTTP {}：{}".format(exc.code, detail)
         # 404 通常是端点路径错误：转发/代理服务多遵循 /v1/chat/completions 约定，
@@ -250,6 +251,11 @@ class ChatWireProfile:
                 message += hint
             else:
                 message += "；请确认服务地址与路径是否正确"
+        if opening and exc.code in (400, 413, 422) and any(marker in detail.lower() for marker in (
+                "context_length_exceeded", "maximum context length", "context window exceeded",
+                "model_context_window_exceeded", "prompt is too long", "input is too long",
+                "too many input tokens", "上下文长度超", "超过最大上下文")):
+            return ProviderContextError(exc.code, detail, message=message)
         return ProviderRequestError(exc.code, detail, message=message)
 
     def _capture_usage(self, chunk, adapter):
@@ -317,9 +323,11 @@ class ChatWireProfile:
             int(output_char_limit or self.settings.max_output_chars),
         )
         truncated = False
+        opening = True
         try:
             with self.gateway.session.response_context(
                     self._open_response_with_retry(request, stop_event), self._turn.token) as response:
+                opening = False
                 if stop_event.is_set():
                     response.close()
                     raise _RequestCanceled('Model request cancelled')
@@ -425,7 +433,7 @@ class ChatWireProfile:
                     if truncated:
                         break
         except urllib.error.HTTPError as exc:
-            raise self._provider_error(exc) from exc
+            raise self._provider_error(exc, opening=opening) from exc
         except (_RequestCanceled,):
             raise
         except BaseException as exc:  # noqa: BLE001 — 网络层异常类型多样

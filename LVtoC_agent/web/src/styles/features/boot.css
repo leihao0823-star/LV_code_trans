@@ -1,31 +1,25 @@
-/* -- 启动/锁定/致命错误 ------------------------------------------------------ */
-
-.wb-boot,
-.wb-locked,
-.wb-fatal {
+.wb-boot, .wb-locked {
   height: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
+  flex-direction: column;
+  overflow: auto;
+  padding: 24px;
+  background: radial-gradient(ellipse at top, var(--surface-selected), var(--surface-app) 70%);
 }
-
-.wb-boot {
-  color: var(--text-secondary);
-}
-
-.wb-locked-card,
-.wb-fatal {
-  max-width: 420px;
+.wb-boot { justify-content: center; gap: 16px; color: var(--text-secondary); }
+.wb-locked-card, .wb-fatal {
+  margin: auto;
+  width: min(100%, 440px);
   background: var(--surface-panel);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: var(--space-5);
-  text-align: center;
+  border-radius: 20px;
+  padding: clamp(20px, 5vw, 36px);
+  box-shadow: var(--shadow-popover);
+  line-height: 1.75;
 }
-
-.wb-locked-card h1,
-.wb-fatal h1 {
-  font-size: 16px;
-  margin: 0 0 var(--space-3);
-}
+.wb-locked h1 { font-size: 21px; margin: 16px 0 8px; }
+.wb-locked p { margin: 0 0 14px; }
+.wb-locked .wb-hint { margin-bottom: 0; font-size: 13px; }
+.wb-locked svg, .wb-boot svg { box-sizing: content-box; padding: 12px; border-radius: 14px; color: var(--action-primary); background: var(--surface-tinted); }
+.wb-fatal svg { color: var(--status-error); background: var(--surface-error); }

@@ -15,14 +15,20 @@ from ..application.context import BudgetExceeded
 from ..graph.dependency import dependency_layers
 from .context import ContextBudgetExceeded, ContextEngine, encoded_text_chars, evidence_windows
 from .contracts import TerminationReason, TurnTermination
-from .intent import analysis_request_text, extract_vi_paths, frame_analysis_request, interface_request
+from .intent import analysis_request_text, extract_vi_paths, frame_analysis_request, interface_request, logic_overview_request
+from .logic_overview import LogicOverview
 from .report_pages import (
     CALL_COUNTS, CALL_FIXED, EXACT_CONSTANTS, EXTERNAL_PIN, EXTERNAL_TYPE, FIELD_ROW, FRAME_DATAFLOW_GUIDE, INTERFACE_ROW, OUTPUT_WIRES,
-    analysis_logic, exact_constant_ratios, interface_rows,
+    LOGIC_ANSWER_GUIDE, analysis_logic, exact_constant_ratios, interface_rows,
 )
 from .subtask_contracts import SubVIAnalysisJob
 from .selector_table import SelectorTable, selector_table
 from .semantic_answer import read_group_reply, statement_contract
+
+
+# Preserve exhaustive checks for short views that fit a normal tool preview.
+_OVERVIEW_THRESHOLD_CHARS = 12000
+_OVERVIEW_MATERIAL_CHARS = 38000
 
 
 @dataclass
@@ -53,7 +59,7 @@ def needs_joint_analysis(runtime, jobs, question=""):
         return False
     if not any("saved-graph-ir-json" in job.pseudo_code[:512] for job in jobs):
         return False
-    if interface_request(question):
+    if interface_request(question) or logic_overview_request(question) in ("brief", "sentence"):
         return True
     # Small isolated jobs normally need synthesis and polish. Long reports also
     # need notes; all share their caller's transport accounts and final response.
@@ -96,7 +102,7 @@ def _selection_differences(source):
     return "\n".join(evidence)
 
 
-def _body_excerpt(source, allowance, terms, *, include_ratios=False):
+def _body_excerpt(source, allowance, terms, *, include_ratios=False, require_returns=False):
     """Select exact statements from the generated VI body, together with wired operands."""
     try:
         body = next(node for node in ast.parse(source).body
@@ -182,6 +188,19 @@ def _body_excerpt(source, allowance, terms, *, include_ratios=False):
         if len(writers) == 1:
             consumers[writers[0]].extend(uses[name])
     ranked = sorted(priorities, key=priorities.get, reverse=True)
+    if require_returns:
+        returns = [n for n in ast.walk(body) if isinstance(n, ast.Return)]
+        for node in returns:
+            if node.lineno not in controls:
+                return ""
+            take(node.lineno)
+        if not returns or any(node.lineno not in selected for node in returns):
+            return ""
+        for node in returns:
+            for name in operands[node.lineno]:
+                for writer in definitions.get(name, ()):
+                    if writer < node.lineno:
+                        take(writer)
     # Distinct packing sites can live in different branches or loops. Include
     # the sites before spending the rest of the window following one chain.
     checked_operands = set()
@@ -266,12 +285,16 @@ def _interface_excerpt(rows, terms, allowance):
     return "".join(selected[i] for i in sorted(selected))
 
 
+def _writer_pins(declarations):
+    return all(any(row.startswith(INTERFACE_ROW + side + " 连接板槽 ") and " = Array[1D]<NumInt32>" in row
+                   for row in declarations) for side in ("输入", "输出"))
+
+
 def _frame_program(source, *, writer=True):
     """A frame's executed statements and port declarations, without generated wrappers."""
     rows = interface_rows(source)
     declarations = [row for row in rows if row.startswith(INTERFACE_ROW)]
-    if writer and not all(any((INTERFACE_ROW + side + " 连接板槽 ") in row and
-                              " = Array[1D]<NumInt32>" in row for row in declarations) for side in ("输入", "输出")):
+    if writer and not _writer_pins(declarations):
         return ""
     try:
         body = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
@@ -325,7 +348,8 @@ def _frame_capacity_note(program):
             if isinstance(shape, ast.List) and len(shape.elts) == 1 and isinstance(shape.elts[0], ast.Name):
                 path = dimensions.get(shape.elts[0].id)
                 if path:
-                    notes.append("数组 {} 的初始化长度取自 {}。".format(name, path))
+                    label = "" if re.fullmatch(r"value_\d+", name) else " {} ".format(name)
+                    notes.append("数组{}的初始化长度取自 {}。".format(label, path))
         dimensions.pop(name, None)
         if name in inputs and not (isinstance(expr, ast.IfExp) and isinstance(expr.test, ast.Compare)
                 and isinstance(expr.test.left, ast.Name) and expr.test.left.id == name
@@ -747,9 +771,15 @@ def _fit_materials(jobs, views, terms, capacity, header_margin=90, display_paths
     main = [i for i in candidates if jobs[i].depth == 0]
     whole = set(main) if len(main) == 1 and sizes[main[0]] <= available // 2 else set()
     available -= sum(sizes[i] for i in whole)
-    total_weight = sum(weights[i] for i in candidates if i not in whole)
-    for i in sorted((n for n in candidates if n not in whole), key=lambda n: sizes[n] / weights[n]):
-        limit = min(sizes[i], available * weights[i] // total_weight)
+    pending = [i for i in candidates if i not in whole]
+    # Honor the statement space used to admit each source. A named VI can
+    # otherwise displace the branch producing one of its sibling's outputs.
+    floor = min(160, available // max(1, len(pending)))
+    minimum = {i: min(floor, sizes[i]) for i in pending}
+    available -= sum(minimum.values())
+    total_weight = sum(weights[i] for i in pending)
+    for i in sorted(pending, key=lambda n: (sizes[n] - minimum[n]) / weights[n]):
+        limit = min(sizes[i], minimum[i] + available * weights[i] // total_weight)
         if sizes[i] > limit:
             label, source = materials[i]
             excerpt = ""
@@ -760,14 +790,20 @@ def _fit_materials(jobs, views, terms, capacity, header_margin=90, display_paths
                 interface_room = limit // 2 if "接口" in terms else 0
                 pins = _interface_excerpt(rows, terms, interface_room)
                 logic_room = limit - encoded_text_chars(pins)
-                excerpt = pins + (_body_excerpt(source, logic_room, terms, include_ratios=True)
-                                  or _excerpt(source, logic_room, terms))
+                function = ""
+                if "节选" not in label and not jobs[i].parse_degraded and "接口" not in terms:
+                    function, _ = _dependency_function(source)
+                if function and encoded_text_chars(function) <= logic_room:
+                    excerpt = function
+                else:
+                    excerpt = pins + (_body_excerpt(source, logic_room, terms, include_ratios=True)
+                                      or _excerpt(source, logic_room, terms))
             if limit and not excerpt:
                 excerpt = _excerpt(source, limit, terms)
             materials[i] = (label + "节选（原文行号）", excerpt)
             limit = encoded_text_chars(excerpt)
             excerpts.add(i)
-        available -= limit
+        available += minimum[i] - limit
         total_weight -= weights[i]
     return materials, excerpts
 
@@ -832,12 +868,11 @@ def _stream_frame_sections(runtime, plan, jobs, views, frames, dispatch, terms, 
             return
         names = "、".join(jobs[i].vi_name for i in group)
         instruction = ("现在回答用户问题。本次答复逐组连续展示，你负责 " + names +
-                       "。每个指定帧都写一节，区分接口声明与实际接线，逐项核对输入字段、转换、两侧分支、"
-                       "循环次数与写入顺序。按声明列出连接板输出槽位；只在确有面板端子和 JSON 写入时说明面板 JSON。"
-                       "先看本帧及其调用的实际函数体，"
-                       "其他材料只用于解释这些帧。区分已读和推断。\n" + FRAME_DATAFLOW_GUIDE + "\n")
+                       "。每帧一节，以该帧读入和写出的数据为主线。把分支两侧、循环次数和写入顺序放在对应操作旁。"
+                       "按声明标明输出槽位，有面板 JSON 写入时交代取样点。只解释本组负责的帧。\n"
+                       + LOGIC_ANSWER_GUIDE + FRAME_DATAFLOW_GUIDE + "\n")
         if k == 0:
-            instruction += "先依据主 VI 的调用实参给出整体帧顺序和顶层接口。\n"
+            instruction += "开头用一行说明主 VI 从顶层输入经哪些帧形成最终输出，顺序以实际接线为准。\n"
         for i in group:
             notes = _frame_return_notes(frames[i])
             if notes:
@@ -866,7 +901,7 @@ def _stream_frame_sections(runtime, plan, jobs, views, frames, dispatch, terms, 
 
         feeders = []
         wirings = []
-        for call_inputs in caller_inputs:
+        for root, call_inputs in zip(roots, caller_inputs):
             statements = {}
             for i in group:
                 wiring, providers = call_inputs.get("call_" + entry[i], ({}, ()))
@@ -874,7 +909,7 @@ def _stream_frame_sections(runtime, plan, jobs, views, frames, dispatch, terms, 
                 feeders.extend(symbols[p] for p in sorted(providers) if p in symbols)
             wiring = "\n".join("L{} {}".format(n, statements[n]) for n in sorted(statements))
             if wiring:
-                wirings.append("\n" + wiring)
+                wirings.append((root, "\n[{} 的帧输入来源]\n{}\n".format(brief_paths[root], wiring)))
         def descendants(origins):
             dependencies = []
             frontier = deque(dict.fromkeys(origins))
@@ -929,6 +964,18 @@ def _stream_frame_sections(runtime, plan, jobs, views, frames, dispatch, terms, 
             core_views[i] = (label, core)
             header_cost += encoded_text_chars(jobs[i].vi_path + label + plan.statuses.get(jobs[i].vi_path, "")) + 32
         core_cost = header_cost + sum(encoded_text_chars(core_views[i][1]) for i in group)
+        # Keep a complete caller-side input trace ahead of optional field detail.
+        # Protect a frame body that fits and keep oversized traces out of the window.
+        wiring_room = remaining // 3
+        if core_cost <= remaining:
+            wiring_room = min(wiring_room, remaining - core_cost)
+        for root, wiring in wirings:
+            cost = encoded_text_chars(wiring)
+            if cost <= wiring_room:
+                body += wiring
+                wiring_room -= cost
+                remaining -= cost
+                seen.add(root)
         background_budget = min(brief_cost, remaining // 2)
         if core_cost <= remaining:
             background_budget = min(background_budget, remaining - core_cost)
@@ -937,11 +984,6 @@ def _stream_frame_sections(runtime, plan, jobs, views, frames, dispatch, terms, 
         # Preserve the executed statements and connector declarations before
         # filling this frame's allocation with nested field declarations.
         append(group, sources if expanded_cost <= remaining else core_views, remaining)
-        for wiring in wirings:
-            cost = encoded_text_chars(wiring)
-            if cost <= remaining // 3:
-                body += wiring
-                remaining -= cost
         due = [i for i in due if i not in seen]
         # Charge IDs and a usable excerpt for this group's outstanding sources
         # before expanding auxiliary functions that may appear again later.
@@ -1040,6 +1082,30 @@ def _stream_interfaces(runtime, plan, targets, read, stop_event, side="", full_c
             verified, len(targets)))
         if not targets:
             yield "\n未找到所请求的接口材料。"
+
+
+def _save_tree_logic(runtime, plan, jobs, views, stop_event):
+    """Preserve verified whole views when the model receives only selected statements."""
+    save = getattr(runtime.host.materials, "save_interface_report", None)
+    if not save or stop_event.is_set():
+        return ""
+    entries = [(job, label, source) for job, (label, source) in zip(jobs, views)
+               if label.startswith("精简框图逻辑") and "节选" not in label and not job.parse_degraded]
+    if not entries:
+        return ""
+    entries.sort(key=lambda entry: (entry[0].depth, entry[0].vi_path))
+    paths = [job.vi_path for job, _, _ in entries]
+    if plan.accepts and not all(plan.accepts(path) for path in paths):
+        return "\n框图逻辑报告的来源或授权已变更。"
+    sections = ["# 本轮保存图逻辑", plan.tree_scope]
+    for job, label, source in entries:
+        sections.extend(["## " + job.vi_path, label, "\n".join("    " + line for line in source.splitlines())])
+    if stop_event.is_set():
+        return ""
+    path = save(paths, "\n\n".join(sections))
+    if not path:
+        return "\n本轮框图逻辑报告未保存。"
+    return "\n\n可查阅 {} 个 VI 的完整框图逻辑，含各分支和返回接线：\n\n    {}\n".format(len(entries), path)
 
 
 def _nested_answer_material(jobs, views, capacity):
@@ -1326,6 +1392,204 @@ def _stream_statement_jobs(runtime, plan, entries, messages, room, stop_event, o
     return True
 
 
+def _overview_material(jobs, views, root, direct, programs, ordered, budget, stop_event):
+    """Keep the primary data flow intact. Share the rest among all of its direct inputs."""
+    parts = [programs[root]]
+    budget -= encoded_text_chars(parts[0])
+    costs = {i: encoded_text_chars(programs[i]) for i in direct}
+    if budget < 0:
+        return "", 0
+    if sum(costs.values()) <= budget:
+        parts.extend(programs[i] for i in direct)
+        budget -= sum(costs.values())
+    else:
+        # Give every direct function a return and its controlling statements
+        # before expanding large writers. Never silently drop a sibling.
+        weights = {i: 2 if i in ordered else 1 for i in direct}
+        weight = sum(weights.values())
+        chosen = {}
+        for i in sorted(direct, key=lambda k: costs[k] / weights[k]):
+            if stop_event.is_set():
+                return "", 0
+            allowance = budget * weights[i] // weight
+            weight -= weights[i]
+            if costs[i] <= allowance:
+                chosen[i] = programs[i]
+            else:
+                source = views[i][1]
+                signature = re.search(r"^def _lv_body_.*$", source, re.M)
+                if not signature:
+                    return "", 0
+                header = "\n[{} · 原文语句节选]\n{}\n".format(jobs[i].vi_path, signature[0])
+                remaining = allowance - encoded_text_chars(header)
+                if remaining < 160:
+                    return "", 0
+                excerpt = _body_excerpt(source, remaining, set(), include_ratios=True, require_returns=True)
+                if not excerpt:
+                    return "", 0
+                chosen[i] = header + excerpt
+            budget -= encoded_text_chars(chosen[i])
+        parts.extend(chosen[i] for i in direct)
+    # Use spare room for exact, reusable writer dependencies, never just their names.
+    paths = {Path(job.vi_path): i for i, job in enumerate(jobs)}
+    included = set(direct) | {root}
+    for parent in ordered + direct:
+        for path in jobs[parent].child_paths:
+            if stop_event.is_set() or budget < 256:
+                return "".join(parts), len(parts)
+            i = paths[Path(path)]
+            if i in included:
+                continue
+            included.add(i)
+            source = views[i][1]
+            if EXTERNAL_PIN in source or _string_row_padding(source):
+                continue
+            program, _ = _dependency_function(source)
+            section = "\n[接线依赖 {} · 函数节选]\n{}".format(path, program)
+            cost = encoded_text_chars(section)
+            if program and cost <= budget:
+                parts.append(section)
+                budget -= cost
+    return "".join(parts), len(parts)
+
+
+def _stream_logic_overview(runtime, plan, jobs, views, mode, messages, room, stop_event, on_reasoning):
+    """Use one coherent answer with the caller and all direct functions."""
+    roots = [i for i, job in enumerate(jobs) if job.depth == 0]
+    if len(roots) != 1 or plan.unavailable_count or "已截断" in plan.tree_scope:
+        return False
+    if any(job.parse_degraded or not label.startswith("精简框图逻辑") or "节选" in label
+           for job, (label, _) in zip(jobs, views)):
+        return False
+    root = roots[0]
+    paths = {Path(job.vi_path): i for i, job in enumerate(jobs)}
+    if any(Path(p) not in paths for job in jobs for p in job.child_paths):
+        return False
+    direct = list(dict.fromkeys(paths[Path(p)] for p in jobs[root].child_paths))
+    if root in direct or any(job.depth == 1 and i not in direct for i, job in enumerate(jobs)):
+        return False
+    source = views[root][1]
+    rows = interface_rows(source)
+    if not rows or (_writer_pins(rows) and mode == "general"):
+        return False
+    if mode == "general" and len(jobs) == 1 and selector_table(source):
+        return False
+    outputs = []
+    for row in rows:
+        if row.startswith(INTERFACE_ROW + "输出 "):
+            match = re.match(r'# 接口声明 输出 (?:连接板槽 \d+|仅面板) "(\w+)"', row)
+            if not match or match[1] in outputs:
+                return False
+            outputs.append(match[1])
+    if len(outputs) > 8:
+        return False
+    programs = {}
+    frames = {}
+    for i in [root] + direct:
+        if stop_event.is_set():
+            return True
+        text = views[i][1]
+        if EXTERNAL_PIN in text or _string_row_padding(text):
+            return False
+        pins = [s for s in interface_rows(text) if s.startswith(INTERFACE_ROW)]
+        program = _frame_program(text, writer=False)
+        if not pins or not program:
+            return False
+        if i != root and mode == "general" and _writer_pins(pins):
+            name = re.search(r"^def _lv_body_(\w+)\(", program, re.M)
+            if not name or name[1] in frames:
+                return False
+            frames[name[1]] = i
+        meta = [line for line in text.splitlines() if line.startswith(
+            (CALL_FIXED, "# 原图整数 Case 标签 ", "# 原图保存的启用子图 "))]
+        programs[i] = "\n[{} {} · 执行体节选]\n{}\n{}\n".format(
+            "主 VI" if i == root else "直接子 VI", jobs[i].vi_path, "\n".join(pins + meta), program)
+    ordered = []
+    if frames:
+        dispatch = _frame_dispatch(source, {"call_" + key for key in frames})
+        for key in re.findall(r"\bcall_saved_vi\(call_(\w+),", dispatch):
+            if key in frames and frames[key] not in ordered:
+                ordered.append(frames[key])
+        if len(ordered) != len(frames) or len(ordered) > 12:
+            return False
+    names = tuple(Path(jobs[i].vi_path).stem for i in ordered)
+    if len(set(names)) != len(names):
+        return False
+    overview = LogicOverview(tuple(outputs), names, mode)
+    guide = overview.instruction
+    if ordered:
+        guide += FRAME_DATAFLOW_GUIDE + "\n"
+        for k, i in enumerate(ordered, 1):
+            notes = _frame_return_notes(views[i][1])
+            if notes:
+                guide += "F{} 的返回接线：{}\n".format(k, "".join(notes))
+    hard_limit = room(guide) - 160
+    capacity = min(_OVERVIEW_MATERIAL_CHARS, hard_limit)
+    material, submitted = _overview_material(jobs, views, root, direct, programs, ordered, capacity, stop_event)
+    if not material and capacity < hard_limit and not stop_event.is_set():
+        # A large primary function may need more room than the soft target.
+        capacity = hard_limit
+        material, submitted = _overview_material(jobs, views, root, direct, programs, ordered, capacity, stop_event)
+    if stop_event.is_set():
+        return True
+    size = encoded_text_chars(material)
+    if not material or size > capacity:
+        return False
+    reason = "未取得符合长度和格式要求的一句话" if mode == "sentence" else "未取得包含主线、处理过程及所有指定项的简明答复"
+    for attempt in range(2):
+        if stop_event.is_set():
+            return True
+        if available_calls(runtime) < 1 or size > room(guide):
+            break
+        if plan.accepts and not all(plan.accepts(job.vi_path) for job in jobs):
+            reason = "VI 分析材料的来源或授权已变更"
+            break
+        try:
+            reply = yield from runtime._stream_turn(
+                messages(guide, material), stop_event, tools=None, emit_content=False,
+                output_char_limit=min(runtime.profile.max_output_chars, 1200 + 180 * (len(names) + len(outputs))),
+                on_reasoning=on_reasoning, mark_length=False)
+        except ContextBudgetExceeded:
+            if attempt or stop_event.is_set() or not available_calls(runtime):
+                raise
+            # Re-select whole statements. Never slice serialized JSON or a return expression.
+            capacity = min(size * 3 // 4, room(guide) - 160)
+            material, submitted = _overview_material(
+                jobs, views, root, direct, programs, ordered, capacity, stop_event)
+            size = encoded_text_chars(material)
+            if not material or size > capacity:
+                raise
+            continue
+        if stop_event.is_set():
+            return True
+        if plan.accepts and not all(plan.accepts(job.vi_path) for job in jobs):
+            reason = "VI 分析材料的来源或授权已变更"
+            break
+        if reply.get("truncated") or reply.get("finish_reason") not in {"stop", "end_turn", "stop_sequence"}:
+            reason = "简明答复截断或未确认结束"
+            break
+        answer = overview.render(reply.get("content"))
+        if answer:
+            yield answer
+            corrections = _frame_numeric_conflicts(material, answer)
+            if corrections:
+                yield "\n\n框图常量核对：\n" + "\n".join(corrections)
+            for i in ordered:
+                clarification = _json_tail_clarification(views[i][1], answer)
+                if clarification:
+                    yield "\n\n" + jobs[i].vi_name + " 的取样接线：" + clarification
+            scope = "{} 个 VI 提交执行体节选".format(submitted)
+            if len(jobs) > submitted:
+                scope += "，{} 个深层依赖未提交".format(len(jobs) - submitted)
+            yield "\n\n{}材料范围：{}。".format(plan.tree_scope, scope)
+            yield _save_tree_logic(runtime, plan, jobs, views, stop_event)
+            return True
+        guide += overview.retry_instruction
+    runtime.termination = TurnTermination(TerminationReason.FAILED, reason)
+    yield reason + "，本次分析未完成。"
+    return True
+
+
 def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
     intent = interface_request(question)
     read_view = getattr(runtime.host.materials, "logic_view", None)
@@ -1374,8 +1638,9 @@ def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
     prefix = "用户问题：" + question + "\n" + plan.tree_scope
     if plan.prior_answer:
         prefix += "上轮答复仅用于理解追问，框图事实以本轮材料为准：\n" + plan.prior_answer + "\n"
-    note_instruction = "为最终回答整理本组事实，限 900 字。保留 VI 来源和不确定项。" + FRAME_DATAFLOW_GUIDE + "\n"
-    final_instruction = ("现在回答用户问题，按实际调用关系解释逻辑。" + FRAME_DATAFLOW_GUIDE + "只依据所给材料，区分框图逻辑、"
+    note_instruction = ("为最终回答整理本组事实，限 900 字。保留 VI 来源、字段到输出的关系及影响输出的不确定项。"
+                        + FRAME_DATAFLOW_GUIDE + "\n")
+    final_instruction = ("现在回答用户问题，按实际调用关系解释逻辑。" + LOGIC_ANSWER_GUIDE + FRAME_DATAFLOW_GUIDE + "只依据所给材料，区分框图逻辑、"
                          "声明和推断。节选及未覆盖的内容不得声称已核实。\n")
     if intent:
         final_instruction += "宿主将直接展示已核验接口清单。解释实际使用和接线，区分声明类型、入口缺省、调用实参与帧内转换。\n"
@@ -1413,6 +1678,13 @@ def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
         if stop_event.is_set():
             return
         views.append(read(job))
+
+    mode = logic_overview_request(question) if not intent else ""
+    if mode and (mode != "general" or sum(encoded_text_chars(text) for _, text in views)
+                 > min(_OVERVIEW_THRESHOLD_CHARS, room(final_instruction))):
+        if (yield from _stream_logic_overview(runtime, plan, jobs, views, mode, messages, room,
+                                              stop_event, on_reasoning)):
+            return
 
     row_sources = [job.vi_name for job, (label, source) in zip(jobs, views)
                    if label.startswith("精简框图逻辑") and not job.parse_degraded and _string_row_padding(source)]
@@ -1528,7 +1800,7 @@ def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
     final_whole = set()
     total = sum(encoded_text_chars(job.vi_path + label + source) + 90
                 for job, (label, source) in zip(jobs, views))
-    if frame_question and total <= final_room - 160:
+    if total <= final_room - 160:
         calls = 1
         group_room = final_room - 160
     if calls > 1 and total > group_room:
@@ -1563,6 +1835,8 @@ def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
             if dispatch:
                 finished = yield from _stream_frame_sections(runtime, plan, jobs, views, frame_programs, dispatch, terms,
                                                              calls, room, messages, stop_event, on_reasoning)
+                if finished and not intent:
+                    yield _save_tree_logic(runtime, plan, jobs, views, stop_event)
                 if intent and finished and not stop_event.is_set():
                     by_job = {j.vi_path: v for j, v in zip(jobs, views)}
                     yield from deliver(lambda j: by_job[j.vi_path])
@@ -1689,6 +1963,8 @@ def stream_joint_analysis(runtime, plan, question, stop_event, on_reasoning):
                             if line.startswith(EXTERNAL_TYPE):
                                 yield "\n\n" + job.vi_name + " 的原端子完整声明\n\n    " + line[len(EXTERNAL_TYPE):]
             yield "\n\n" + plan.tree_scope + coverage
+            if not intent and len(jobs) > 1 and len(complete) < len(jobs):
+                yield _save_tree_logic(runtime, plan, jobs, views, stop_event)
             if intent:
                 by_job = {j.vi_path: v for j, v in zip(jobs, views)}
                 yield from deliver(lambda j: by_job[j.vi_path], logic_terms=terms if len(targets) == 1 else None)

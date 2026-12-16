@@ -82,3 +82,15 @@ pre {
   white-space: nowrap;
   border: 0;
 }
+
+:where(button, select, input[type="checkbox"], input[type="radio"], summary) { cursor: pointer; }
+:where(input, textarea, select) { accent-color: var(--action-primary); }
+:where(input, textarea)::placeholder { color: var(--text-disabled); }
+:where(button, input, select):disabled { cursor: not-allowed; }
+:where(p, h1, h2, h3, h4, h5, dd, code, [role="alert"]) { overflow-wrap: anywhere; }
+:where(button, a) > svg { flex-shrink: 0; }
+:where(.wb-settings-scroll, .wb-right-pane-body, .wb-transcript, .wb-sidebar-list, .wb-popover-body) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+::selection { background: var(--surface-selected); color: var(--text-primary); }

@@ -16,7 +16,8 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 from lv_trans.agent.policy import AgentMode, mode_instruction
 from lv_trans.agent.intent import (
     analysis_request_text, analysis_reset_requested, extract_vi_folder_paths,
-    extract_vi_paths, frame_analysis_request, inspection_refresh_requested, interface_request, project_analysis_history,
+    extract_vi_paths, frame_analysis_request, inspection_refresh_requested, interface_request,
+    logic_overview_request, project_analysis_history,
     requested_conversion_target, tool_result_text,
     recursive_vi_analysis_enabled, continues_analysis, saved_analysis_roots,
 )
@@ -30,9 +31,9 @@ from lv_trans.application.context import BudgetExceeded, ExecutionContext
 from lv_trans.agent.config import EffectiveRunConfig
 from lv_trans.agent.contracts import AgentEvent, RunMemoryUpdate, TurnTermination, TerminationReason, thaw
 from lv_trans.agent.prompts import PromptCompiler
-from lv_trans.agent.context import ContextEngine, ContextBudgetExceeded, encoded_text_chars, evidence_windows
-from lv_trans.agent.report_pages import REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
-from lv_trans.agent.joint_analysis import JointVIAnalysis, needs_joint_analysis, stream_joint_analysis
+from lv_trans.agent.context import ContextEngine, ContextBudgetExceeded, current_request_only, encoded_text_chars, evidence_windows
+from lv_trans.agent.report_pages import LOGIC_ANSWER_GUIDE, REPORT_PAGE_GUIDE, analysis_logic, saved_graph_pages
+from lv_trans.agent.joint_analysis import JointVIAnalysis, available_calls, needs_joint_analysis, stream_joint_analysis
 from lv_trans.agent.subtask_contracts import SubVIAnalysisJob
 from lv_trans.agent.tools import ToolCatalog, ToolDispatcher, ToolBudgetExceeded
 from lv_trans.agent.tool_definitions import TOOL_DEFINITIONS
@@ -87,7 +88,7 @@ from lv_trans.llm.message_context import (
 )
 from lv_trans.llm.protocol import (
     _RequestCanceled,
-    ProviderRequestError,
+    ProviderContextError, ProviderRequestError,
     MissingModelCredential,
     _native_tools_unsupported,
     normalize_chat_endpoint,
@@ -376,7 +377,8 @@ _VI_SUMMARY_ORGANIZATION_RULES = (
     "自动索引、移位寄存器及错误/降级路径，并保留有事实依据的条件、边界和回写。\n"
     "- 子 VI 按其对当前语义阶段的实际作用整合，不按文件或调用节点逐项堆叠；简单 VI 可用"
     "短段落，确有多个独立阶段时才使用少量 Markdown 小标题。\n"
-    "- 仅在存在未读、失败或降级时说明覆盖状态；未读部分只报告范围，不推断内部行为。"
+    "- 仅在存在未读、失败或降级时说明覆盖状态；未读部分只报告范围，不推断内部行为。\n"
+    + LOGIC_ANSWER_GUIDE
 )
 
 # 提取器编号和中间接线不是用户面对的工程逻辑。最终正文默认完全抑制这些实现细节；
@@ -1142,12 +1144,27 @@ class RuntimeCore(SubtaskCoordinator):
             context.measure_context(prepared.estimated_chars, epoch=epoch)
         return prepared.messages, prepared.tools
 
-    def _stream_turn(self, *args, **kwargs):
+    def _stream_turn(self, messages, stop_event, **kwargs):
         if self._active_run:
             self._turn_machine.move('model_wait')
             phase = 'analyzing' if kwargs.get('emit_content') is False else 'responding'
             self._publish_event(AgentEvent('phase', data={'phase': phase}))
-        return (yield from self.model_calls.stream_turn(*args, **kwargs))
+        messages = list(messages)
+        try:
+            return (yield from self.model_calls.stream_turn(messages, stop_event, **kwargs))
+        except ProviderContextError as exc:
+            reduced = current_request_only(messages)
+            if reduced is not None and not stop_event.is_set() and available_calls(self):
+                def estimate(items):
+                    return ContextEngine().prepare(
+                        items, kwargs.get("tools") or [], self.compiled_prompt, self.run_configuration,
+                        model_input_cap_chars=self.profile.max_input_chars).estimated_chars
+                if estimate(reduced) < estimate(messages):
+                    try:
+                        return (yield from self.model_calls.stream_turn(reduced, stop_event, **kwargs))
+                    except ProviderContextError as retry_error:
+                        raise ContextBudgetExceeded("模型无法容纳当前问题和必要材料") from retry_error
+            raise ContextBudgetExceeded("模型拒绝了当前上下文长度") from exc
 
     def _new_child_client(self, profile):
         self.execution_context.scope.epoch()
@@ -1811,7 +1828,8 @@ class RuntimeCore(SubtaskCoordinator):
             yield from self.stream(work, stop_event, on_reasoning=on_reasoning)
             return
 
-        prefer_saved_logic = bool(interface_request(latest_request_text) or frame_analysis_request(latest_request_text))
+        prefer_saved_logic = bool(interface_request(latest_request_text) or frame_analysis_request(latest_request_text)
+                                  or logic_overview_request(latest_request_text))
         if (not dependency_analysis_requested or (resume_analysis and not complete_analysis_requested)
                 or prefer_saved_logic) and not current_target and not turn_tools.state.circuit_reason:
             focused_plan = self._focused_saved_graph_plan(focused_inspection, work, latest_request_text)

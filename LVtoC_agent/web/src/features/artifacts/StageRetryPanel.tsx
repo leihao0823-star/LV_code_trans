@@ -57,7 +57,7 @@ function StageRetrySession({ conversationId, requestId }: { conversationId: stri
     }
   }
   const data = !query.isError && !query.isFetching ? query.data : undefined;
-  return <section aria-label="阶段恢复">
+  return <section className="wb-report-section" aria-label="阶段恢复">
     <h5>阶段恢复</h5>
     <p>仅恢复原请求的选定阶段；不重新运行完整流程，不恢复已撤销资格。</p>
     <Button variant="ghost" disabled={query.isFetching || pending} onClick={() => { void query.refetch(); }}>刷新阶段材料</Button>

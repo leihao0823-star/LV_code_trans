@@ -238,12 +238,12 @@ export function Sidebar({ onClose, onNavigate }: SidebarProps): JSX.Element {
         <div className="wb-brand"><Activity aria-hidden /><span>LV Agent<small>WORKBENCH</small></span></div>
         {onClose !== undefined && (
           <Button variant="ghost" className="wb-sidebar-toggle" aria-label="收起侧栏" title="收起侧栏" onClick={onClose}>
-            <PanelLeftClose size={13} aria-hidden />
+            <PanelLeftClose size={16} aria-hidden />
           </Button>
         )}
       </div>
       <Button variant="primary" className="wb-new-chat" busy={create.isPending} disabled={settingsGuard} aria-label="新对话" onClick={() => { if (!settingsGuard) create.mutate(); }}><Plus size={16} aria-hidden />新对话</Button>
-      <button type="button" className="wb-search-trigger" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (!searchOpen) window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={15} aria-hidden />搜索会话</button>
+      <button type="button" className="wb-search-trigger" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (!searchOpen) window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={16} aria-hidden />搜索会话<ChevronDown size={14} aria-hidden /></button>
       {searchOpen && <div className="wb-sidebar-search">
         <Search size={13} aria-hidden />
         <input ref={searchRef} type="search" aria-label="筛选已加载会话" title="搜索已加载的会话" value={filter} placeholder="搜索会话…" onChange={(event) => setFilter(event.target.value)} />

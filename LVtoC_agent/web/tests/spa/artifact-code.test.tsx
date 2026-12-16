@@ -204,6 +204,7 @@ describe("工件上下文与代码显示", () => {
   });
 
   it("诊断响应不属于当前会话时拒绝展示", async () => {
+    server.use(http.get(API + "/conversations/conv-a/runs/run-a/artifacts", () => HttpResponse.json({ items: [] })));
     server.use(http.get(`${API}/conversations/:id/runs/:requestId/diagnostics`, () => HttpResponse.json({
       conversation_id: "foreign", request_id: "run-a", availability: "unavailable", observed_at: "", run_status: "unknown",
       dependency_basis: "unavailable", units: [], total_units: 0, units_truncated: false,

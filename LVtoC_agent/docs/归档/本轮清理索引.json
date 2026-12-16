@@ -1,4 +1,18 @@
 {
+  "agent_context_20261212": {
+    "commit": "9c04c29795c7c2b4d459879de3430e325830c12f",
+    "paths_relative_to": "git root",
+    "git_blob_sha256": {
+      "LVtoC_agent/CLAUDE.md": "051d6d7e83a8c359605d970a63755c57a9fe79844db2969d2ce1070abb140af1",
+      ".cursor/skills/labview-code-trans/SKILL.md": "8fc1ffeb86ebe2b8e24fca83eb511737132f29ec02dcfea29d2e2508409f7330",
+      ".claude/skills/prepare-project-commit/SKILL.md": "8fc60edf9e27162d9dbc26b604bf4d22ca31912bcb18b28d23d0fa72d852b740",
+      "LVtoC_agent/docs/文档治理/skills/prepare-project-commit/SKILL.md": "e168f7b2064494ce57cc526ec8f6084647e21fffce4ea309becc598e772199c7",
+      ".claude/skills/project-architecture-workflow/SKILL.md": "bebd62f0260f4740a91fc0f68c922fc57b91188a665f5fcd92f8676ffb974166",
+      "LVtoC_agent/docs/文档治理/skills/project-architecture-workflow/SKILL.md": "1544b8c8d71068ed00c9ed6063c5c6cdffdda177ae3c79f1e0a2141ed0c5c52b",
+      "LVtoC_agent/AGENTS.md": "a71a5eaeef409a05cd22a1bfbf37333e6aa771f2a44de74819a01724df6d9142"
+    },
+    "action": "AGENTS.md 缩至 C 组。其他六份入口退役。可按提交与路径读取原 Git 字节。"
+  },
   "schema": 2,
   "model_connections_20261103": {
     "archive_root": "C:/Users/hao.lei/AppData/Local/Temp/lvtoc-cleanup-20261103-bfb1b320687341b496e5136123cc6be0/model-connections",

@@ -7,6 +7,8 @@
 .wb-context-menu {
   position: fixed;
   width: 180px;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
   max-width: calc(100vw - 32px);
   padding: var(--space-1);
   background: var(--surface-raised);
@@ -21,7 +23,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 30px;
+  min-height: var(--control-height);
   padding: 6px 8px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -29,7 +31,7 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
 }
 .wb-context-menu .wb-menu-danger { color: var(--action-danger); }
 

@@ -9,6 +9,15 @@
 import { create } from "zustand";
 
 export type ThemeMode = "light" | "dark" | "system";
+
+declare global {
+  interface Window {
+    lvAgentAppearance?: {
+      readTheme(): ThemeMode | null;
+      writeTheme(theme: ThemeMode): boolean;
+    };
+  }
+}
 export type Density = "comfortable" | "compact";
 export type WorkbenchPage = "workspace" | "settings";
 
@@ -108,6 +117,8 @@ const defaults: UiPrefs = {
 
 export const useUiStore = create<UiStore>((set, get) => {
   const initial: UiPrefs = { ...defaults, ...loadPrefs() };
+  const desktopTheme = window.lvAgentAppearance?.readTheme();
+  if (desktopTheme) initial.theme = desktopTheme;
   savePrefs(initial);
   return {
     ...initial,
@@ -149,6 +160,7 @@ export const useUiStore = create<UiStore>((set, get) => {
     setTheme: (theme) => {
       set({ theme });
       savePrefs({ ...get(), theme });
+      window.lvAgentAppearance?.writeTheme(theme);
     },
     setDensity: (density) => {
       set({ density });

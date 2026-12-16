@@ -4,8 +4,8 @@
 
 | 文档 | 用途 |
 |---|---|
-| [当前项目代码流程](项目架构文档/当前项目代码流程.md) | 当前架构、7 张流程图、入口、存储生命周期与调用链；阅读源码前先读 |
-| [当前项目代码说明](项目架构文档/当前项目代码说明.md) | 当前模块、配置、数据/缓存、资源和能力边界；阅读源码前先读 |
+| [当前项目代码流程](项目架构文档/当前项目代码流程.md) | 当前架构、7 张流程图、入口、存储生命周期与调用链 |
+| [当前项目代码说明](项目架构文档/当前项目代码说明.md) | 当前模块、配置、数据/缓存、资源和能力边界 |
 | [现状与后续计划](项目架构文档/架构优化阶段总结与剩余工作.md) | 当前状态、文件生命周期/配额政策、未完成项及P1–P3动作与完成标准 |
 | [项目更新文档](项目更新文档.md) | 近期批次与可展开历史；记录作者、实际时间、对象、内容、文档同步和验证限制 |
 | [运行与开发](文档治理/运行与开发.md) | 启动、API、故障处理、测试/发行与证据维护 |
@@ -22,8 +22,7 @@
 
 ## 维护规则与校验资料
 
-- [AGENTS.md](../AGENTS.md) 是规则来源，[CLAUDE.md](../CLAUDE.md) 是 Claude 原生入口。
-- [架构工作流 Skill](文档治理/skills/project-architecture-workflow/SKILL.md) 和[提交准备 Skill](文档治理/skills/prepare-project-commit/SKILL.md)要求每次项目变更同步相关文档。原生源位于 Git 根 `.claude/skills/`，此处是相对导航不同的便携副本；没有自动 Hook。
+- [根指令](../AGENTS.md)和[开发检查](文档治理/运行与开发.md#开发与测试)分别说明判断边界和验证方法。
 - [documents.json](文档治理/documents.json) 登记现行文档角色/版本，[generated-inventory.json](文档治理/generated-inventory.json) 对照源码声明；[historical-references.json](文档治理/historical-references.json)解释冻结原件中的退役链接。
 - [历史字节夹具](历史验收/2026-10/更新记录-01.md)、[history-slices.json](文档治理/history-slices.json)、[history-views.json](文档治理/history-views.json)与 `文档治理/evidence/` 的 manifest/provenance/三份分析/冻结算法有正式校验消费者，保留原字节与失败含义，不按中间文件删除。
 - [清理恢复索引](归档/本轮清理索引.json)是唯一外部恢复目录。退役方案和过程材料先校验完整备份再移除；Temp 不保证永久存在，维护者应自行长期转存。

@@ -109,7 +109,7 @@ def main(argv=None) -> int:
         "asar": True,
         "electronDist": str(electron_dist),
         "directories": {"app": str(ROOT / "desktop"), "output": str(final_dir)},
-        "files": ["main.cjs", "package.json", "icon.ico"],
+        "files": ["main.cjs", "preload.cjs", "package.json", "icon.ico"],
         "extraResources": [{"from": str(backend_dir / "dist/LVAgent"),
                             "to": "backend/LVAgent"}],
         "win": {"target": ["portable"], "icon": str(icon)},

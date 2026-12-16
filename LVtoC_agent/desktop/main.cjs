@@ -1,11 +1,13 @@
-const { app, BrowserWindow, dialog, Menu, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, session } = require('electron');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const READY_PREFIX = 'LVAGENT_READY ';
 const FAILURE_PREFIX = 'LVAGENT_FAILURE ';
 const MAX_LINE = 8192;
+const themes = new Set(['system', 'light', 'dark']);
 let backend = null;
 let window = null;
 let expectedOrigin = null;
@@ -44,6 +46,55 @@ function showFailure(message, title = 'LV Agent 启动失败') {
   app.quit();
 }
 
+function isWorkbenchFrame(event) {
+  const contents = window?.webContents;
+  return Boolean(contents && event.sender === contents && event.senderFrame &&
+    event.senderFrame === contents.mainFrame && new URL(event.senderFrame.url).origin === expectedOrigin);
+}
+
+function readTheme() {
+  const filename = path.join(app.getPath('userData'), 'workbench-theme');
+  const metadata = fs.lstatSync(filename);
+  if (!metadata.isFile() || metadata.size > 8) return null;
+  const theme = fs.readFileSync(filename, 'utf8').trim();
+  return themes.has(theme) ? theme : null;
+}
+
+function writeTheme(theme) {
+  const filename = path.join(app.getPath('userData'), 'workbench-theme');
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  fs.writeFileSync(temporary, theme + '\n', { encoding: 'utf8', flag: 'wx', flush: true });
+  try {
+    fs.renameSync(temporary, filename);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function registerThemeHandlers() {
+  ipcMain.on('lvagent:theme:read', (event) => {
+    let theme = null;
+    try {
+      if (isWorkbenchFrame(event)) theme = readTheme();
+    } catch (_) {
+      // Missing or unreadable preferences fall back to the renderer defaults.
+    }
+    event.returnValue = theme;
+  });
+  ipcMain.on('lvagent:theme:write', (event, theme) => {
+    let saved = false;
+    try {
+      if (isWorkbenchFrame(event) && themes.has(theme)) {
+        writeTheme(theme);
+        saved = true;
+      }
+    } catch (_) {
+      // The renderer retains the selection for this launch if storage is unavailable.
+    }
+    event.returnValue = saved;
+  });
+}
+
 function createWindow(url) {
   expectedOrigin = url.origin;
   window = new BrowserWindow({
@@ -55,6 +106,7 @@ function createWindow(url) {
     icon: path.join(__dirname, 'icon.ico'),
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -153,6 +205,7 @@ if (!app.isPackaged && process.env.LV_AGENT_DEV_USER_DATA) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  registerThemeHandlers();
   app.on('second-instance', () => {
     if (window && !window.isDestroyed()) {
       if (window.isMinimized()) window.restore();

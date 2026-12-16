@@ -1,6 +1,6 @@
 /* Width budget: navigation yields first, then the inspector uses a modal Drawer. */
 .wb-app {
-  --wb-sidebar-width: 218px;
+  --wb-sidebar-width: 242px;
   display: grid;
   grid-template-columns: var(--wb-sidebar-width) minmax(0, 1fr);
   grid-template-rows: 100%;
@@ -32,8 +32,8 @@
 .wb-pane-separator:hover::after, .wb-pane-separator:focus-visible::after { background: var(--focus-ring); }
 .wb-main-header {
   display: flex; align-items: center; gap: var(--space-2);
-  padding: 5px var(--space-4);
-  border-bottom: 1px solid var(--border-subtle); min-height: 54px; flex: none;
+  padding: 5px clamp(12px, 2.4vw, 30px);
+  border-bottom: 1px solid var(--border-subtle); min-height: 58px; flex: none;
   background: var(--surface-panel);
 }
 .wb-main-body { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -48,18 +48,16 @@
 }
 .wb-drawer[data-side="right"] { margin-left: auto; }
 .wb-drawer > .wb-sidebar, .wb-drawer > .wb-right-pane { flex: 1; width: 100%; min-height: 0; }
-.wb-empty-state { margin: auto; padding: 32px 24px; max-width: 560px; line-height: 1.8; }
-.wb-empty-state h2 { font-size: 22px; font-weight: 600; margin-bottom: 16px; }
 @media (max-width: 600px) {
-  .wb-main-header { flex-wrap: wrap; gap: 4px; }
-  .wb-main-title { flex-basis: 100%; }
+  .wb-main-header { flex-wrap: nowrap; gap: 4px; }
+  .wb-main-header .wb-location { display: none; }
   .wb-vi-mode { flex: 1; min-width: 0; }
   .wb-vi-mode select { width: 100%; min-width: 0; }
   .wb-vi-mode > .wb-hint { display: none; }
   .wb-drawer { width: 100%; }
 }
 @media (max-height: 600px) {
-  .wb-main-header { min-height: 40px; padding-block: 4px; }
+  .wb-main-header { min-height: 44px; padding-block: 4px; }
   .wb-composer-input { --wb-input-max-height: 100px; min-height: 40px; }
   .wb-composer { max-height: 65%; min-height: 0; margin-bottom: 8px; }
   .wb-composer-notices { max-height: 64px; }

@@ -1,14 +1,9 @@
 {
   "documents": {
     "AGENTS.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
+      "acceptance": "仅两项判断。单一存储任务三组各三次，均为满分，无空白对照。",
       "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
-    },
-    "CLAUDE.md": {
-      "acceptance": "目录/当前状态/记录分区及原生便携规则同步；仅文档静态核对，不提高产品、实机、性能或发布资格。",
-      "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 current docs and synchronized project-change workflow"
+      "version": "2026-12-12 C"
     },
     "README.md": {
       "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",
@@ -47,16 +42,6 @@
       "original_path": "docs/项目更新文档.md",
       "status": "retired",
       "version": "原日志混合日期；2026-10-30五段无损合一；路径仅为检查器兼容"
-    },
-    "docs/文档治理/skills/prepare-project-commit/SKILL.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
-      "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
-    },
-    "docs/文档治理/skills/project-architecture-workflow/SKILL.md": {
-      "acceptance": "请求排队/执行及实际资源占用优先，物理回收延后空闲、单文件之间让位；限定回归/包验证以更新记录为准，未承诺磁盘实时或完整业务资格。",
-      "status": "implemented",
-      "version": "lv-trans 0.3.0; 2026-11-03 foreground activity and idle-only physical collection"
     },
     "docs/文档治理/运行与开发.md": {
       "acceptance": "默认 Workbench/CLI/Single/Batch 保存图共享 IR 与 Python/C 已实现；35 根/156 模块、主 VI 四组各 452 字与保存 LabVIEW 输出一致，HLS 本轮真实调用。6705 通过、36 既有失败、18 跳过、3 既有环境错误，无新增失败；6 项既有冻结文档错误保留。生成/编译/行为分列，新包及范围外资格未验。",

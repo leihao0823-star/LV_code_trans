@@ -241,7 +241,7 @@
       ],
       "nested_environment_keys": [],
       "path": "lv_trans/llm/defaults.py",
-      "sha256": "228af626f62be22ce44b8a3ac5e6679015616ae936597a5b2cae20093e4cb7ef"
+      "sha256": "1fe65770e29d7512536b65c101c217697a82f418842fb4bafdc1ffc82b9b4538"
     },
     {
       "classes": [],
@@ -514,7 +514,7 @@
         "main"
       ],
       "path": "scripts/build_electron_desktop.py",
-      "sha256": "00778975a91ce9eb47f91fa7243168292f1e71a89e3c640a0b481cbc2eccb504"
+      "sha256": "fad6949e0e5aa065855ae4da94e0145787f8a9188ec96eebf031d9ee651f7574"
     },
     {
       "cli_flags": [
@@ -653,7 +653,7 @@
         "main"
       ],
       "path": "scripts/generate_sse_fixture.py",
-      "sha256": "d44d5631ccc031867f34e232767a1c9a28df1b219bd7609b5fb519a28a87117c"
+      "sha256": "c85d093fc344aa89752f14f4acd37c996a7bc3c7ed0f6528c71aa6803d610b24"
     },
     {
       "cli_flags": [
@@ -958,7 +958,7 @@
       ],
       "functions": [],
       "implementation_path": "lv_trans/audit/entrypoint.py",
-      "implementation_sha256": "6be066ca3cd55c4265b6452833417fdcfcaaf9db9b1250385722c0d849977d49",
+      "implementation_sha256": "c365e2c7ac48a647b84c8d92b1b395f0150627a54467d7d753f5f3c2b6895248",
       "path": "scripts/run_reentrancy_audit.py",
       "sha256": "d2dad7084fe1e7c3ad384f032fa4afd233fcaf5777a3d6c6024c6a03598bf027"
     },

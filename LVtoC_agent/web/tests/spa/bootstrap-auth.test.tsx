@@ -38,6 +38,18 @@ describe("bootstrap 认证流", () => {
     expect(bearerInMemory()).toBeNull();
   });
 
+  it("启动凭证缺失时也沿用设备的主题与密度", async () => {
+    const { theme, density } = useUiStore.getState();
+    useUiStore.setState({ theme: "dark", density: "compact" });
+    try {
+      render(<App />);
+      await screen.findByRole("heading", { name: "无法进入工作台" });
+      expect(document.documentElement.dataset).toMatchObject({ theme: "dark", density: "compact" });
+    } finally {
+      act(() => { useUiStore.setState({ theme, density }); });
+    }
+  });
+
   it("nonce 交换成功：进入工作台，地址栏 fragment 被清除", async () => {
     window.location.hash = "#bootstrap=".concat(NONCE);
     render(<App />);

@@ -4,6 +4,7 @@
  * console/上报。
  */
 
+import { TriangleAlert } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 interface Props {
@@ -29,7 +30,8 @@ export class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     if (this.state.message !== null) {
       return (
-        <div className="wb-fatal" role="alert">
+        <div className="wb-locked"><div className="wb-fatal" role="alert">
+          <TriangleAlert size={26} aria-hidden />
           <h1>工作台出现异常</h1>
           <p>界面遇到未处理的错误。你可以刷新页面重试；会话数据保存在本地服务，不会丢失。</p>
           <button type="button" className="wb-button wb-button-primary" onClick={() => {
@@ -37,7 +39,7 @@ export class ErrorBoundary extends Component<Props, State> {
           }}>
             刷新页面
           </button>
-        </div>
+        </div></div>
       );
     }
     return this.props.children;

@@ -3138,3 +3138,33 @@ def test_empty_shift_register_preserves_native_record_field_mapping(monkeypatch)
         assert ast.literal_eval(value.args[1]) == ("array", ("cluster", [("cell_type", ("scalar", ""), "glyph_index")]))
         source.lv_type = target.lv_type
         assert isinstance(loop.generate(node, ctx).statements[0].value, ast.List)
+
+
+@pytest.mark.parametrize("message,expected", [("short", 0), ("long" * 140, 1), ("line\n" * 12, 1)])
+def test_dialog_keeps_long_content_readable_and_preserves_choices(monkeypatch, message, expected):
+    from unittest.mock import MagicMock
+    tk = pytest.importorskip("tkinter")
+    from tkinter import scrolledtext, ttk
+    from lv_trans.saved_graph import dialog_runtime
+
+    window = MagicMock()
+    window.winfo_reqheight.return_value = 200
+    frame = MagicMock()
+    frame.return_value.winfo_reqwidth.return_value = 260
+    buttons = MagicMock()
+    content = MagicMock()
+    monkeypatch.setattr(tk, "Tk", lambda: window)
+    monkeypatch.setattr(ttk, "Frame", frame)
+    monkeypatch.setattr(ttk, "Style", MagicMock())
+    monkeypatch.setattr(ttk, "Label", MagicMock())
+    monkeypatch.setattr(ttk, "Button", buttons)
+    monkeypatch.setattr(scrolledtext, "ScrolledText", content)
+    window.mainloop.side_effect = lambda: buttons.call_args_list[expected].kwargs["command"]()
+
+    assert dialog_runtime._show_dialog(message, ("First", "Second")) == expected
+    assert [call.kwargs["text"] for call in buttons.call_args_list] == ["First", "Second"]
+    assert content.call_count == expected
+    if expected:
+        content.return_value.insert.assert_called_once_with("1.0", message)
+        content.return_value.configure.assert_called_once_with(state="disabled")
+    window.destroy.assert_called_once_with()

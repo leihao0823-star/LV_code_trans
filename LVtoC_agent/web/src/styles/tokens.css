@@ -1,48 +1,45 @@
-/* 设计令牌（§9.4）：surface/text/border/focus/action/status。
-   默认浅色；深色经 [data-theme="dark"] 或系统偏好（无显式 light 覆盖）生效。 */
-
 :root {
-  --surface-app: #f7f8f4;
-  --surface-selected: #dceadf;
-  --surface-tinted: #edf5ef;
-  --overlay-scrim: rgba(18, 18, 21, 0.48);
+  color-scheme: light;
+  --surface-app: #f4f6fb;
+  --surface-selected: #e1eaff;
+  --surface-tinted: #eff4ff;
   --surface-panel: #ffffff;
   --surface-raised: #ffffff;
-  --surface-inset: #eef1ea;
-  --surface-hover: #e4ede4;
-  --surface-user-message: #ffffff;
-  --border-user-message: #d8e0d5;
-
-  --text-primary: #202e28;
-  --text-secondary: #55655c;
-  --text-disabled: #748476;
+  --surface-inset: #f5f7fc;
+  --surface-hover: #e9eef8;
+  --surface-user-message: #edf3ff;
+  --border-user-message: #dbe7ff;
+  --text-primary: #16233d;
+  --text-secondary: #53647e;
+  --text-disabled: #72819a;
   --text-inverse: #ffffff;
-
-  --border-subtle: #d8e0d5;
-  --border-strong: #aabdaf;
-
-  --focus-ring: #195d47;
-  --focus-offset: 2px;
-
-  --action-primary: #195d47;
-  --action-primary-hover: #134b39;
+  --border-subtle: #dfe5ef;
+  --border-strong: #b8c6dc;
+  --focus-ring: #315bcb;
+  --action-primary: #2456ce;
+  --action-primary-hover: #1742af;
   --action-primary-text: #ffffff;
-  --action-secondary: #e4ede4;
-  --action-secondary-hover: #d8e0d5;
-  --action-secondary-text: #202e28;
-  --action-danger: #a53839;
-  --action-danger-hover: #8c2e30;
+  --action-secondary: #e8efff;
+  --action-secondary-hover: #dfe9fc;
+  --action-secondary-text: #16233d;
+  --action-danger: #b82b42;
+  --action-danger-hover: #971932;
   --action-danger-text: #ffffff;
-
-  --status-running: #195d47;
-  --status-success: #187547;
-  --status-warning: #895c14;
-  --status-error: #a53839;
-  --status-muted: #7b8494;
-
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --status-running: #2456ce;
+  --status-success: #08745f;
+  --status-warning: #925217;
+  --status-error: #b82b42;
+  --status-muted: #64758e;
+  --surface-warning: #fff7e9;
+  --surface-error: #fff1f3;
+  --surface-success: #e8f8f2;
+  --overlay-scrim: rgb(18 33 62 / 38%);
+  --control-height: 36px;
+  --panel-space: 16px;
+  --focus-offset: 2px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -55,96 +52,91 @@
 
   --shadow-dialog: 0 8px 32px rgba(20, 28, 40, 0.18);
   --shadow-popover: 0 4px 16px rgba(20, 28, 40, 0.12);
-
-  color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --surface-app: #18231e;
-  --surface-selected: #34553f;
-  --surface-tinted: #293c2f;
-    --surface-panel: #202e27;
-    --surface-raised: #25352c;
-    --surface-inset: #14231b;
-    --surface-hover: #304638;
-    --surface-user-message: #25352c;
-    --border-user-message: #394d40;
-
-    --text-primary: #e8efe8;
-    --text-secondary: #b1c2b6;
-    --text-disabled: #85988a;
-    --text-inverse: #18231e;
-
-    --border-subtle: #394d40;
-    --border-strong: #627c69;
-
-    --focus-ring: #a1e5b7;
-
-    --action-primary: #a1e5b7;
-    --action-primary-hover: #b8efc9;
-    --action-primary-text: #16251c;
-    --action-secondary: #304638;
-    --action-secondary-hover: #3a5141;
-    --action-secondary-text: #e8efe8;
-    --action-danger: #ffb4af;
-    --action-danger-hover: #ffc5bf;
-    --action-danger-text: #16251c;
-
-    --status-running: #b8efc9;
-    --status-success: #3fae7d;
-    --status-warning: #d3a13c;
-    --status-error: #ffb4af;
-    --status-muted: #7b8494;
-
-    --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);
-    --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.4);
+    --surface-app: #101420;
+    --surface-selected: #253b65;
+    --surface-tinted: #1c2c48;
+    --surface-panel: #171d2c;
+    --surface-raised: #20283a;
+    --surface-inset: #111726;
+    --surface-hover: #273247;
+    --surface-user-message: #223656;
+    --border-user-message: #344e77;
+    --text-primary: #e9efff;
+    --text-secondary: #b2c0d9;
+    --text-disabled: #8a99b6;
+    --text-inverse: #111726;
+    --border-subtle: #303c54;
+    --border-strong: #526581;
+    --focus-ring: #98bfff;
+    --action-primary: #96baff;
+    --action-primary-hover: #bad2ff;
+    --action-primary-text: #0b204a;
+    --action-secondary: #243654;
+    --action-secondary-hover: #334562;
+    --action-secondary-text: #e9efff;
+    --action-danger: #ffa6b0;
+    --action-danger-hover: #ffc3cb;
+    --action-danger-text: #480c18;
+    --status-running: #9dc1ff;
+    --status-success: #69dfbd;
+    --status-warning: #f6be73;
+    --status-error: #ffa6b0;
+    --status-muted: #98a9c5;
+    --surface-warning: #32291f;
+    --surface-error: #38212f;
+    --surface-success: #15332f;
+    --overlay-scrim: rgb(2 6 17 / 66%);
+    --shadow-dialog: 0 18px 64px rgb(0 0 0 / 38%);
+    --shadow-popover: 0 10px 30px rgb(0 0 0 / 28%);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-app: #18231e;
-  --surface-selected: #34553f;
-  --surface-tinted: #293c2f;
-  --surface-panel: #202e27;
-  --surface-raised: #25352c;
-  --surface-inset: #14231b;
-  --surface-hover: #304638;
-  --surface-user-message: #25352c;
-  --border-user-message: #394d40;
-
-  --text-primary: #e8efe8;
-  --text-secondary: #b1c2b6;
-  --text-disabled: #85988a;
-  --text-inverse: #18231e;
-
-  --border-subtle: #394d40;
-  --border-strong: #627c69;
-
-  --focus-ring: #a1e5b7;
-
-  --action-primary: #a1e5b7;
-  --action-primary-hover: #b8efc9;
-  --action-primary-text: #16251c;
-  --action-secondary: #304638;
-  --action-secondary-hover: #3a5141;
-  --action-secondary-text: #e8efe8;
-  --action-danger: #ffb4af;
-  --action-danger-hover: #ffc5bf;
-  --action-danger-text: #16251c;
-
-  --status-running: #b8efc9;
-  --status-success: #3fae7d;
-  --status-warning: #d3a13c;
-  --status-error: #ffb4af;
-  --status-muted: #7b8494;
-
-  --shadow-dialog: 0 8px 32px rgba(0, 0, 0, 0.5);
-  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --surface-app: #101420;
+  --surface-selected: #253b65;
+  --surface-tinted: #1c2c48;
+  --surface-panel: #171d2c;
+  --surface-raised: #20283a;
+  --surface-inset: #111726;
+  --surface-hover: #273247;
+  --surface-user-message: #223656;
+  --border-user-message: #344e77;
+  --text-primary: #e9efff;
+  --text-secondary: #b2c0d9;
+  --text-disabled: #8a99b6;
+  --text-inverse: #111726;
+  --border-subtle: #303c54;
+  --border-strong: #526581;
+  --focus-ring: #98bfff;
+  --action-primary: #96baff;
+  --action-primary-hover: #bad2ff;
+  --action-primary-text: #0b204a;
+  --action-secondary: #243654;
+  --action-secondary-hover: #334562;
+  --action-secondary-text: #e9efff;
+  --action-danger: #ffa6b0;
+  --action-danger-hover: #ffc3cb;
+  --action-danger-text: #480c18;
+  --status-running: #9dc1ff;
+  --status-success: #69dfbd;
+  --status-warning: #f6be73;
+  --status-error: #ffa6b0;
+  --status-muted: #98a9c5;
+  --surface-warning: #32291f;
+  --surface-error: #38212f;
+  --surface-success: #15332f;
+  --overlay-scrim: rgb(2 6 17 / 66%);
+  --shadow-dialog: 0 18px 64px rgb(0 0 0 / 38%);
+  --shadow-popover: 0 10px 30px rgb(0 0 0 / 28%);
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
+:root[data-density="compact"] {
+  --control-height: 30px;
+  --panel-space: 12px;
 }

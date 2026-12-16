@@ -1294,3 +1294,16 @@ def test_gui_close_guard_while_running(entry_module, monkeypatch):
     gui._on_close()
     with pytest.raises(tk.TclError):
         root.winfo_exists()
+
+
+def test_audit_options_follow_scan_state(entry_module):
+    from unittest.mock import Mock
+
+    gui = entry_module.AuditGui.__new__(entry_module.AuditGui)
+    controls = ["start_btn", "folder_btn", "file_btn", "out_btn", "output_entry", "limit", "probe"]
+    for name in controls:
+        setattr(gui, name, Mock())
+    for enabled, state in [(False, "disabled"), (True, "normal")]:
+        gui._set_controls_enabled(enabled)
+        for name in controls:
+            getattr(gui, name).configure.assert_called_with(state=state)

@@ -100,3 +100,48 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+
+.wb-inspector-empty {
+  margin-block: auto;
+  text-align: center;
+  padding: 24px 12px;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+.wb-inspector-empty svg { box-sizing: content-box; padding: 14px; background: var(--surface-tinted); color: var(--action-primary); border-radius: 18px; }
+.wb-inspector-empty p { max-width: 23em; margin: 0; line-height: 1.8; }
+.wb-right-pane-body > * { flex: none; min-width: 0; overflow-wrap: anywhere; }
+.wb-panel-title { display: flex; justify-content: space-between; align-items: center; }
+.wb-panel-title > span { background: var(--surface-inset); color: var(--text-secondary); border-radius: 8px; padding: 1px 8px; }
+.wb-right-pane .wb-inspector-status { background: var(--surface-tinted); border: 0; }
+.wb-right-pane .wb-inspector-status[data-status="completed"] { background: var(--surface-success); color: var(--status-success); }
+.wb-right-pane .wb-inspector-status:is([data-status="failed"], [data-status="interrupted"]) { background: var(--surface-error); }
+.wb-right-pane .wb-inspector-status[data-status="awaiting_approval"] { background: var(--surface-warning); color: var(--status-warning); }
+.wb-inspector-status .wb-eyebrow { font: inherit; font-size: 12px; letter-spacing: normal; }
+.wb-right-pane .wb-right-pane-head { min-height: 58px; padding-inline: 16px; }
+.wb-right-pane .wb-inspector-context { padding: 14px 16px 6px; color: var(--text-secondary); }
+.wb-right-pane .wb-inspector-context code { padding: 2px 6px; background: var(--surface-inset); border-radius: 5px; }
+.wb-right-pane .wb-inspector-tabs { margin: 8px 12px; }
+.wb-right-pane-body .wb-hint { line-height: 1.7; }
+.wb-right-pane .wb-approval-panel[data-pending="false"] > .wb-hint { margin: 0; }
+.wb-right-pane-body [role="alert"] { background: var(--surface-error); color: var(--status-error); border-radius: 8px; padding: 10px; }
+.wb-tool-timeline .wb-tool-row { min-height: 36px; align-items: center; gap: 6px; }
+.wb-tool-timeline .wb-tool-row > svg:first-child { margin-left: -20px; background: var(--surface-panel); flex: none; }
+.wb-artifact-list .wb-artifact-select { padding-inline: 2px; }
+.wb-artifact-list .wb-artifact-select[aria-expanded="true"] { color: var(--action-primary); }
+.wb-artifact-preview > header { padding-block: 10px; border-top: 1px solid var(--border-subtle); }
+.wb-report-section {
+  background: var(--surface-inset);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  margin-block: 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.wb-report-section .wb-report-section { background: var(--surface-panel); }
+.wb-report-section :is(h4, h5) { margin: 0 0 8px; font-size: 14px; }
+.wb-report-section ul { padding-left: 16px; }
+.wb-report-section dd { margin-inline-start: 12px; }
+.wb-report-section summary { color: var(--action-primary); }

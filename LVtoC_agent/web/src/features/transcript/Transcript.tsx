@@ -26,6 +26,8 @@ import { api } from "../../transport/client";
 import type { ApprovalSnapshotDto, MessageRecordDto } from "../../contracts/api";
 import { useRunsStore, type RunTail, type ToolEntry } from "../../stores/runs";
 import { ApprovalCard } from "../approvals/ApprovalCard";
+import { ConversationStart } from "../../app/TaskStart";
+import { ReplyBody } from "./ReplyBody";
 import { MarkdownMessage } from "./MarkdownMessage";
 import type { JSX } from "react";
 
@@ -87,7 +89,8 @@ export function Transcript({
     }
   }, [messages.isPending, savedView]);
 
-  const contentSignature = `${history.map((m) => m.ordinal).join(",")}|${activeRequestId ?? ""}|${tail?.projection.last_sequence ?? 0}`;
+  const historySignature = useMemo(() => history.map((m) => m.ordinal).join(","), [history]);
+  const contentSignature = `${historySignature}|${activeRequestId ?? ""}|${tail?.projection.last_sequence ?? 0}`;
 
   // “有新内容”由已读签名差值派生：粘附时在渲染期追平（React 官方的
   // props/state 调整模式），不在 effect 里同步 setState。
@@ -169,8 +172,8 @@ export function Transcript({
           </article>
         )}
         {tail !== undefined && <ActiveTail tail={tail} approvals={approvals.data?.items ?? []} />}
-        {history.length === 0 && tail === undefined && !submission && (
-          <p className="wb-transcript-empty">开始新对话，或从下方输入第一条消息。</p>
+        {messages.isSuccess && history.length === 0 && tail === undefined && !submission && (
+          <ConversationStart id={conversationId} />
         )}
       </div>
       {unseen && (
@@ -215,7 +218,7 @@ const HistoryMessage = memo(function HistoryMessage({ message, conversationId }:
         {!isUser && Array.isArray(progress) && <ProgressNotes notes={
           progress.filter((item): item is string => typeof item === "string")
         } />}
-        <MarkdownMessage text={text} />
+        {message.role === "assistant" ? <ReplyBody text={text} /> : <MarkdownMessage text={text} />}
       </div>
       {(message.role === "user" || message.role === "assistant") && <MessageActions text={text}
         onQuote={sourceQuote ? () => composerController.setQuote(conversationId, sourceQuote) : undefined} />}
@@ -273,7 +276,7 @@ export function ActiveTail({
         <article className="wb-message" data-role="assistant" data-active="true">
           <header className="wb-message-role"><Activity size={20} aria-hidden />LV Agent</header>
           <div className="wb-message-body">
-            <MarkdownMessage text={projection.text} />
+            <ReplyBody text={projection.text} streaming={!projection.terminal} />
           </div>
           <MessageActions text={projection.text} />
         </article>

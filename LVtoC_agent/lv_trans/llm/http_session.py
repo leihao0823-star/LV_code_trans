@@ -7,8 +7,14 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
+from lv_trans.llm.defaults import is_loopback_model_url
 from lv_trans.llm.protocol import _RequestCanceled
 from lv_trans.application.context import LedgerScope, ResourceLedger
+
+
+class NoModelRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 @dataclass(frozen=True)
@@ -89,7 +95,12 @@ class HttpSession:
             check_stop()
             if isinstance(ledger, LedgerScope) and isinstance(request.data, bytes):
                 ledger.ledger.measure('request_bytes', len(request.data))
-            response = urllib.request.urlopen(request, timeout=timeout)
+            if is_loopback_model_url(request.full_url) and not request.has_header("Authorization"):
+                # Keep anonymous prompts on the configured machine, including under system proxy rules.
+                direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoModelRedirect())
+                response = direct.open(request, timeout=timeout)
+            else:
+                response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             with self._lock:
                 self._errors.setdefault(token, []).append(exc)

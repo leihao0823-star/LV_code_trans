@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { PanelRightClose } from "lucide-react";
+import { Activity, Files, PanelRightClose, ScanLine } from "lucide-react";
 import { useState } from "react";
 import { activityPhase, runStatusLabel } from "../components/activityLabels";
 import { Button } from "../components/Button";
@@ -34,26 +34,30 @@ export function InspectorWorkspace({ conversationId, requestId, activeRequestId,
       {requestId && <code title={requestId}>{requestId.slice(0, 8)}</code>}
     </div>
     <nav className="wb-inspector-tabs" aria-label="检查分区">
-      <Button variant={tab === "activity" ? "secondary" : "ghost"} aria-pressed={tab === "activity"} onClick={() => setTab("activity")}>活动</Button>
-      <Button variant={tab === "artifacts" ? "secondary" : "ghost"} aria-pressed={tab === "artifacts"} onClick={() => setTab("artifacts")}>工件</Button>
+      <Button variant={tab === "activity" ? "secondary" : "ghost"} aria-pressed={tab === "activity"} onClick={() => setTab("activity")}><Activity size={15} aria-hidden />活动</Button>
+      <Button variant={tab === "artifacts" ? "secondary" : "ghost"} aria-pressed={tab === "artifacts"} onClick={() => setTab("artifacts")}><Files size={15} aria-hidden />工件</Button>
     </nav>
     <div className="wb-right-pane-body">
-      {requestId === null ? <p className="wb-hint">发送消息后查看活动；历史消息旁的“查看本轮”可打开该轮工件。</p> : tab === "artifacts" ?
+      {requestId === null ? <div className="wb-inspector-empty">
+        <ScanLine size={30} aria-hidden />
+        <strong>{tab === "artifacts" ? "查看本轮文件" : "跟踪运行进度"}</strong>
+        <p className="wb-hint">发送消息后查看活动，或在历史消息旁选择“查看本轮”。</p>
+      </div> : tab === "artifacts" ?
         <ArtifactsPanel key={`${conversationId}:${requestId}`} conversationId={conversationId} requestId={requestId} artifactIds={projection?.artifact_ids ?? []} /> : <>
           {run.isError && <p role="alert">轮次读取失败：{errorMessage(run.error)} <Button onClick={() => { void run.refetch(); }}>重试</Button></p>}
           {!projection && run.isPending && <p role="status">加载活动…</p>}
+          <ApprovalsPanel conversationId={conversationId} requestId={requestId} hasPending={projection?.pending_approval != null} />
           {projection && <>
-            <div className="wb-inspector-status"><span className="wb-eyebrow">Run status</span>
+            <div className="wb-inspector-status" data-status={projection.status}><span className="wb-eyebrow">运行状态</span>
               <strong data-status={projection.status}>{runStatusLabel(projection.status)}</strong>
               {projection.phase && projection.phase !== projection.status && <small>{activityPhase(projection.phase, projection.phase)}</small>}</div>
             {projection.error && <p role="alert" className="wb-error-text">{projection.error}</p>}
             {projection.reasoning && <details className="wb-reasoning"><summary>思考过程</summary><div className="wb-reasoning-body">{projection.reasoning}</div></details>}
-            {projection.tools.length > 0 && <section className="wb-tool-timeline"><h3 className="wb-panel-title">工具活动</h3>
+            {projection.tools.length > 0 && <section className="wb-tool-timeline"><h3 className="wb-panel-title">工具活动<span aria-hidden>{projection.tools.length}</span></h3>
               {projection.tools.map((tool) => <ToolRow key={tool.tool_call_id} tool={tool} ended={projection.terminal} />)}</section>}
             {projection.tools.length === 0 && <p className="wb-hint">此轮暂无工具活动。</p>}
             <p className="wb-hint">工具完成与文件生成不代表语法、编译、执行或行为等价已验证；以报告记录为准。</p>
           </>}
-          <ApprovalsPanel conversationId={conversationId} requestId={requestId} hasPending={projection?.pending_approval != null} />
         </>}
     </div>
   </aside>;

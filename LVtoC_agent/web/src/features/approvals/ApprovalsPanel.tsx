@@ -33,11 +33,11 @@ export function ApprovalsPanel({
 
   const items = approvals.data?.items ?? [];
   return (
-    <section className="wb-panel" aria-label="待审批">
+    <section className="wb-panel wb-approval-panel" data-pending={hasPending} aria-label="待审批">
       <h3 className="wb-panel-title">审批</h3>
       {!hasPending && <p className="wb-hint">当前没有待审批的操作。</p>}
       {hasPending && approvals.isPending && <p className="wb-hint" role="status">加载审批详情…</p>}
-      {hasPending && approvals.isError && <p role="alert">审批详情加载失败。<button type="button" onClick={() => { void approvals.refetch(); }}>重试</button></p>}
+      {hasPending && approvals.isError && <p role="alert">审批详情加载失败。<button type="button" className="wb-button wb-button-secondary" onClick={() => { void approvals.refetch(); }}>重试</button></p>}
       {hasPending && approvals.isSuccess && items.length === 0 && <p className="wb-hint">此审批已失效或已处理；不能仅凭历史标记继续授权。</p>}
       {items.map((approval) => (
         <ApprovalCard key={approval.approval_id} approval={approval} />

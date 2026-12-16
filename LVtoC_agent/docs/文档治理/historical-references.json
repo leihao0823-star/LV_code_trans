@@ -1,5 +1,13 @@
 {
   "references": {
+    "docs/历史验收/2026-10/更新记录-01.md|../CLAUDE.md": {
+      "original_path": "docs/项目更新文档.md",
+      "original_error": "missing-file",
+      "line_at_capture": 1749,
+      "replacement": "../../归档/本轮清理索引.json",
+      "disposition": "repository-companion",
+      "reason": "Claude 入口已退役。恢复索引 agent_context_20261212 登记原 Git 提交、路径和文件摘要。"
+    },
     "docs/历史验收/2026-10/更新记录-01.md|归档/项目架构级优化/20261017T100929048057Z-A16-acceptance/独立交付终审.md": {
       "original_path": "docs/项目更新文档.md",
       "original_error": "missing-file",
